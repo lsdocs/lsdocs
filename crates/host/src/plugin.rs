@@ -132,27 +132,43 @@ impl Events {
         *self.parsers.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(parsers);
     }
 
-    /// Answers `host/parse`: parses with the first parser taking the
-    /// extension.
-    pub(crate) async fn site_parse(&self, params: HostParseParams) -> Result<ParseResult, String> {
+    /// Answers `host/parse`: parses with the parser named by `parser`, or
+    /// else the first one taking the extension (`files` globs are not
+    /// consulted), passing on `fragment` and `origin`.
+    pub(crate) async fn host_parse(&self, params: HostParseParams) -> Result<ParseResult, String> {
         let parsers = Arc::clone(&self.parsers.lock().unwrap_or_else(PoisonError::into_inner));
-        let parser = parsers
-            .plugins
-            .iter()
-            .filter_map(Weak::upgrade)
-            .find(|p| {
-                p.capabilities.parse.as_ref().is_some_and(|cap| {
-                    cap.extensions
-                        .iter()
-                        .any(|e| e.eq_ignore_ascii_case(&params.extension))
-                })
+        let takes = |p: &PluginClient| {
+            p.capabilities.parse.as_ref().is_some_and(|cap| {
+                cap.extensions
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(&params.extension))
             })
-            .ok_or_else(|| format!("no parser takes `.{}` files", params.extension))?;
+        };
+        let mut running = parsers.plugins.iter().filter_map(Weak::upgrade);
+        let parser = match &params.parser {
+            Some(name) => {
+                let parser = running
+                    .find(|p| p.name == *name)
+                    .ok_or_else(|| format!("no parser plugin is named `{name}`"))?;
+                if !takes(&parser) {
+                    return Err(format!(
+                        "the parser `{name}` does not take `.{}` files",
+                        params.extension
+                    ));
+                }
+                parser
+            }
+            None => running
+                .find(|p| takes(p))
+                .ok_or_else(|| format!("no parser takes `.{}` files", params.extension))?,
+        };
         parser
             .parse(ParseParams {
                 source: params.source,
                 text: params.text,
                 syntax: parsers.syntax.clone(),
+                fragment: params.fragment,
+                origin: params.origin,
             })
             .await
             .map_err(|e| e.to_string())
@@ -182,7 +198,7 @@ impl EventSink for InProcessSink {
     }
 
     fn parse(&self, params: HostParseParams) -> BoxFuture<'_, Result<ParseResult, String>> {
-        Box::pin(self.events.site_parse(params))
+        Box::pin(self.events.host_parse(params))
     }
 }
 
@@ -630,7 +646,7 @@ fn router(plugin: &str, events: &Events) -> Router {
             let events = parse_events.clone();
             async move {
                 events
-                    .site_parse(params)
+                    .host_parse(params)
                     .await
                     .map_err(lsdocs_rpc::RpcError::internal)
             }
@@ -664,4 +680,134 @@ fn config_digest(dir: &Path, files: &[String]) -> Vec<u8> {
         }
     }
     hasher.finalize().as_bytes().to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use lsdocs_plugin_sdk::{Parser, PluginResult};
+    use lsdocs_protocol::doctree::{Document, Node, Paragraph, text};
+    use lsdocs_protocol::{Fragment, FragmentContext, Origin};
+
+    /// Parses `txt` into one paragraph saying which parser it is and what
+    /// fragment and origin it was given.
+    struct Echo(&'static str);
+
+    impl Parser for Echo {
+        fn extensions(&self) -> Vec<String> {
+            vec!["txt".into()]
+        }
+
+        async fn parse(&self, params: ParseParams, _ctx: &Context) -> PluginResult<ParseResult> {
+            let context = params.fragment.map(|f| format!("{:?}", f.context));
+            let origin = params.origin.map(|o| format!("{}@{}", o.source, o.offset));
+            let mut document = Document::new(params.source);
+            document.children = vec![
+                Paragraph {
+                    span: None,
+                    children: vec![text(format!("{} {context:?} {origin:?}", self.0))],
+                }
+                .into(),
+            ];
+            Ok(ParseResult {
+                document,
+                ..ParseResult::default()
+            })
+        }
+    }
+
+    fn first() -> Plugin {
+        Plugin::new("echo-first", "0").parser(Echo("first"))
+    }
+
+    fn second() -> Plugin {
+        Plugin::new("echo-second", "0").parser(Echo("second"))
+    }
+
+    async fn parsers() -> (Events, Vec<Arc<PluginClient>>) {
+        let builtins = Builtins::new().with("first", first).with("second", second);
+        let events = Events::default();
+        let mut plugins = Vec::new();
+        for name in ["a", "b"] {
+            let entry = lsdocs_config::Plugin {
+                name: name.into(),
+                launch: Launch::Builtin {
+                    name: if name == "a" { "first" } else { "second" }.into(),
+                },
+                files: vec!["only/**".into()],
+            };
+            let init = InitializeParams::default();
+            let client = PluginClient::start(&entry, &init, Path::new("."), &builtins, &events)
+                .await
+                .unwrap();
+            plugins.push(Arc::new(client));
+        }
+        events.set_plugins(&plugins);
+        (events, plugins)
+    }
+
+    fn said(result: &ParseResult) -> String {
+        match &result.document.children[0] {
+            Node::Paragraph(p) => match &p.children[0] {
+                Node::Text(t) => t.value.clone(),
+                other => panic!("not text: {other:?}"),
+            },
+            other => panic!("not a paragraph: {other:?}"),
+        }
+    }
+
+    fn params(parser: Option<&str>, extension: &str) -> HostParseParams {
+        HostParseParams {
+            extension: extension.into(),
+            parser: parser.map(Into::into),
+            source: "page.md".into(),
+            text: "x".into(),
+            ..HostParseParams::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn host_parse_takes_the_first_parser_ignoring_globs() {
+        let (events, _plugins) = parsers().await;
+        let result = events.host_parse(params(None, "txt")).await.unwrap();
+        assert_eq!(said(&result), "first None None");
+    }
+
+    #[tokio::test]
+    async fn host_parse_uses_the_named_parser_with_fragment_and_origin() {
+        let (events, _plugins) = parsers().await;
+        let result = events
+            .host_parse(HostParseParams {
+                fragment: Some(Fragment {
+                    context: FragmentContext::Inline,
+                }),
+                origin: Some(Origin {
+                    source: "/src/lib.rs".into(),
+                    offset: 7,
+                }),
+                ..params(Some("b"), "txt")
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            said(&result),
+            "second Some(\"Inline\") Some(\"/src/lib.rs@7\")"
+        );
+    }
+
+    #[tokio::test]
+    async fn host_parse_rejects_unknown_or_unfit_parsers() {
+        let (events, _plugins) = parsers().await;
+        let unknown = events.host_parse(params(Some("c"), "txt")).await;
+        assert_eq!(unknown.unwrap_err(), "no parser plugin is named `c`");
+        let unfit = events.host_parse(params(Some("b"), "md")).await;
+        assert_eq!(
+            unfit.unwrap_err(),
+            "the parser `b` does not take `.md` files"
+        );
+        let none = events.host_parse(params(None, "md")).await;
+        assert_eq!(none.unwrap_err(), "no parser takes `.md` files");
+    }
 }

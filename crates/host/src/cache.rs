@@ -8,9 +8,9 @@
 //! Only plugins that declare a cache key in their capabilities
 //! (`Capabilities::cache`) are cached. A result's key covers the cache
 //! format, the lsdocs version, the plugin's name, version, settings files and
-//! cache key, the site settings (but not the file list), the phase, and the
-//! request's input. Entries are MessagePack files named by their key in
-//! `.lsdocs-cache/` at the site root. After a build, entries it did not use
+//! cache key, the project and site settings (but not the file list), the
+//! phase, and the request's input. Entries are MessagePack files named by
+//! their key in `.lsdocs-cache/` at the project root. After a build, entries it did not use
 //! are deleted, so the cache holds what the last build needed. Other files
 //! in the directory (the output manifest) are left alone.
 //!
@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_protocol::doctree::Document;
-use lsdocs_protocol::{SiteInfo, msgpack};
+use lsdocs_protocol::{InitializeParams, ProjectInfo, msgpack};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -36,17 +36,17 @@ use crate::plugin::PluginClient;
 /// Bumped when the layout of cache entries changes.
 const FORMAT: &str = "lsdocs-cache-2";
 
-/// Where the cache lives, relative to the site root.
+/// Where the cache lives, relative to the project root.
 pub const DIR: &str = ".lsdocs-cache";
 
 /// The build cache. Entries are kept in memory as well as on disk, so a
 /// session's later builds do not read them back from disk.
 pub(crate) struct Cache {
     dir: PathBuf,
-    /// The site directory, which relative dependency paths start from.
+    /// The project directory, which relative dependency paths start from.
     root: PathBuf,
-    /// The site settings part of every key.
-    site: Vec<u8>,
+    /// The project and site settings part of every key.
+    settings: Vec<u8>,
     /// Encoded entries, by key.
     memory: Mutex<HashMap<String, Arc<Vec<u8>>>>,
     /// Keys read or written by the current build.
@@ -55,16 +55,16 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    /// The cache in `dir`, for a site with these settings.
-    pub fn new(dir: PathBuf, site: &SiteInfo) -> Self {
-        let site = SiteInfo {
+    /// The cache in `dir`, for a project with these settings.
+    pub fn new(dir: PathBuf, init: &InitializeParams) -> Self {
+        let project = ProjectInfo {
             files: Vec::new(),
-            ..site.clone()
+            ..init.project.clone()
         };
         Self {
             dir,
-            root: site.root.clone().map(PathBuf::from).unwrap_or_default(),
-            site: serde_json::to_vec(&site).unwrap_or_default(),
+            root: project.root.clone().map(PathBuf::from).unwrap_or_default(),
+            settings: serde_json::to_vec(&(&project, &init.site)).unwrap_or_default(),
             memory: Mutex::default(),
             used: Mutex::default(),
             hits: AtomicUsize::new(0),
@@ -83,7 +83,7 @@ impl Cache {
             plugin.version.as_bytes(),
             &plugin.config_digest,
             plugin_key.as_bytes(),
-            &self.site,
+            &self.settings,
             phase.as_bytes(),
         ];
         for field in fields.iter().chain(parts) {
@@ -274,7 +274,7 @@ pub(crate) fn digest(value: &impl Serialize) -> Vec<u8> {
     blake3::hash(&bytes).as_bytes().to_vec()
 }
 
-/// The cache directory of the site at `root`.
+/// The cache directory of the project at `root`.
 pub fn dir(root: &Path) -> PathBuf {
     root.join(DIR)
 }
