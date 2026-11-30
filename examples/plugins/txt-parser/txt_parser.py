@@ -16,7 +16,7 @@ Run by lsdocs from `lsdocs.toml`:
 import struct
 import sys
 
-PROTOCOL_VERSION = "1.0-rc.0"
+PROTOCOL_VERSION = "1.0-rc.1"
 
 # -- MessagePack ---------------------------------------------------------------
 

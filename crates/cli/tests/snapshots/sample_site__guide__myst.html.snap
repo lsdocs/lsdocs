@@ -8,7 +8,7 @@ expression: text
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Directives in Markdown | lsdocs sample</title>
-<link rel="stylesheet" href="../_lsdocs/plain.5b0548fc.css">
+<link rel="stylesheet" href="../_lsdocs/plain.d31d032e.css">
 </head>
 <body class="has-nav">
 <header><a href="../index.html">lsdocs sample</a></header>
@@ -35,7 +35,7 @@ expression: text
 <h1>Directives in Markdown <a class="lsd-anchor" href="#directives-in-markdown" aria-label="Link to this section">#</a></h1>
 <div class="lsd-admonition" data-kind="seealso">
 <p class="lsd-admonition-title">See also</p>
-<p>The <a href="../reference/sphinx.html#sphinx-page">Sphinx page</a> and the <a href="../reference/sphinx.html#term-plugin">plugin</a> glossary.</p>
+<p>The <a href="../reference/sphinx.html#sphinx-page">Sphinx page</a> and the <a href="../reference/sphinx.html#term-Plugin">plugin</a> glossary.</p>
 </div>
 <div class="lsd-admonition" data-kind="deprecated">
 <p class="lsd-admonition-title">Deprecated since version 0.0</p>
