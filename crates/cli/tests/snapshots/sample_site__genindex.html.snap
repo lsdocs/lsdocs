@@ -8,7 +8,7 @@ expression: text
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Index | lsdocs sample</title>
-<link rel="stylesheet" href="_lsdocs/plain.5b0548fc.css">
+<link rel="stylesheet" href="_lsdocs/plain.d31d032e.css">
 </head>
 <body class="has-nav">
 <header><a href="index.html">lsdocs sample</a></header>
@@ -55,6 +55,8 @@ expression: text
 <section id="p">
 <h2>P <a class="lsd-anchor" href="#p" aria-label="Link to this section">#</a></h2>
 <ul>
+<li><p><a href="reference/sphinx.html#term-Plugin"><strong>Plugin</strong></a></p>
+</li>
 <li><p>plugins</p>
 <ul>
 <li><p><a href="reference/sphinx.html#index-0">sphinx-addons</a></p>

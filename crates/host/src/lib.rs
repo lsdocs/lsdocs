@@ -5,7 +5,7 @@
 //! 1. **Discover** files under the source directory.
 //! 2. **Start** every configured plugin: builtins in-process, others as child
 //!    processes over stdio or a pipe. Each one is initialized, with the list
-//!    of discovered files in [`SiteInfo::files`], and its capabilities
+//!    of discovered files in [`ProjectInfo::files`], and its capabilities
 //!    recorded.
 //! 3. **Parse** each file with the first parser (in config order) that
 //!    handles its extension and whose `files` globs match. Files no parser
@@ -41,8 +41,8 @@ use lsdocs_config::Config;
 use lsdocs_protocol::doctree::{Document, Value};
 use lsdocs_protocol::{
     ConfigInfo, Diagnostic, InitializeParams, PROTOCOL_VERSION, ParseParams, ParseResult,
-    ParseTransformEachParams, ProgramInfo, RenderParams, RenderTransformAllParams, RenderedPage,
-    Severity, SiteInfo, Syntax,
+    ParseTransformEachParams, ProgramInfo, ProjectInfo, RenderParams, RenderTransformAllParams,
+    RenderedPage, Severity, SiteInfo, Syntax,
 };
 
 mod cache;
@@ -397,7 +397,7 @@ impl Session {
         let plugins = start_plugins(&config, &init, root, builtins, &events).await?;
         let cache = options
             .cache
-            .then(|| Arc::new(cache::Cache::new(cache::dir(root), &init.site)));
+            .then(|| Arc::new(cache::Cache::new(cache::dir(root), &init)));
         Ok(Self {
             root: root.to_path_buf(),
             builtins: builtins.clone(),
@@ -416,7 +416,7 @@ impl Session {
     /// files changed since they started.
     pub async fn build(&mut self) -> Result<BuildReport, HostError> {
         let files = discover(&self.root.join(&self.config.source_dir))?;
-        if files != self.init.site.files {
+        if files != self.init.project.files {
             tracing::info!("source files added or removed; restarting plugins");
             stop_plugins(std::mem::take(&mut self.plugins)).await;
             self.init = initialize_params(&self.config, &self.root, files);
@@ -435,7 +435,7 @@ impl Session {
         let mut report = run_pipeline(
             &self.config,
             &self.root,
-            &self.init.site.files,
+            &self.init.project.files,
             &self.plugins,
             self.cache.clone(),
             &mut self.outputs,
@@ -492,7 +492,7 @@ impl Session {
     }
 }
 
-/// The `initialize` params for a site with these source files.
+/// The `initialize` params for a project with these source files.
 fn initialize_params(config: &Config, root: &Path, files: Vec<String>) -> InitializeParams {
     InitializeParams {
         protocol_version: PROTOCOL_VERSION.into(),
@@ -500,9 +500,7 @@ fn initialize_params(config: &Config, root: &Path, files: Vec<String>) -> Initia
             name: "lsdocs".into(),
             version: env!("CARGO_PKG_VERSION").into(),
         },
-        site: SiteInfo {
-            title: config.title.clone(),
-            base_url: config.base_url.clone(),
+        project: ProjectInfo {
             root: std::path::absolute(root)
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned()),
@@ -510,6 +508,10 @@ fn initialize_params(config: &Config, root: &Path, files: Vec<String>) -> Initia
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned()),
             files,
+        },
+        site: SiteInfo {
+            title: config.title.clone(),
+            base_url: config.base_url.clone(),
         },
         config: ConfigInfo {
             dir: std::path::absolute(config_dir(root))
@@ -521,7 +523,7 @@ fn initialize_params(config: &Config, root: &Path, files: Vec<String>) -> Initia
     }
 }
 
-/// Where plugins' settings are: `.config/` in the site directory.
+/// Where plugins' settings are: `.config/` in the project directory.
 pub fn config_dir(root: &Path) -> std::path::PathBuf {
     root.join(".config")
 }
@@ -639,6 +641,7 @@ async fn run_pipeline(
                         source: source.clone(),
                         text: text.clone(),
                         syntax: Syntax::clone(&syntax),
+                        ..ParseParams::default()
                     })
                     .await?;
                 if let (Some(cache), Some(key)) = (&cache, &key) {
