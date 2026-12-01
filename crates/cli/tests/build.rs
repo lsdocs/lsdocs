@@ -628,3 +628,57 @@ fn progress_is_logged_unless_quiet() {
     assert!(!log.contains("INFO"), "{log}");
     assert!(log.contains("built 3 document(s)"), "{log}");
 }
+
+/// MyST's `eval-rst` and reStructuredText's `include :parser:` hand text
+/// to the other parser through `host/parse`, whose sections nest where
+/// the text was; in-process and over stdio alike.
+#[test]
+fn parsers_hand_text_to_each_other() {
+    for transport in [None, Some("stdio")] {
+        let site = temp_dir("handoff");
+        let docs = site.join("docs");
+        write(
+            &docs.join("index.md"),
+            "# MyST page\n\n```{eval-rst}\nFrom **rst**.\n\nRst section\n-----------\n\nInside.\n```\n",
+        );
+        write(
+            &docs.join("guide.rst"),
+            "Guide\n=====\n\n.. include:: part.md\n   :parser: markdown\n\nAfter.\n",
+        );
+        write(&docs.join("part.md"), "# Part\n\nFrom **markdown**.\n");
+        let plugin = |name: &str, builtin: &str| match transport {
+            None => format!("\n[[plugins]]\nname = \"{name}\"\nbuiltin = \"{builtin}\"\n"),
+            Some(t) => format!(
+                "\n[[plugins]]\nname = \"{name}\"\ncommand = ['{LSDOCS}', 'plugin', '{builtin}']\ntransport = \"{t}\"\n"
+            ),
+        };
+        let config_path = site.join("lsdocs.toml");
+        write(
+            &config_path,
+            &[
+                plugin("rst", "parser-rst"),
+                plugin("markdown", "parser-myst"),
+                plugin("html", "render-html"),
+            ]
+            .concat(),
+        );
+        let config_arg = config_path.to_string_lossy().into_owned();
+        let build = || {
+            let output = lsdocs(&["build", "--config", config_arg.as_str()]);
+            assert!(output.status.success(), "{}", stderr(&output));
+            assert!(!stderr(&output).contains("warning"), "{}", stderr(&output));
+            let read = |page: &str| std::fs::read_to_string(site.join("site").join(page)).unwrap();
+            (read("index.html"), read("guide.html"))
+        };
+        let (index, guide) = build();
+        assert!(index.contains("<strong>rst</strong>"), "{index}");
+        assert!(index.contains("<h2>Rst section"), "{index}");
+        assert!(guide.contains("<strong>markdown</strong>"), "{guide}");
+        assert!(guide.contains("<h2>Part"), "{guide}");
+        // The included Markdown file is a dependency of the rst page.
+        write(&docs.join("part.md"), "# Part\n\nNow **changed**.\n");
+        let (_, guide) = build();
+        assert!(guide.contains("<strong>changed</strong>"), "{guide}");
+        let _ = std::fs::remove_dir_all(&site);
+    }
+}
