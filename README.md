@@ -1,10 +1,14 @@
 # lsdocs
 
-A static-site generator whose parsers, transformers and renderers are
+A documentation processor whose parsers, transformers and renderers are
 **plugins** talking to a **host** over an LSP-style protocol: msgpack-rpc
 messages, length-prefixed, over stdio or a named pipe / unix socket.
 First-party plugins also run in-process, with no serialization. Plugins
 can be written in Rust, Python or Node.js.
+
+Its most common use is building a static website (with the `render-html`
+plugin), but what it outputs is up to the renderer: a render plugin can
+produce other formats, such as LaTeX or PDF.
 
 This repository holds the host and the `lsdocs` command line tool
 (`build`, `serve`, `init`); the protocol, the SDKs, the parsers and the
