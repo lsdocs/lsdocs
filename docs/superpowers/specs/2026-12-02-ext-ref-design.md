@@ -4,8 +4,9 @@ Status: draft for review. Issue: lsdocs/lsdocs#11.
 
 ## Intent
 
-Let an lsdocs site link to objects and labels in other sites the way
-`sphinx.ext.intersphinx` does, and let other sites link to it. The
+Let an lsdocs project link to objects and labels documented by other
+projects the way
+`sphinx.ext.intersphinx` does, and let other projects link to it. The
 inventory format is Sphinx's `objects.inv` for now. That is one format
 among others, not the only one: Doxygen tag files come later, once
 apidoc-clang matures. In the same pass, port `sphinx.ext.extlinks` as
@@ -23,7 +24,7 @@ Today `apidoc-plugin` turns such a reference into plain text.
   place on a miss.
 - **Object targets.** A new doctree node, `ObjectTarget`, for an anchor
   that names a documented object (domain, kind, name). Used to export
-  this site's inventory.
+  this project's inventory.
 - **Missing references are reported by the host.** After the transform
   phase, the host replaces every remaining `PendingReference` with its
   children and adds a `missing-reference` warning. This works whichever
@@ -35,7 +36,7 @@ Today `apidoc-plugin` turns such a reference into plain text.
     file, downloads them and caches them
   - resolves `PendingReference` nodes against them, turning each into a
     `Link` to the external URL
-  - writes this site's own `objects.inv` at the output root
+  - writes this project's own `objects.inv` at the output root
 - **`ext-links` plugin**, in the same repository: roles defined in
   settings, each expanding its text into a URL from a template, with an
   optional caption template.
@@ -70,7 +71,7 @@ Today `apidoc-plugin` turns such a reference into plain text.
   `missing_docs`), ASCII comments, LF, Conventional Commits, `nur ci`.
 - Plugins' settings are read from `.config/lsdocs/<config name>/settings.toml`
   at `initialize`, as the other plugins' are.
-- Plugins run in config order. The order a site needs is: the local
+- Plugins run in config order. The order a project needs is: the local
   resolvers (`apidoc` languages, `sphinx-addons`), then
   `transform-links`, then `ext-ref`. `ext-links` can go anywhere before
   the renderer.
@@ -92,18 +93,18 @@ Decided in conversation:
 2. **Who reports what nobody resolved.**
    - Picked: **the host**, after the transform phase. It works with any
      set of plugins and does not depend on plugin order.
-   - Not picked: `transform-links`. A site without it would report
+   - Not picked: `transform-links`. A project without it would report
      nothing, and it would have to run after `ext-ref`.
 3. **How local objects are marked for export.**
    - Picked: **a new node, `ObjectTarget`.** It says what it is, and
      breaking changes are fine at this stage.
    - Not picked: an `object` field on `Anchor`.
-4. **How a plugin that is not a renderer writes a site-wide file.**
+4. **How a plugin that is not a renderer writes a build-wide output file.**
    - Picked: **every plugin whose render capability sets `all` gets
      `render/transform/all`**, whether it has render formats or not. The
      host merges every plugin's `files` and checks them as it checks the
      renderer's. This is a protocol change, made within `1.0-rc.1`.
-   - Not picked: a new phase for site-wide files (more protocol, host and
+   - Not picked: a new phase for build-wide output files (more protocol, host and
      SDK work), or `ext-ref` writing the file itself (outside the host's
      output tracking and stale-file cleanup).
    - The wider question (which plugins take part in which renderer's
@@ -116,7 +117,7 @@ Decided in conversation:
    - Not picked: keep it in `sphinx-addons` and drop `ext-links`.
 6. **Where `ext-links` lives.**
    - Picked (my call): **the same repository as `ext-ref`**, as a second
-     crate and builtin. Both are about links to other sites, and they
+     crate and builtin. Both are about links to other projects' documentation, and they
      share settings conventions.
 
 ## Design
@@ -186,7 +187,7 @@ The schema in `lsdocs-doctree/api` is regenerated.
     `ObjectTarget`.
 - **`transform-links`**:
   - resolves `PendingReference { domain: "std", role: "ref" }` against
-    the site's anchors, as it resolves `label` targets today. On a miss
+    the project's anchors, as it resolves `label` targets today. On a miss
     it leaves the node alone instead of reporting `broken-label`.
   - `LinkTarget::label` stays, for links that name a label directly.
 
@@ -222,7 +223,7 @@ The schema in `lsdocs-doctree/api` is regenerated.
 refresh_days = 5
 # How long one download may take.
 timeout_secs = 10
-# Write this site's objects.inv.
+# Write this project's objects.inv.
 export = true
 
 [sphinx-inventories.python]
@@ -233,7 +234,7 @@ url = "https://docs.python.org/3/"
 ```
 
 Each key under `[sphinx-inventories]` names an inventory. Domains don't
-come into it: one inventory holds every domain its site documents.
+come into it: one inventory holds every domain its project documents.
 `[doxygen-tags]` comes later, in the same shape.
 
 **Fetching and the cache:**
@@ -253,7 +254,7 @@ come into it: one inventory holds every domain its site documents.
 - It is a transformer that selects `pending_reference` nodes and
   `custom:role` nodes.
 - It declares, as syntax, the domain roles in its table (`py:func`,
-  `py:class`, `cpp:func`, `std:ref`, ...), so a site that documents no
+  `py:class`, `cpp:func`, `std:ref`, ...), so a project that documents no
   Python can still write `:py:func:` to Python's docs. A role node of a
   domain in its table that is still in the tree when `ext-ref` runs is
   resolved like a `PendingReference` (title split, `~` handled, empty
@@ -290,7 +291,7 @@ come into it: one inventory holds every domain its site documents.
   zlib-compressed entries) to the output root. Each entry's URI comes
   from the `RenderedPage` path of the document defining it, plus `#id`.
   `$` replaces the name in the URI where Sphinx would.
-- Project name and version in the header: the site title, and an empty
+- Project name and version in the header: the project's title (`[site] title`), and an empty
   version (a `version` setting can come later).
 
 ### `ext-links`
@@ -327,7 +328,7 @@ move with it), with these settings:
   - move the `ext-ref` item from "Plugins to write"
   - add a `[doxygen-tags]` TODO
 - `lsdocs.github.io`: pages for `ext-ref` and `ext-links` (settings, the
-  plugin order a site needs), and `missing-reference` and `-W` in the
+  plugin order a project needs), and `missing-reference` and `-W` in the
   build docs.
 - The `lsdocs` CLI: `ext-ref` and `ext-links` become builtins behind
   default features, as the other first-party plugins are.
@@ -352,7 +353,7 @@ move with it), with these settings:
     tests)
 - **`ext-links`:** expansion with and without a caption or title, and a
   template without `%s`.
-- **End to end (`lsdocs`):** a site with `apidoc-python`,
+- **End to end (`lsdocs`):** a project with `apidoc-python`,
   `sphinx-addons`, `transform-links`, `ext-ref` (with a local inventory
   file) and `ext-links`. It builds, links out where the inventory has
   the target, warns `missing-reference` where nothing does, fails with
@@ -371,7 +372,7 @@ Each step is its own PR, in this order:
 4. `lsdocs-apidoc`, `lsdocs-sphinx-addons`: emit the new nodes.
 5. `lsdocs`: the host's `missing-reference` pass, and `-W`.
 6. `lsdocs-ext-ref` (new repository): `ext-ref` and `ext-links`.
-7. `lsdocs`: the builtins and the end-to-end test. Then the docs site.
+7. `lsdocs`: the builtins and the end-to-end test. Then the docs website.
 
 ## Left to the builder
 
