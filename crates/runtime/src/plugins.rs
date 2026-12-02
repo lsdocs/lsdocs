@@ -1,0 +1,250 @@
+//! A project's running plugins, as one set.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use lsdocs_config::Config;
+use lsdocs_protocol::{Diagnostic, InitializeParams, Syntax};
+
+use crate::plugin::{Events, PluginClient};
+use crate::{Builtins, PluginError};
+
+/// A project's plugins, started from its config and kept running until
+/// [`Plugins::stop`].
+pub struct Plugins {
+    clients: Vec<Arc<PluginClient>>,
+    events: Events,
+    init: InitializeParams,
+    root: PathBuf,
+    builtins: Builtins,
+    /// The config's plugin entries, to start them again.
+    entries: Vec<lsdocs_config::Plugin>,
+}
+
+impl std::fmt::Debug for Plugins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<_> = self.clients.iter().map(|c| c.name()).collect();
+        f.debug_tuple("Plugins").field(&names).finish()
+    }
+}
+
+impl Plugins {
+    /// Starts every plugin `config` lists, in order, telling each `init`;
+    /// relative paths are resolved against `root`. If one fails to start,
+    /// those already started are stopped.
+    pub async fn start(
+        config: &Config,
+        init: InitializeParams,
+        root: &Path,
+        builtins: &Builtins,
+    ) -> Result<Self, PluginError> {
+        let events = Events::default();
+        let clients = start_all(&config.plugins, &init, root, builtins, &events).await?;
+        events.set_plugins(&clients);
+        Ok(Self {
+            clients,
+            events,
+            init,
+            root: root.to_path_buf(),
+            builtins: builtins.clone(),
+            entries: config.plugins.clone(),
+        })
+    }
+
+    /// Stops every plugin and starts them again, telling them `init`. If
+    /// one fails to start, none is left running.
+    pub async fn restart(&mut self, init: InitializeParams) -> Result<(), PluginError> {
+        stop_clients(std::mem::take(&mut self.clients)).await;
+        self.events.set_plugins(&[]);
+        self.init = init;
+        self.clients = start_all(
+            &self.entries,
+            &self.init,
+            &self.root,
+            &self.builtins,
+            &self.events,
+        )
+        .await?;
+        self.events.set_plugins(&self.clients);
+        Ok(())
+    }
+
+    /// The running plugins, in config order.
+    pub fn clients(&self) -> &[Arc<PluginClient>] {
+        &self.clients
+    }
+
+    /// Every plugin's directives and roles, merged in config order.
+    pub fn syntax(&self) -> Syntax {
+        let mut syntax = Syntax::default();
+        for client in &self.clients {
+            syntax.merge(&client.capabilities().syntax);
+        }
+        syntax
+    }
+
+    /// What the plugins were told in `initialize`.
+    pub fn init(&self) -> &InitializeParams {
+        &self.init
+    }
+
+    /// The files (and directories) the plugins read their settings from.
+    pub fn config_files(&self) -> BTreeSet<PathBuf> {
+        self.clients
+            .iter()
+            .flat_map(|c| c.config_files().iter().cloned())
+            .collect()
+    }
+
+    /// Takes the diagnostics plugins sent as notifications so far.
+    pub fn take_diagnostics(&self) -> Vec<Diagnostic> {
+        self.events.take_diagnostics()
+    }
+
+    /// Stops every plugin.
+    pub async fn stop(self) {
+        stop_clients(self.clients).await;
+    }
+}
+
+/// Starts the plugins `entries` describe, in order; if one fails, stops
+/// those started.
+async fn start_all(
+    entries: &[lsdocs_config::Plugin],
+    init: &InitializeParams,
+    root: &Path,
+    builtins: &Builtins,
+    events: &Events,
+) -> Result<Vec<Arc<PluginClient>>, PluginError> {
+    let mut clients = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match PluginClient::start(entry, init, root, builtins, events).await {
+            Ok(client) => clients.push(Arc::new(client)),
+            Err(e) => {
+                stop_clients(clients).await;
+                return Err(e);
+            }
+        }
+    }
+    Ok(clients)
+}
+
+/// Stops plugins. Every task using one has finished by now, so each `Arc`
+/// is the last one.
+async fn stop_clients(clients: Vec<Arc<PluginClient>>) {
+    for client in clients {
+        let Ok(client) = Arc::try_unwrap(client) else {
+            tracing::warn!("a plugin is still in use at shutdown");
+            continue;
+        };
+        if let Err(e) = client.shutdown().await {
+            tracing::warn!("{e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::path::Path;
+
+    use lsdocs_config::{Config, Launch};
+    use lsdocs_plugin_sdk::Plugin;
+    use lsdocs_protocol::{DirectiveSyntax, InitializeParams, Syntax};
+
+    use super::*;
+    use crate::{Builtins, PluginError};
+
+    fn declares(directive: &'static str) -> impl Fn(&lsdocs_plugin_sdk::Setup) -> Syntax {
+        move |_| Syntax {
+            directives: vec![DirectiveSyntax {
+                name: directive.into(),
+                ..DirectiveSyntax::default()
+            }],
+            ..Syntax::default()
+        }
+    }
+
+    fn builtins() -> Builtins {
+        Builtins::new()
+            .with("a", || Plugin::new("a", "0").syntax(declares("one")))
+            .with("b", || Plugin::new("b", "0").syntax(declares("two")))
+    }
+
+    fn config<const N: usize>(builtins: [&str; N]) -> Config {
+        Config {
+            title: None,
+            base_url: None,
+            source_dir: "docs".into(),
+            output_dir: "site".into(),
+            plugins: builtins
+                .iter()
+                .map(|b| lsdocs_config::Plugin {
+                    name: format!("p-{b}"),
+                    launch: Launch::Builtin {
+                        name: (*b).to_owned(),
+                    },
+                    files: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn start_merges_syntax_in_config_order() {
+        let plugins = Plugins::start(
+            &config(["a", "b"]),
+            InitializeParams::default(),
+            Path::new("."),
+            &builtins(),
+        )
+        .await
+        .unwrap();
+        let names: Vec<_> = plugins
+            .syntax()
+            .directives
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
+        assert_eq!(names, ["one", "two"]);
+        assert_eq!(plugins.clients().len(), 2);
+        plugins.stop().await;
+    }
+
+    #[tokio::test]
+    async fn start_fails_on_an_unknown_builtin() {
+        let err = Plugins::start(
+            &config(["a", "nope"]),
+            InitializeParams::default(),
+            Path::new("."),
+            &builtins(),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            matches!(err, PluginError::UnknownBuiltin { ref builtin, .. } if builtin == "nope"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_starts_again_with_the_new_init() {
+        let mut plugins = Plugins::start(
+            &config(["a", "b"]),
+            InitializeParams::default(),
+            Path::new("."),
+            &builtins(),
+        )
+        .await
+        .unwrap();
+        let mut init = InitializeParams::default();
+        init.project.files = vec!["new.md".into()];
+        plugins.restart(init).await.unwrap();
+        assert_eq!(plugins.init().project.files, ["new.md"]);
+        assert_eq!(plugins.clients().len(), 2);
+        plugins.stop().await;
+    }
+}

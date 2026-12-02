@@ -40,9 +40,8 @@ use std::sync::Arc;
 use lsdocs_config::Config;
 use lsdocs_protocol::doctree::{Document, Value};
 use lsdocs_protocol::{
-    ConfigInfo, Diagnostic, InitializeParams, PROTOCOL_VERSION, ParseParams, ParseResult,
-    ParseTransformEachParams, ProgramInfo, ProjectInfo, RenderParams, RenderTransformAllParams,
-    RenderedPage, Severity, SiteInfo, Syntax,
+    Diagnostic, ParseParams, ParseResult, ParseTransformEachParams, ProgramInfo, RenderParams,
+    RenderTransformAllParams, RenderedPage, Severity, Syntax,
 };
 
 mod cache;
@@ -53,7 +52,8 @@ pub use cache::DIR as CACHE_DIR;
 pub use normalize::slug;
 
 pub use lsdocs_runtime::Builtins;
-use lsdocs_runtime::{Events, PluginClient, PluginError};
+pub use lsdocs_runtime::config_dir;
+use lsdocs_runtime::{PluginError, Plugins, discover, initialize_params};
 
 /// A failure that stops the build.
 #[derive(Debug)]
@@ -283,10 +283,7 @@ pub async fn build(
 pub struct Session {
     config: Config,
     root: PathBuf,
-    builtins: Builtins,
-    events: Events,
-    init: InitializeParams,
-    plugins: Vec<Arc<PluginClient>>,
+    plugins: Plugins,
     cache: Option<Arc<cache::Cache>>,
     /// Digests of the files the last build left in the output directory.
     outputs: HashMap<String, blake3::Hash>,
@@ -301,7 +298,7 @@ impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Session")
             .field("root", &self.root)
-            .field("plugins", &self.plugins.len())
+            .field("plugins", &self.plugins.clients().len())
             .finish_non_exhaustive()
     }
 }
@@ -315,17 +312,16 @@ impl Session {
         options: &BuildOptions,
     ) -> Result<Self, HostError> {
         let files = discover(&root.join(&config.source_dir))?;
-        let init = initialize_params(&config, root, files);
-        let events = Events::default();
-        let plugins = start_plugins(&config, &init, root, builtins, &events).await?;
+        let init = initialize_params(&config, root, files, host_info());
+        let plugins = {
+            let _phase = Phase::start("start", format_args!("{} plugin(s)", config.plugins.len()));
+            Plugins::start(&config, init, root, builtins).await?
+        };
         let cache = options
             .cache
-            .then(|| Arc::new(cache::Cache::new(cache::dir(root), &init)));
+            .then(|| Arc::new(cache::Cache::new(cache::dir(root), plugins.init())));
         Ok(Self {
             root: root.to_path_buf(),
-            builtins: builtins.clone(),
-            events,
-            init,
             plugins,
             cache,
             earlier: manifest::read(root, &root.join(&config.output_dir)),
@@ -339,18 +335,14 @@ impl Session {
     /// files changed since they started.
     pub async fn build(&mut self) -> Result<BuildReport, HostError> {
         let files = discover(&self.root.join(&self.config.source_dir))?;
-        if files != self.init.project.files {
+        if files != self.plugins.init().project.files {
             tracing::info!("source files added or removed; restarting plugins");
-            stop_plugins(std::mem::take(&mut self.plugins)).await;
-            self.init = initialize_params(&self.config, &self.root, files);
-            self.plugins = start_plugins(
-                &self.config,
-                &self.init,
-                &self.root,
-                &self.builtins,
-                &self.events,
-            )
-            .await?;
+            let init = initialize_params(&self.config, &self.root, files, host_info());
+            let _phase = Phase::start(
+                "start",
+                format_args!("{} plugin(s)", self.config.plugins.len()),
+            );
+            self.plugins.restart(init).await?;
         }
         if let Some(cache) = &self.cache {
             cache.begin_build();
@@ -358,7 +350,7 @@ impl Session {
         let mut report = run_pipeline(
             &self.config,
             &self.root,
-            &self.init.project.files,
+            &self.plugins.init().project.files,
             &self.plugins,
             self.cache.clone(),
             &mut self.outputs,
@@ -380,7 +372,7 @@ impl Session {
             cache.prune();
         }
         // Diagnostics plugins sent as notifications, during this build.
-        let notified = self.events.take_diagnostics();
+        let notified = self.plugins.take_diagnostics();
         let mut report = report?;
         report.diagnostics.extend(notified);
         self.dependencies.clone_from(&report.dependencies);
@@ -398,10 +390,7 @@ impl Session {
     /// files: a change to one is a change of settings, which needs the
     /// plugins restarted, as `lsdocs serve` does.
     pub fn config_files(&self) -> std::collections::BTreeSet<PathBuf> {
-        self.plugins
-            .iter()
-            .flat_map(|p| p.config_files().iter().cloned())
-            .collect()
+        self.plugins.config_files()
     }
 
     /// The configuration the session builds.
@@ -411,80 +400,15 @@ impl Session {
 
     /// Stops every plugin.
     pub async fn stop(self) {
-        stop_plugins(self.plugins).await;
+        self.plugins.stop().await;
     }
 }
 
-/// The `initialize` params for a project with these source files.
-fn initialize_params(config: &Config, root: &Path, files: Vec<String>) -> InitializeParams {
-    InitializeParams {
-        protocol_version: PROTOCOL_VERSION.into(),
-        host: ProgramInfo {
-            name: "lsdocs".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-        },
-        project: ProjectInfo {
-            root: std::path::absolute(root)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned()),
-            source_dir: std::path::absolute(root.join(&config.source_dir))
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned()),
-            files,
-        },
-        site: SiteInfo {
-            title: config.title.clone(),
-            base_url: config.base_url.clone(),
-        },
-        config: ConfigInfo {
-            dir: std::path::absolute(config_dir(root))
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            name: String::new(),
-        },
-    }
-}
-
-/// Where plugins' settings are: `.config/` in the project directory.
-pub fn config_dir(root: &Path) -> std::path::PathBuf {
-    root.join(".config")
-}
-
-/// Starts every configured plugin; if one fails, stops those started.
-async fn start_plugins(
-    config: &Config,
-    init: &InitializeParams,
-    root: &Path,
-    builtins: &Builtins,
-    events: &Events,
-) -> Result<Vec<Arc<PluginClient>>, HostError> {
-    let mut plugins = Vec::with_capacity(config.plugins.len());
-    let _phase = Phase::start("start", format_args!("{} plugin(s)", config.plugins.len()));
-    for entry in &config.plugins {
-        match PluginClient::start(entry, init, root, builtins, events).await {
-            Ok(plugin) => plugins.push(Arc::new(plugin)),
-            Err(e) => {
-                stop_plugins(plugins).await;
-                return Err(e.into());
-            }
-        }
-    }
-    events.set_plugins(&plugins);
-    Ok(plugins)
-}
-
-/// Stops plugins. Every task using one has finished by now, so each `Arc`
-/// is the last one.
-async fn stop_plugins(plugins: Vec<Arc<PluginClient>>) {
-    for plugin in plugins {
-        let Ok(plugin) = Arc::try_unwrap(plugin) else {
-            tracing::warn!("a plugin is still in use at shutdown");
-            continue;
-        };
-        if let Err(e) = plugin.shutdown().await {
-            tracing::warn!("{e}");
-        }
+/// This program, as plugins are told in `initialize`.
+fn host_info() -> ProgramInfo {
+    ProgramInfo {
+        name: "lsdocs".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
     }
 }
 
@@ -492,11 +416,12 @@ async fn run_pipeline(
     config: &Config,
     root: &Path,
     files: &[String],
-    plugins: &[Arc<PluginClient>],
+    set: &Plugins,
     cache: Option<Arc<cache::Cache>>,
     previous: &mut HashMap<String, blake3::Hash>,
     earlier: &[String],
 ) -> Result<BuildReport, HostError> {
+    let plugins = set.clients();
     let mut report = BuildReport::default();
     let source_dir = root.join(&config.source_dir);
     let output_dir = root.join(&config.output_dir);
@@ -519,10 +444,7 @@ async fn run_pipeline(
         }
     }
     // Every plugin's directives and roles, for the parsers.
-    let mut syntax = Syntax::default();
-    for plugin in plugins {
-        syntax.merge(&plugin.capabilities().syntax);
-    }
+    let syntax = set.syntax();
     let syntax_key = serde_json::to_vec(&syntax).unwrap_or_default();
     let syntax = Arc::new(syntax);
     let phase = Phase::start(
@@ -943,39 +865,6 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), HostError> {
         std::fs::create_dir_all(parent).map_err(|e| HostError::io(parent, e))?;
     }
     std::fs::write(path, bytes).map_err(|e| HostError::io(path, e))
-}
-
-/// Files under `dir`, relative to it with `/` separators, sorted. Hidden
-/// files and directories (starting with `.`) are skipped.
-fn discover(dir: &Path) -> Result<Vec<String>, HostError> {
-    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), HostError> {
-        let entries = std::fs::read_dir(dir).map_err(|e| HostError::io(dir, e))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| HostError::io(dir, e))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let file_type = entry
-                .file_type()
-                .map_err(|e| HostError::io(entry.path(), e))?;
-            if file_type.is_dir() {
-                walk(&entry.path(), &rel, out)?;
-            } else {
-                out.push(rel);
-            }
-        }
-        Ok(())
-    }
-    let mut files = Vec::new();
-    walk(dir, "", &mut files)?;
-    files.sort();
-    Ok(files)
 }
 
 #[cfg(test)]

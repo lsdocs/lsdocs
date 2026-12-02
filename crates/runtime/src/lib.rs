@@ -12,8 +12,10 @@
 
 mod error;
 mod plugin;
+mod plugins;
+mod project;
 
 pub use error::PluginError;
-#[doc(hidden)]
-pub use plugin::Events;
 pub use plugin::{Builtins, PluginClient, default_concurrency};
+pub use plugins::Plugins;
+pub use project::{config_dir, discover, initialize_params};

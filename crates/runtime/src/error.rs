@@ -62,6 +62,13 @@ pub enum PluginError {
 }
 
 impl PluginError {
+    pub(crate) fn io(path: impl Into<PathBuf>, error: std::io::Error) -> Self {
+        Self::Io {
+            path: path.into(),
+            error,
+        }
+    }
+
     pub(crate) fn launch(plugin: &str, error: std::io::Error) -> Self {
         Self::Launch {
             plugin: plugin.into(),

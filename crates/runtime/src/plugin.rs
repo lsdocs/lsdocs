@@ -79,7 +79,7 @@ impl Builtins {
 /// Collects what plugins report outside of results, and answers their
 /// requests to the host.
 #[derive(Clone, Default)]
-pub struct Events {
+pub(crate) struct Events {
     diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     /// The running plugins that parse, for `host/parse`.
     parsers: Arc<Mutex<Arc<HostParsers>>>,
@@ -116,7 +116,7 @@ impl Events {
     }
 
     /// Makes `plugins` the ones `host/parse` uses.
-    pub fn set_plugins(&self, plugins: &[Arc<PluginClient>]) {
+    pub(crate) fn set_plugins(&self, plugins: &[Arc<PluginClient>]) {
         let mut syntax = Syntax::default();
         for plugin in plugins {
             syntax.merge(&plugin.capabilities.syntax);
@@ -175,7 +175,7 @@ impl Events {
     }
 
     /// Takes the diagnostics reported so far.
-    pub fn take_diagnostics(&self) -> Vec<Diagnostic> {
+    pub(crate) fn take_diagnostics(&self) -> Vec<Diagnostic> {
         std::mem::take(
             &mut self
                 .diagnostics
@@ -241,8 +241,7 @@ pub struct PluginClient {
 
 impl PluginClient {
     /// Starts and initializes the plugin described by `entry`.
-    #[doc(hidden)]
-    pub async fn start(
+    pub(crate) async fn start(
         entry: &lsdocs_config::Plugin,
         init: &InitializeParams,
         root: &Path,
