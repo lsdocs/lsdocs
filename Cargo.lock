@@ -1239,6 +1239,7 @@ name = "lsdocs-runtime"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "futures-util",
  "globset",
  "lsdocs-config",
  "lsdocs-plugin-sdk",

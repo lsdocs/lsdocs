@@ -59,6 +59,17 @@ pub enum PluginError {
         /// What went wrong.
         message: String,
     },
+    /// A plugin's process exited while a request to it was in flight.
+    Died {
+        /// Plugin name from the config.
+        plugin: String,
+        /// The phase, e.g. `"parse"`.
+        phase: String,
+        /// The source file being processed.
+        source_file: String,
+        /// How it exited, if that was known in time.
+        status: Option<std::process::ExitStatus>,
+    },
 }
 
 impl PluginError {
@@ -119,6 +130,24 @@ impl fmt::Display for PluginError {
             } => write!(
                 f,
                 "plugin `{plugin}` failed to {phase} {source_file}: {message}"
+            ),
+            PluginError::Died {
+                plugin,
+                phase,
+                source_file,
+                status: Some(status),
+            } => write!(
+                f,
+                "plugin `{plugin}` exited ({status}) during {phase} of {source_file}"
+            ),
+            PluginError::Died {
+                plugin,
+                phase,
+                source_file,
+                status: None,
+            } => write!(
+                f,
+                "plugin `{plugin}` exited during {phase} of {source_file}"
             ),
         }
     }

@@ -36,6 +36,8 @@ pub fn default_concurrency() -> usize {
 }
 /// How long a plugin gets to exit after `exit` before it is killed.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for a plugin's exit status once its connection closed.
+const EXIT_STATUS_WAIT: Duration = Duration::from_millis(500);
 
 /// First-party plugins the host can run in-process, by name.
 #[derive(Clone, Default)]
@@ -210,7 +212,7 @@ enum Kind {
     Remote {
         peer: Peer,
         connection: JoinHandle<Result<(), lsdocs_rpc::Error>>,
-        child: Box<Child>,
+        child: tokio::sync::Mutex<Box<Child>>,
     },
 }
 
@@ -355,7 +357,7 @@ impl PluginClient {
                     Kind::Remote {
                         peer,
                         connection,
-                        child: Box::new(child),
+                        child: tokio::sync::Mutex::new(Box::new(child)),
                     },
                     result.capabilities,
                 )
@@ -413,6 +415,17 @@ impl PluginClient {
         &self.capabilities
     }
 
+    /// Whether the plugin is still running: always for an in-process one;
+    /// for a child process, while its connection is open.
+    pub fn is_alive(&self) -> bool {
+        match &self.kind {
+            Kind::InProcess { .. } => true,
+            Kind::Remote {
+                peer, connection, ..
+            } => !connection.is_finished() && !peer.is_closed(),
+        }
+    }
+
     /// Whether this plugin should see `source` (by its `files` globs).
     pub fn wants_file(&self, source: &str) -> bool {
         self.files.as_ref().is_none_or(|set| set.is_match(source))
@@ -437,7 +450,7 @@ impl PluginClient {
     pub async fn parse(&self, params: ParseParams) -> Result<ParseResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
         let source = params.source.clone();
-        match &self.kind {
+        let result = match &self.kind {
             Kind::InProcess { plugin, ctx } => {
                 plugin.parse(params, ctx).await.map_err(|e| e.to_string())
             }
@@ -445,8 +458,11 @@ impl PluginClient {
                 .request::<request::Parse>(&params)
                 .await
                 .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(message) => Err(self.failed("parse", &source, message).await),
         }
-        .map_err(|message| self.phase_error("parse", &source, message))
     }
 
     /// The collect pass over one document (`parse/transform/each`).
@@ -456,7 +472,7 @@ impl PluginClient {
     ) -> Result<ParseTransformEachResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
         let source = params.document.source.clone();
-        match &self.kind {
+        let result = match &self.kind {
             Kind::InProcess { plugin, ctx } => {
                 plugin.read(params, ctx).await.map_err(|e| e.to_string())
             }
@@ -464,8 +480,11 @@ impl PluginClient {
                 .request::<request::ParseTransformEach>(&params)
                 .await
                 .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(message) => Err(self.failed("parse/transform/each", &source, message).await),
         }
-        .map_err(|message| self.phase_error("parse/transform/each", &source, message))
     }
 
     /// Hands the plugin what it collected from every document, once before
@@ -475,7 +494,7 @@ impl PluginClient {
         &self,
         collected: Value,
     ) -> Result<ParseTransformAllResult, PluginError> {
-        match &self.kind {
+        let result = match &self.kind {
             Kind::InProcess { plugin, ctx } => {
                 let shared = Arc::new(collected);
                 *self
@@ -491,8 +510,13 @@ impl PluginClient {
                 .request::<request::ParseTransformAll>(&ParseTransformAllParams { collected })
                 .await
                 .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(message) => Err(self
+                .failed("parse/transform/all", "the site", message)
+                .await),
         }
-        .map_err(|message| self.phase_error("parse/transform/all", "the site", message))
     }
 
     /// Transforms one document. Collected data comes from
@@ -503,7 +527,7 @@ impl PluginClient {
     ) -> Result<RenderTransformEachResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
         let source = document.source.clone();
-        match &self.kind {
+        let result = match &self.kind {
             Kind::InProcess { plugin, ctx } => {
                 // Copy the `Arc` under the lock and the data outside it, so
                 // parallel applies do not queue on the lock.
@@ -529,15 +553,18 @@ impl PluginClient {
                     .await
                     .map_err(|e| e.to_string())
             }
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(message) => Err(self.failed("render/transform/each", &source, message).await),
         }
-        .map_err(|message| self.phase_error("render/transform/each", &source, message))
     }
 
     /// Renders one document (`render`).
     pub async fn render(&self, params: RenderParams) -> Result<RenderResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
         let source = params.document.source.clone();
-        match &self.kind {
+        let result = match &self.kind {
             Kind::InProcess { plugin, ctx } => {
                 plugin.render(params, ctx).await.map_err(|e| e.to_string())
             }
@@ -545,8 +572,11 @@ impl PluginClient {
                 .request::<request::Render>(&params)
                 .await
                 .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(message) => Err(self.failed("render", &source, message).await),
         }
-        .map_err(|message| self.phase_error("render", &source, message))
     }
 
     /// The site-wide render transform (`render/transform/all`).
@@ -555,7 +585,7 @@ impl PluginClient {
         params: RenderTransformAllParams,
     ) -> Result<RenderTransformAllResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
-        match &self.kind {
+        let result = match &self.kind {
             Kind::InProcess { plugin, ctx } => plugin
                 .render_all(params, ctx)
                 .await
@@ -564,8 +594,13 @@ impl PluginClient {
                 .request::<request::RenderTransformAll>(&params)
                 .await
                 .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(message) => Err(self
+                .failed("render/transform/all", "the site", message)
+                .await),
         }
-        .map_err(|message| self.phase_error("render/transform/all", "the site", message))
     }
 
     /// Stops the plugin: `shutdown`, `exit`, then waits for the process,
@@ -574,11 +609,12 @@ impl PluginClient {
         let Kind::Remote {
             peer,
             connection,
-            mut child,
+            child,
         } = self.kind
         else {
             return Ok(());
         };
+        let mut child = child.into_inner();
         let name = self.name;
         let polite = async {
             peer.request::<request::Shutdown>(&()).await?;
@@ -608,7 +644,28 @@ impl PluginClient {
         }
     }
 
-    fn phase_error(&self, phase: &str, source: &str, message: String) -> PluginError {
+    /// The error for a failed request: [`PluginError::Died`] if the
+    /// plugin's process is gone (with its exit status, if it comes within
+    /// [`EXIT_STATUS_WAIT`]), else [`PluginError::Request`].
+    async fn failed(&self, phase: &str, source: &str, message: String) -> PluginError {
+        if let Kind::Remote { peer, child, .. } = &self.kind
+            && peer.is_closed()
+        {
+            let status = match tokio::time::timeout(EXIT_STATUS_WAIT, async {
+                child.lock().await.wait().await
+            })
+            .await
+            {
+                Ok(Ok(status)) => Some(status),
+                _ => None,
+            };
+            return PluginError::Died {
+                plugin: self.name.clone(),
+                phase: phase.into(),
+                source_file: source.into(),
+                status,
+            };
+        }
         PluginError::Request {
             plugin: self.name.clone(),
             phase: phase.into(),

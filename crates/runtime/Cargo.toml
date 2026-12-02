@@ -21,4 +21,5 @@ tokio = { workspace = true, features = ["rt", "process", "time", "sync", "macros
 tracing.workspace = true
 
 [dev-dependencies]
+futures-util = { workspace = true, features = ["alloc"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
