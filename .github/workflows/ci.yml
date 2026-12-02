@@ -39,11 +39,14 @@ jobs:
       - run: cargo test -p lsdocs-host -p lsdocs --no-default-features
 
   # Everything, with the built-in plugins: end-to-end builds in-process,
-  # over stdio and over a pipe. apidoc-clang's tests load libclang (Windows
-  # and macOS runners have it).
+  # over stdio and over a pipe. apidoc-clang's tests load libclang (apt on
+  # Linux; the Windows runner has it).
   ci:
     uses: lsdocs/.github/.github/workflows/ci.yml@main
     with:
+      # Windows for its own code paths: the CLI's key input, plugin
+      # processes and pipes, exit statuses.
+      os: '["ubuntu-latest", "windows-latest"]'
       apt-packages: libclang-dev
     permissions:
       contents: read
