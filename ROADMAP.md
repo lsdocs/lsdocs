@@ -837,8 +837,11 @@ core's (host, CLI) and the organization's.
       transformer selects, and accept patches back (decide with benchmarks).
 - [ ] Site-wide data (the navigation) is sent with every page; share it
       once instead (an open decision, below).
-- [ ] No restart policy: a plugin that fails to start, or dies, fails the
-      build.
+- [x] Restart policy: a plugin that fails to start, or exits during a
+      build, fails that build with its exit status; `lsdocs serve` starts
+      it again before the next rebuild (no retry, no resent requests).
+- [x] The plugin client side (starting, supervising and talking to
+      plugins) is its own crate, `crates/runtime` (#15).
 - [ ] `lsdocs serve`: a status area pinned below the log (ratatui's inline
       viewport): the address, the last build's result, progress within a
       phase (plugins' `$/progress` notifications are logged at debug level
