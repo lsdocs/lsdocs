@@ -31,7 +31,7 @@ use lsdocs_protocol::{InitializeParams, ProjectInfo, msgpack};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::plugin::PluginClient;
+use lsdocs_runtime::PluginClient;
 
 /// Bumped when the layout of cache entries changes.
 const FORMAT: &str = "lsdocs-cache-2";
@@ -74,14 +74,14 @@ impl Cache {
     /// The key for `plugin`'s result in `phase` for an input made of
     /// `parts`, or `None` if the plugin may not be cached.
     pub fn key(&self, plugin: &PluginClient, phase: &str, parts: &[&[u8]]) -> Option<String> {
-        let plugin_key = plugin.capabilities.cache.as_deref()?;
+        let plugin_key = plugin.capabilities().cache.as_deref()?;
         let mut hasher = blake3::Hasher::new();
         let fields: [&[u8]; 8] = [
             FORMAT.as_bytes(),
             env!("CARGO_PKG_VERSION").as_bytes(),
-            plugin.plugin_name.as_bytes(),
-            plugin.version.as_bytes(),
-            &plugin.config_digest,
+            plugin.plugin_name().as_bytes(),
+            plugin.version().as_bytes(),
+            plugin.config_digest(),
             plugin_key.as_bytes(),
             &self.settings,
             phase.as_bytes(),
@@ -222,7 +222,7 @@ pub(crate) fn document_key(
     extra: &[u8],
 ) -> Option<String> {
     let cache = cache.as_ref()?;
-    plugin.capabilities.cache.as_ref()?;
+    plugin.capabilities().cache.as_ref()?;
     let bytes = msgpack::encode(document).ok()?;
     cache.key(plugin, phase, &[&bytes, extra])
 }

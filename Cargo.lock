@@ -1125,11 +1125,10 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "futures-util",
- "globset",
  "lsdocs-config",
  "lsdocs-plugin-sdk",
  "lsdocs-protocol",
- "lsdocs-rpc",
+ "lsdocs-runtime",
  "serde",
  "serde_json",
  "tokio",
@@ -1233,6 +1232,20 @@ source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#2d7f0e806975aaa1e
 dependencies = [
  "serde",
  "unicode-normalization",
+]
+
+[[package]]
+name = "lsdocs-runtime"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "globset",
+ "lsdocs-config",
+ "lsdocs-plugin-sdk",
+ "lsdocs-protocol",
+ "lsdocs-rpc",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

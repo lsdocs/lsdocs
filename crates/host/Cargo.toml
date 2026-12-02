@@ -1,6 +1,6 @@
 [package]
 name = "lsdocs-host"
-description = "Plugin registry, supervision, build pipeline and cache."
+description = "The lsdocs build pipeline and cache."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -13,11 +13,10 @@ workspace = true
 [dependencies]
 blake3.workspace = true
 futures-util = { workspace = true, features = ["alloc"] }
-globset.workspace = true
 lsdocs-config.workspace = true
 lsdocs-plugin-sdk.workspace = true
 lsdocs-protocol.workspace = true
-lsdocs-rpc.workspace = true
+lsdocs-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "fs", "process", "time", "sync", "macros"] }

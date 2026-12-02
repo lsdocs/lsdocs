@@ -1,12 +1,12 @@
-//! Plugin registry, supervision and the build pipeline.
+//! The lsdocs build pipeline. Plugins are run by `lsdocs_runtime`.
 //!
 //! [`build`] runs one site build:
 //!
 //! 1. **Discover** files under the source directory.
-//! 2. **Start** every configured plugin: builtins in-process, others as child
-//!    processes over stdio or a pipe. Each one is initialized, with the list
-//!    of discovered files in [`ProjectInfo::files`], and its capabilities
-//!    recorded.
+//! 2. **Start** every configured plugin with `lsdocs_runtime`: builtins
+//!    in-process, others as child processes over stdio or a pipe. Each one
+//!    is initialized, with the list of discovered files in
+//!    [`ProjectInfo::files`], and its capabilities recorded.
 //! 3. **Parse** each file with the first parser (in config order) that
 //!    handles its extension and whose `files` globs match. Files no parser
 //!    takes are copied to the output as static assets.
@@ -48,13 +48,12 @@ use lsdocs_protocol::{
 mod cache;
 mod manifest;
 mod normalize;
-mod plugin;
 
 pub use cache::DIR as CACHE_DIR;
 pub use normalize::slug;
 
-pub use plugin::Builtins;
-use plugin::{Events, PluginClient};
+pub use lsdocs_runtime::Builtins;
+use lsdocs_runtime::{Events, PluginClient, PluginError};
 
 /// A failure that stops the build.
 #[derive(Debug)]
@@ -68,49 +67,8 @@ pub enum HostError {
         /// What went wrong.
         error: std::io::Error,
     },
-    /// A plugin names a builtin that does not exist.
-    UnknownBuiltin {
-        /// Plugin name from the config.
-        plugin: String,
-        /// The builtin it asked for.
-        builtin: String,
-        /// Builtins that do exist.
-        known: String,
-    },
-    /// A plugin process could not be started or waited on.
-    Launch {
-        /// Plugin name from the config.
-        plugin: String,
-        /// What went wrong.
-        error: std::io::Error,
-    },
-    /// A plugin started but did not complete the handshake.
-    Handshake {
-        /// Plugin name from the config.
-        plugin: String,
-        /// What went wrong.
-        message: String,
-    },
-    /// A plugin speaks a different protocol version.
-    ProtocolMismatch {
-        /// Plugin name from the config.
-        plugin: String,
-        /// The plugin's version.
-        theirs: String,
-        /// The host's version.
-        ours: String,
-    },
-    /// A plugin request failed.
-    Plugin {
-        /// Plugin name from the config.
-        plugin: String,
-        /// The phase, e.g. `"parse"`.
-        phase: String,
-        /// The source file being processed.
-        source_file: String,
-        /// What went wrong.
-        message: String,
-    },
+    /// Starting, talking to or stopping a plugin failed.
+    Plugin(PluginError),
     /// There are documents to render but no plugin can render.
     NoRenderer,
 }
@@ -122,19 +80,11 @@ impl HostError {
             error,
         }
     }
+}
 
-    pub(crate) fn launch(plugin: &str, error: std::io::Error) -> Self {
-        Self::Launch {
-            plugin: plugin.into(),
-            error,
-        }
-    }
-
-    pub(crate) fn handshake(plugin: &str, message: impl Into<String>) -> Self {
-        Self::Handshake {
-            plugin: plugin.into(),
-            message: message.into(),
-        }
+impl From<PluginError> for HostError {
+    fn from(error: PluginError) -> Self {
+        Self::Plugin(error)
     }
 }
 
@@ -143,35 +93,7 @@ impl fmt::Display for HostError {
         match self {
             HostError::Config(msg) => write!(f, "config: {msg}"),
             HostError::Io { path, error } => write!(f, "{}: {error}", path.display()),
-            HostError::UnknownBuiltin {
-                plugin,
-                builtin,
-                known,
-            } => write!(
-                f,
-                "plugin `{plugin}`: no builtin named `{builtin}` (available: {known})"
-            ),
-            HostError::Launch { plugin, error } => {
-                write!(f, "plugin `{plugin}`: failed to launch: {error}")
-            }
-            HostError::Handshake { plugin, message } => write!(f, "plugin `{plugin}`: {message}"),
-            HostError::ProtocolMismatch {
-                plugin,
-                theirs,
-                ours,
-            } => write!(
-                f,
-                "plugin `{plugin}` speaks protocol version {theirs}, but this lsdocs speaks {ours}"
-            ),
-            HostError::Plugin {
-                plugin,
-                phase,
-                source_file,
-                message,
-            } => write!(
-                f,
-                "plugin `{plugin}` failed to {phase} {source_file}: {message}"
-            ),
+            HostError::Plugin(error) => error.fmt(f),
             HostError::NoRenderer => f.write_str("no configured plugin can render documents"),
         }
     }
@@ -180,7 +102,8 @@ impl fmt::Display for HostError {
 impl std::error::Error for HostError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            HostError::Io { error, .. } | HostError::Launch { error, .. } => Some(error),
+            HostError::Io { error, .. } => Some(error),
+            HostError::Plugin(error) => error.source(),
             _ => None,
         }
     }
@@ -307,7 +230,7 @@ where
     Fut: Future<Output = R> + Send + 'static,
 {
     use futures_util::stream::{self, StreamExt};
-    let width = plugin::default_concurrency() * 2;
+    let width = lsdocs_runtime::default_concurrency() * 2;
     stream::iter(items)
         .map(|item| {
             let task = tokio::spawn(f(item));
@@ -477,7 +400,7 @@ impl Session {
     pub fn config_files(&self) -> std::collections::BTreeSet<PathBuf> {
         self.plugins
             .iter()
-            .flat_map(|p| p.config_files.iter().cloned())
+            .flat_map(|p| p.config_files().iter().cloned())
             .collect()
     }
 
@@ -543,7 +466,7 @@ async fn start_plugins(
             Ok(plugin) => plugins.push(Arc::new(plugin)),
             Err(e) => {
                 stop_plugins(plugins).await;
-                return Err(e);
+                return Err(e.into());
             }
         }
     }
@@ -584,7 +507,7 @@ async fn run_pipeline(
     for source in files.iter().cloned() {
         let ext = source.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
         let parser = plugins.iter().find(|p| {
-            p.capabilities
+            p.capabilities()
                 .parse
                 .as_ref()
                 .is_some_and(|cap| cap.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
@@ -598,7 +521,7 @@ async fn run_pipeline(
     // Every plugin's directives and roles, for the parsers.
     let mut syntax = Syntax::default();
     for plugin in plugins {
-        syntax.merge(&plugin.capabilities.syntax);
+        syntax.merge(&plugin.capabilities().syntax);
     }
     let syntax_key = serde_json::to_vec(&syntax).unwrap_or_default();
     let syntax = Arc::new(syntax);
@@ -681,7 +604,7 @@ async fn run_pipeline(
     // parallel.
     let transformers: Vec<_> = plugins
         .iter()
-        .filter(|p| p.capabilities.transform.is_some())
+        .filter(|p| p.capabilities().transform.is_some())
         .collect();
     let phase = Phase::start(
         "transform",
@@ -692,9 +615,9 @@ async fn run_pipeline(
         ),
     );
     for plugin in transformers {
-        tracing::debug!("transform: plugin `{}`", plugin.name);
+        tracing::debug!("transform: plugin `{}`", plugin.name());
         let collects = plugin
-            .capabilities
+            .capabilities()
             .transform
             .as_ref()
             .is_some_and(|t| t.each);
@@ -716,7 +639,7 @@ async fn run_pipeline(
                         let source = document.source.clone();
                         let key = cache::document_key(&cache, &plugin, "collect", &document, &[]);
                         if let Some(result) = cache::get(&cache, &key) {
-                            return Ok((source, result));
+                            return Ok::<_, HostError>((source, result));
                         }
                         let result = plugin.read(ParseTransformEachParams { document }).await?;
                         cache::put(&cache, &key, &result, &result.dependencies);
@@ -757,7 +680,7 @@ async fn run_pipeline(
                         severity: Severity::Error,
                         message: format!(
                             "plugin `{}` generated a document at `{}`, which is taken or not a valid path",
-                            plugin.name, document.source
+                            plugin.name(), document.source
                         ),
                         ..Diagnostic::default()
                     });
@@ -797,7 +720,7 @@ async fn run_pipeline(
                 async move {
                     let key = cache::document_key(&cache, &plugin, "apply", &document, &digest);
                     if let Some(result) = cache::get(&cache, &key) {
-                        return Ok((i, result));
+                        return Ok::<_, HostError>((i, result));
                     }
                     let result = plugin.apply(document).await?;
                     cache::put(&cache, &key, &result, &result.dependencies);
@@ -830,7 +753,7 @@ async fn run_pipeline(
         let (renderer, render) = plugins
             .iter()
             .find_map(|p| {
-                let render = p.capabilities.render.as_ref()?;
+                let render = p.capabilities().render.as_ref()?;
                 (!render.formats.is_empty()).then_some((p, render))
             })
             .ok_or(HostError::NoRenderer)?;
@@ -860,7 +783,7 @@ async fn run_pipeline(
                     );
                     if let Some(result) = cache::get(&cache, &key) {
                         tracing::trace!("render: {source} (cached)");
-                        return Ok((source, metadata, result));
+                        return Ok::<_, HostError>((source, metadata, result));
                     }
                     tracing::trace!("render: {source}");
                     let result = renderer.render(RenderParams { document, format }).await?;
@@ -905,7 +828,8 @@ async fn run_pipeline(
                         severity: Severity::Error,
                         message: format!(
                             "plugin `{}` returned a site file with an invalid or taken path `{}`",
-                            renderer.name, file.path
+                            renderer.name(),
+                            file.path
                         ),
                         ..Diagnostic::default()
                     });

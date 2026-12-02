@@ -24,14 +24,14 @@ use tokio::process::Child;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-use crate::HostError;
+use crate::PluginError;
 
 /// How long a plugin gets to start and answer `initialize`.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many requests a plugin gets at once if it sets no
 /// `max_concurrency`: one per CPU.
-pub(crate) fn default_concurrency() -> usize {
+pub fn default_concurrency() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
 }
 /// How long a plugin gets to exit after `exit` before it is killed.
@@ -79,7 +79,7 @@ impl Builtins {
 /// Collects what plugins report outside of results, and answers their
 /// requests to the host.
 #[derive(Clone, Default)]
-pub(crate) struct Events {
+pub struct Events {
     diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     /// The running plugins that parse, for `host/parse`.
     parsers: Arc<Mutex<Arc<HostParsers>>>,
@@ -116,7 +116,7 @@ impl Events {
     }
 
     /// Makes `plugins` the ones `host/parse` uses.
-    pub(crate) fn set_plugins(&self, plugins: &[Arc<PluginClient>]) {
+    pub fn set_plugins(&self, plugins: &[Arc<PluginClient>]) {
         let mut syntax = Syntax::default();
         for plugin in plugins {
             syntax.merge(&plugin.capabilities.syntax);
@@ -175,7 +175,7 @@ impl Events {
     }
 
     /// Takes the diagnostics reported so far.
-    pub(crate) fn take_diagnostics(&self) -> Vec<Diagnostic> {
+    pub fn take_diagnostics(&self) -> Vec<Diagnostic> {
         std::mem::take(
             &mut self
                 .diagnostics
@@ -215,21 +215,21 @@ enum Kind {
 }
 
 /// A started, initialized plugin.
-pub(crate) struct PluginClient {
+pub struct PluginClient {
     /// The name from the site config.
-    pub name: String,
+    pub(crate) name: String,
     /// The name it reported (which may differ from the config's name).
-    pub plugin_name: String,
+    pub(crate) plugin_name: String,
     /// The version it reported.
-    pub version: String,
+    pub(crate) version: String,
     /// A digest of the files it read its settings from (see
     /// `InitializeResult::config_files`), for cache keys.
-    pub config_digest: Vec<u8>,
+    pub(crate) config_digest: Vec<u8>,
     /// Those files (and directories), as paths: `lsdocs serve` restarts
     /// the plugins when one changes.
-    pub config_files: Vec<PathBuf>,
+    pub(crate) config_files: Vec<PathBuf>,
     /// What it said it can do.
-    pub capabilities: Capabilities,
+    pub(crate) capabilities: Capabilities,
     /// The `files` globs from the site config, if any.
     files: Option<GlobSet>,
     /// Limits phase requests in flight to the plugin's `max_concurrency`.
@@ -241,13 +241,14 @@ pub(crate) struct PluginClient {
 
 impl PluginClient {
     /// Starts and initializes the plugin described by `entry`.
+    #[doc(hidden)]
     pub async fn start(
         entry: &lsdocs_config::Plugin,
         init: &InitializeParams,
         root: &Path,
         builtins: &Builtins,
         events: &Events,
-    ) -> Result<Self, HostError> {
+    ) -> Result<Self, PluginError> {
         let name = entry.name.clone();
         let files = compile_globs(&name, &entry.files)?;
         let mut init = init.clone();
@@ -260,7 +261,7 @@ impl PluginClient {
             Launch::Builtin { name: builtin } => {
                 let plugin = builtins
                     .make(builtin)
-                    .ok_or_else(|| HostError::UnknownBuiltin {
+                    .ok_or_else(|| PluginError::UnknownBuiltin {
                         plugin: name.clone(),
                         builtin: builtin.clone(),
                         known: builtins.names().join(", "),
@@ -271,7 +272,7 @@ impl PluginClient {
                 });
                 let setup = plugin
                     .setup(&init)
-                    .map_err(|e| HostError::handshake(&name, e))?;
+                    .map_err(|e| PluginError::handshake(&name, e))?;
                 let ctx = Context::new(sink, &setup);
                 let capabilities = plugin.capabilities_for(&setup);
                 config_files = setup.config_files;
@@ -297,14 +298,14 @@ impl PluginClient {
                         let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take())
                         else {
                             let error = std::io::Error::other("no stdio pipes");
-                            return Err(HostError::launch(&name, error));
+                            return Err(PluginError::launch(&name, error));
                         };
                         (Transport::new(stdout, stdin), child)
                     }
                     TransportKind::Pipe => {
                         let pipe_name = pipe::unique_name();
                         let listener = pipe::Listener::bind(&pipe_name)
-                            .map_err(|e| HostError::launch(&name, e))?;
+                            .map_err(|e| PluginError::launch(&name, e))?;
                         cmd.env(pipe::ENV_VAR, &pipe_name)
                             .stdin(Stdio::null())
                             .stdout(Stdio::inherit());
@@ -312,15 +313,15 @@ impl PluginClient {
                         let transport = tokio::select! {
                             accepted = tokio::time::timeout(STARTUP_TIMEOUT, listener.accept()) => match accepted {
                                 Ok(Ok(t)) => t,
-                                Ok(Err(e)) => return Err(HostError::launch(&name, e)),
-                                Err(_) => return Err(HostError::handshake(&name, "did not connect to the pipe in time")),
+                                Ok(Err(e)) => return Err(PluginError::launch(&name, e)),
+                                Err(_) => return Err(PluginError::handshake(&name, "did not connect to the pipe in time")),
                             },
                             status = child.wait() => {
                                 let detail = match status {
                                     Ok(s) => format!("exited ({s}) before connecting"),
                                     Err(e) => format!("could not be waited on: {e}"),
                                 };
-                                return Err(HostError::handshake(&name, detail));
+                                return Err(PluginError::handshake(&name, detail));
                             }
                         };
                         (transport, child)
@@ -335,10 +336,10 @@ impl PluginClient {
                     peer.request::<request::Initialize>(&init),
                 )
                 .await
-                .map_err(|_| HostError::handshake(&name, "did not answer `initialize` in time"))?
-                .map_err(|e| HostError::handshake(&name, e.to_string()))?;
+                .map_err(|_| PluginError::handshake(&name, "did not answer `initialize` in time"))?
+                .map_err(|e| PluginError::handshake(&name, e.to_string()))?;
                 if !lsdocs_protocol::compatible(&result.protocol_version, PROTOCOL_VERSION) {
-                    return Err(HostError::ProtocolMismatch {
+                    return Err(PluginError::ProtocolMismatch {
                         plugin: name,
                         theirs: result.protocol_version,
                         ours: PROTOCOL_VERSION.to_owned(),
@@ -346,7 +347,7 @@ impl PluginClient {
                 }
                 peer.notify::<notification::Initialized>(&())
                     .await
-                    .map_err(|e| HostError::handshake(&name, e.to_string()))?;
+                    .map_err(|e| PluginError::handshake(&name, e.to_string()))?;
                 tracing::debug!(plugin = %name, remote = %result.plugin.name, version = %result.plugin.version, "plugin started");
                 version = result.plugin.version;
                 plugin_name = result.plugin.name;
@@ -382,6 +383,37 @@ impl PluginClient {
         })
     }
 
+    /// The name from the project config.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The name the plugin reported, which may differ from the config's.
+    pub fn plugin_name(&self) -> &str {
+        &self.plugin_name
+    }
+
+    /// The version the plugin reported.
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// A digest of the files the plugin read its settings from, for cache
+    /// keys.
+    pub fn config_digest(&self) -> &[u8] {
+        &self.config_digest
+    }
+
+    /// The files (and directories) the plugin read its settings from.
+    pub fn config_files(&self) -> &[PathBuf] {
+        &self.config_files
+    }
+
+    /// What the plugin said it can do.
+    pub fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
     /// Whether this plugin should see `source` (by its `files` globs).
     pub fn wants_file(&self, source: &str) -> bool {
         self.files.as_ref().is_none_or(|set| set.is_match(source))
@@ -402,7 +434,8 @@ impl PluginClient {
                 .any(|n| transform.nodes.iter().any(|k| *k == n.kind()))
     }
 
-    pub async fn parse(&self, params: ParseParams) -> Result<ParseResult, HostError> {
+    /// Parses a file (`parse`).
+    pub async fn parse(&self, params: ParseParams) -> Result<ParseResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
         let source = params.source.clone();
         match &self.kind {
@@ -417,10 +450,11 @@ impl PluginClient {
         .map_err(|message| self.phase_error("parse", &source, message))
     }
 
+    /// The collect pass over one document (`parse/transform/each`).
     pub async fn read(
         &self,
         params: ParseTransformEachParams,
-    ) -> Result<ParseTransformEachResult, HostError> {
+    ) -> Result<ParseTransformEachResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
         let source = params.document.source.clone();
         match &self.kind {
@@ -441,7 +475,7 @@ impl PluginClient {
     pub async fn set_collected(
         &self,
         collected: Value,
-    ) -> Result<ParseTransformAllResult, HostError> {
+    ) -> Result<ParseTransformAllResult, PluginError> {
         match &self.kind {
             Kind::InProcess { plugin, ctx } => {
                 let shared = Arc::new(collected);
@@ -464,7 +498,10 @@ impl PluginClient {
 
     /// Transforms one document. Collected data comes from
     /// [`PluginClient::set_collected`].
-    pub async fn apply(&self, document: Document) -> Result<RenderTransformEachResult, HostError> {
+    pub async fn apply(
+        &self,
+        document: Document,
+    ) -> Result<RenderTransformEachResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
         let source = document.source.clone();
         match &self.kind {
@@ -497,7 +534,8 @@ impl PluginClient {
         .map_err(|message| self.phase_error("render/transform/each", &source, message))
     }
 
-    pub async fn render(&self, params: RenderParams) -> Result<RenderResult, HostError> {
+    /// Renders one document (`render`).
+    pub async fn render(&self, params: RenderParams) -> Result<RenderResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
         let source = params.document.source.clone();
         match &self.kind {
@@ -512,10 +550,11 @@ impl PluginClient {
         .map_err(|message| self.phase_error("render", &source, message))
     }
 
+    /// The site-wide render transform (`render/transform/all`).
     pub async fn render_all(
         &self,
         params: RenderTransformAllParams,
-    ) -> Result<RenderTransformAllResult, HostError> {
+    ) -> Result<RenderTransformAllResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
         match &self.kind {
             Kind::InProcess { plugin, ctx } => plugin
@@ -532,7 +571,7 @@ impl PluginClient {
 
     /// Stops the plugin: `shutdown`, `exit`, then waits for the process,
     /// killing it if it does not exit in time.
-    pub async fn shutdown(self) -> Result<(), HostError> {
+    pub async fn shutdown(self) -> Result<(), PluginError> {
         let Kind::Remote {
             peer,
             connection,
@@ -561,7 +600,7 @@ impl PluginClient {
                 tracing::warn!(plugin = %name, "exited with {status}");
                 Ok(())
             }
-            Ok(Err(e)) => Err(HostError::launch(&name, e)),
+            Ok(Err(e)) => Err(PluginError::launch(&name, e)),
             Err(_) => {
                 tracing::warn!(plugin = %name, "did not exit in time; killing it");
                 let _ = child.kill().await;
@@ -570,8 +609,8 @@ impl PluginClient {
         }
     }
 
-    fn phase_error(&self, phase: &str, source: &str, message: String) -> HostError {
-        HostError::Plugin {
+    fn phase_error(&self, phase: &str, source: &str, message: String) -> PluginError {
+        PluginError::Request {
             plugin: self.name.clone(),
             phase: phase.into(),
             source_file: source.into(),
@@ -580,21 +619,21 @@ impl PluginClient {
     }
 }
 
-fn compile_globs(plugin: &str, patterns: &[String]) -> Result<Option<GlobSet>, HostError> {
+fn compile_globs(plugin: &str, patterns: &[String]) -> Result<Option<GlobSet>, PluginError> {
     if patterns.is_empty() {
         return Ok(None);
     }
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         let glob = Glob::new(pattern).map_err(|e| {
-            HostError::Config(format!("plugin `{plugin}`: bad `files` pattern: {e}"))
+            PluginError::Config(format!("plugin `{plugin}`: bad `files` pattern: {e}"))
         })?;
         builder.add(glob);
     }
     builder
         .build()
         .map(Some)
-        .map_err(|e| HostError::Config(format!("plugin `{plugin}`: {e}")))
+        .map_err(|e| PluginError::Config(format!("plugin `{plugin}`: {e}")))
 }
 
 /// Builds the process command for a plugin. Relative program paths are
@@ -631,8 +670,8 @@ fn command_for(command: &Command, root: &Path) -> tokio::process::Command {
     }
 }
 
-fn spawn(plugin: &str, cmd: &mut tokio::process::Command) -> Result<Child, HostError> {
-    cmd.spawn().map_err(|e| HostError::launch(plugin, e))
+fn spawn(plugin: &str, cmd: &mut tokio::process::Command) -> Result<Child, PluginError> {
+    cmd.spawn().map_err(|e| PluginError::launch(plugin, e))
 }
 
 /// Routes a remote plugin's notifications to [`Events`].

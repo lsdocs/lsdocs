@@ -35,8 +35,8 @@ jobs:
         with:
           mise-install-args: cargo:nur
       - run: nur fmt --check
-      - run: cargo clippy -p lsdocs-host -p lsdocs --no-default-features --all-targets -- -D warnings
-      - run: cargo test -p lsdocs-host -p lsdocs --no-default-features
+      - run: cargo clippy -p lsdocs-runtime -p lsdocs-host -p lsdocs --no-default-features --all-targets -- -D warnings
+      - run: cargo test -p lsdocs-runtime -p lsdocs-host -p lsdocs --no-default-features
 
   # Everything, with the built-in plugins: end-to-end builds in-process,
   # over stdio and over a pipe. apidoc-clang's tests load libclang (Windows
