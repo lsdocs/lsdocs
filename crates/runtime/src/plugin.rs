@@ -213,6 +213,9 @@ enum Kind {
         peer: Peer,
         connection: JoinHandle<Result<(), lsdocs_rpc::Error>>,
         child: tokio::sync::Mutex<Box<Child>>,
+        /// How the process exited, once a failed request has waited for
+        /// it: `None` if it was still running after [`EXIT_STATUS_WAIT`].
+        exit: tokio::sync::OnceCell<Option<std::process::ExitStatus>>,
     },
 }
 
@@ -358,6 +361,7 @@ impl PluginClient {
                         peer,
                         connection,
                         child: tokio::sync::Mutex::new(Box::new(child)),
+                        exit: tokio::sync::OnceCell::new(),
                     },
                     result.capabilities,
                 )
@@ -610,6 +614,7 @@ impl PluginClient {
             peer,
             connection,
             child,
+            ..
         } = self.kind
         else {
             return Ok(());
@@ -645,26 +650,32 @@ impl PluginClient {
     }
 
     /// The error for a failed request: [`PluginError::Died`] if the
-    /// plugin's process is gone (with its exit status, if it comes within
-    /// [`EXIT_STATUS_WAIT`]), else [`PluginError::Request`].
+    /// connection closed and the plugin's process exited (waited for once,
+    /// up to [`EXIT_STATUS_WAIT`]), else [`PluginError::Request`].
     async fn failed(&self, phase: &str, source: &str, message: String) -> PluginError {
-        if let Kind::Remote { peer, child, .. } = &self.kind
+        if let Kind::Remote {
+            peer, child, exit, ..
+        } = &self.kind
             && peer.is_closed()
         {
-            let status = match tokio::time::timeout(EXIT_STATUS_WAIT, async {
-                child.lock().await.wait().await
-            })
-            .await
-            {
-                Ok(Ok(status)) => Some(status),
-                _ => None,
-            };
-            return PluginError::Died {
-                plugin: self.name.clone(),
-                phase: phase.into(),
-                source_file: source.into(),
-                status,
-            };
+            let status = exit
+                .get_or_init(|| async {
+                    tokio::time::timeout(EXIT_STATUS_WAIT, async {
+                        child.lock().await.wait().await
+                    })
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                })
+                .await;
+            if let Some(status) = status {
+                return PluginError::Died {
+                    plugin: self.name.clone(),
+                    phase: phase.into(),
+                    source_file: source.into(),
+                    status: Some(*status),
+                };
+            }
         }
         PluginError::Request {
             plugin: self.name.clone(),

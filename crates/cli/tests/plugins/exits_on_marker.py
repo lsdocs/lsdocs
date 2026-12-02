@@ -1,6 +1,8 @@
 """The txt parser of examples/plugins/txt-parser, but it exits with status 3
-when asked to parse text containing `EXIT 3`: a plugin that dies mid-build,
-for the end-to-end tests of what lsdocs does then."""
+when asked to parse text containing `EXIT 3`, or once when the file named by
+its first argument exists (it is removed first):
+a plugin that dies mid-build, for the end-to-end tests of what lsdocs does
+then."""
 
 import os
 import sys
@@ -15,6 +17,9 @@ _parse = txt_parser.parse
 
 def parse(source: str, text: str) -> dict:
     if "EXIT 3" in text:
+        os._exit(3)
+    if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
+        os.remove(sys.argv[1])
         os._exit(3)
     return _parse(source, text)
 

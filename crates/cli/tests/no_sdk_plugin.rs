@@ -94,25 +94,14 @@ fn a_plugin_that_exits_fails_the_build_with_its_status() {
     std::fs::write(
         site.join("lsdocs.toml"),
         format!(
-            "[[plugins]]
-name = \"txt\"
-command = [{}, {}]
-
-             [[plugins]]
-name = \"html\"
-builtin = \"render-html\"
-",
+            "[[plugins]]\nname = \"txt\"\ncommand = [{}, {}]\n\n\
+             [[plugins]]\nname = \"html\"\nbuiltin = \"render-html\"\n",
             toml_string(&python),
             toml_string(&script.to_string_lossy())
         ),
     )
     .unwrap();
-    std::fs::write(
-        site.join("docs/index.txt"),
-        "EXIT 3
-",
-    )
-    .unwrap();
+    std::fs::write(site.join("docs/index.txt"), "EXIT 3\n").unwrap();
     let output = Command::new(LSDOCS)
         .args(["build", "--no-cache", "--config"])
         .arg(site.join("lsdocs.toml"))

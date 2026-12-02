@@ -247,3 +247,59 @@ async fn revive_failure_is_retried_next_time() {
     assert_eq!(plugins.revive().await.unwrap(), ["exits"]);
     plugins.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revive_after_a_failed_restart_starts_every_plugin() {
+    let root = root("failed-restart");
+    let mut plugins = start(&root, vec![exits_entry()]).await;
+    let marker = root.join("fail-start");
+    std::fs::write(&marker, "").unwrap();
+    let mut init = InitializeParams::default();
+    init.project.files = vec!["new.txt".into()];
+    assert!(plugins.restart(init).await.is_err());
+    std::fs::remove_file(&marker).unwrap();
+    assert_eq!(plugins.revive().await.unwrap(), ["exits"]);
+    assert_eq!(plugins.clients().len(), 1);
+    plugins.stop().await;
+}
+
+/// A Python interpreter: `LSDOCS_PYTHON`, else `python3` or `python`.
+fn python() -> Option<String> {
+    let candidates = std::env::var("LSDOCS_PYTHON")
+        .into_iter()
+        .chain(["python3".to_owned(), "python".to_owned()]);
+    candidates.into_iter().find(|p| {
+        std::process::Command::new(p)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_connection_to_a_live_plugin_is_a_request_error() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python found");
+        return;
+    };
+    let root = root("bad-frame");
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/plugins/bad_frame.py");
+    let entry = lsdocs_config::Plugin {
+        name: "bad".into(),
+        launch: Launch::External {
+            command: Command::Program {
+                program: python,
+                args: vec![script.to_string_lossy().into_owned()],
+            },
+            transport: Transport::Stdio,
+        },
+        files: Vec::new(),
+    };
+    let plugins = start(&root, vec![entry]).await;
+    let err = plugins.clients()[0]
+        .parse(params("a.txt", "x"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PluginError::Request { .. }), "{err}");
+    assert!(!plugins.clients()[0].is_alive());
+}

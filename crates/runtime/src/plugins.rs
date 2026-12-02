@@ -72,10 +72,26 @@ impl Plugins {
 
     /// Starts again every plugin whose process exited, telling it the same
     /// `initialize` params, and returns their config names in order.
-    /// In-process plugins are never restarted. If one fails to start, that
+    /// In-process plugins are never restarted. After a failed
+    /// [`Plugins::restart`], which leaves none running, every plugin is
+    /// started. If one fails to start, that
     /// error is returned: those restarted before it keep running, and the
     /// rest are tried again by the next call.
     pub async fn revive(&mut self) -> Result<Vec<String>, PluginError> {
+        if self.clients.is_empty() && !self.entries.is_empty() {
+            // A failed restart left none running: start them all.
+            tracing::warn!("plugins failed to start; starting them again");
+            self.clients = start_all(
+                &self.entries,
+                &self.init,
+                &self.root,
+                &self.builtins,
+                &self.events,
+            )
+            .await?;
+            self.events.set_plugins(&self.clients);
+            return Ok(self.entries.iter().map(|e| e.name.clone()).collect());
+        }
         let mut revived = Vec::new();
         let mut result = Ok(());
         for (client, entry) in self.clients.iter_mut().zip(&self.entries) {
