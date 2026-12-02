@@ -91,27 +91,49 @@ fn explicit_id(node: &Node) -> Option<&str> {
         Node::Section(n) => n.id.as_deref(),
         Node::Heading(n) => n.id.as_deref(),
         Node::Figure(n) => n.id.as_deref(),
-        Node::Anchor(n) => Some(&n.id),
+        Node::Anchor(_) | Node::ObjectTarget(_) => node.anchor_id(),
         _ => None,
     }
 }
 
 fn assign_ids(doc: &mut Document, diagnostics: &mut Vec<Diagnostic>) {
     let mut used = HashSet::new();
-    for node in doc.descendants() {
-        if let Some(id) = explicit_id(node)
+    check_ids(&doc.children, None, &doc.source, &mut used, diagnostics);
+    generate_ids(&mut doc.children, false, &mut used);
+}
+
+/// Notes the explicit ids in `nodes` (depth first) in `used`, warning about
+/// any seen before. `section` is the id of the innermost enclosing section:
+/// an object target with that id names the section (a label on it) and is
+/// not a second use.
+fn check_ids(
+    nodes: &[Node],
+    section: Option<&str>,
+    source: &str,
+    used: &mut HashSet<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for node in nodes {
+        let id = explicit_id(node);
+        let names_section = matches!(node, Node::ObjectTarget(_)) && id.is_some() && id == section;
+        if let Some(id) = id
+            && !names_section
             && !used.insert(id.to_owned())
         {
             diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
                 message: format!("id `{id}` is used more than once in this document"),
-                source: Some(doc.source.clone()),
+                source: Some(source.to_owned()),
                 span: node.span(),
                 code: Some("duplicate-id".into()),
             });
         }
+        let inner = match node {
+            Node::Section(n) => n.id.as_deref(),
+            _ => section,
+        };
+        check_ids(node.children(), inner, source, used, diagnostics);
     }
-    generate_ids(&mut doc.children, false, &mut used);
 }
 
 /// Gives sections, and headings that are not section titles, a unique id.
@@ -258,6 +280,36 @@ mod tests {
                 "h:intro-4",
             ]
         );
+    }
+
+    #[test]
+    fn object_target_sharing_its_section_id_is_not_a_duplicate() {
+        let target = |id: &str| {
+            Node::ObjectTarget(lsdocs_plugin_sdk::doctree::ObjectTarget {
+                id: id.into(),
+                domain: "std".into(),
+                kind: "label".into(),
+                name: id.into(),
+                ..Default::default()
+            })
+        };
+        let mut doc = Document::new("a.md");
+        doc.children = vec![section(
+            Some("intro"),
+            vec![heading("Intro", None), target("intro")],
+        )];
+        assert_eq!(normalize(std::slice::from_mut(&mut doc)), []);
+
+        // Elsewhere an object target is an id like any other.
+        let mut doc = Document::new("a.md");
+        doc.children = vec![
+            target("x"),
+            Node::Paragraph(Default::default()),
+            target("x"),
+        ];
+        let diagnostics = normalize(std::slice::from_mut(&mut doc));
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code.as_deref(), Some("duplicate-id"));
     }
 
     #[test]
