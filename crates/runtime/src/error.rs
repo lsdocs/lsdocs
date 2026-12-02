@@ -136,10 +136,18 @@ impl fmt::Display for PluginError {
                 phase,
                 source_file,
                 status: Some(status),
-            } => write!(
-                f,
-                "plugin `{plugin}` exited ({status}) during {phase} of {source_file}"
-            ),
+            } => match status.code() {
+                // The same words on every platform (Windows' own says
+                // "exit code"); a Unix signal keeps the standard text.
+                Some(code) => write!(
+                    f,
+                    "plugin `{plugin}` exited (exit status: {code}) during {phase} of {source_file}"
+                ),
+                None => write!(
+                    f,
+                    "plugin `{plugin}` exited ({status}) during {phase} of {source_file}"
+                ),
+            },
             PluginError::Died {
                 plugin,
                 phase,
@@ -159,5 +167,33 @@ impl std::error::Error for PluginError {
             PluginError::Io { error, .. } | PluginError::Launch { error, .. } => Some(error),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An exit status with code `code`.
+    fn exited(code: u8) -> std::process::ExitStatus {
+        #[cfg(unix)]
+        let status = std::os::unix::process::ExitStatusExt::from_raw(i32::from(code) << 8);
+        #[cfg(windows)]
+        let status = std::os::windows::process::ExitStatusExt::from_raw(u32::from(code));
+        status
+    }
+
+    #[test]
+    fn died_says_exit_status_on_every_platform() {
+        let error = PluginError::Died {
+            plugin: "txt".into(),
+            phase: "parse".into(),
+            source_file: "index.txt".into(),
+            status: Some(exited(3)),
+        };
+        assert_eq!(
+            error.to_string(),
+            "plugin `txt` exited (exit status: 3) during parse of index.txt"
+        );
     }
 }

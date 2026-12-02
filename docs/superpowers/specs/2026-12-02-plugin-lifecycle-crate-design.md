@@ -123,7 +123,7 @@ a new `Died`:
 Died { plugin, phase, source_file, status: Option<ExitStatus> }
 ```
 
-Display: `plugin \`x\` exited (exit code: 3) during render of guide/a.md`.
+Display: `plugin \`x\` exited (exit status: 3) during render of guide/a.md`.
 `HostError` gets `HostError::Plugin(PluginError)` with `From`, and keeps
 `Config`, `Io`, `NoRenderer`. Callers that match on `HostError` (the CLI
 prints them) need updating. This is a breaking change to `lsdocs-host`'s
