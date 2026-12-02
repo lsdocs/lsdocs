@@ -14,7 +14,7 @@
     feature = "transform-nav",
     feature = "transform-toc"
 ))]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -55,6 +55,12 @@ fn start() -> Server {
          [[plugins]]\nname = \"html\"\nbuiltin = \"render-html\"\n",
     );
     write(&dir.join("docs/index.md"), "# Home\n\nFirst version.\n");
+    spawn(dir).0
+}
+
+/// Runs `lsdocs serve` on the site in `dir`. Returns the server, the log
+/// lines up to the one with the port, and a receiver for the rest.
+fn spawn(dir: PathBuf) -> (Server, Vec<String>, mpsc::Receiver<String>) {
     let mut child = Command::new(LSDOCS)
         .arg("serve")
         .arg("--config")
@@ -75,6 +81,7 @@ fn start() -> Server {
         }
     });
     let deadline = Instant::now() + Duration::from_secs(60);
+    let mut seen = Vec::new();
     let port = loop {
         let line = rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -88,8 +95,40 @@ fn start() -> Server {
                 .parse()
                 .unwrap();
         }
+        seen.push(line);
     };
-    Server { child, port, dir }
+    (Server { child, port, dir }, seen, rx)
+}
+
+/// Waits for a log line containing `text`.
+fn wait_for(rx: &mpsc::Receiver<String>, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let line = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| panic!("no log line with {text:?} in time"));
+        if line.contains(text) {
+            return;
+        }
+    }
+}
+
+/// A Python interpreter: `LSDOCS_PYTHON`, else `python3` or `python`.
+fn python() -> Option<String> {
+    let candidates = std::env::var("LSDOCS_PYTHON")
+        .into_iter()
+        .chain(["python3".to_owned(), "python".to_owned()]);
+    candidates.into_iter().find(|p| {
+        Command::new(p)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+/// `s` as a TOML basic string.
+fn toml_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// GETs `path`; returns the status code and body.
@@ -223,4 +262,92 @@ fn serve_rebuilds_and_reloads() {
     reloads.next();
     let (_, body) = get(port, "/");
     assert!(body.contains("Theme two."), "{body}");
+}
+
+/// A site served by `lsdocs serve` whose `txt` plugin exits with status 3
+/// on a page containing `EXIT 3`, or once if `marker` exists then.
+fn dying_site(python: &str, name: &str, page: &str, marker: &Path) -> PathBuf {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/plugins/exits_on_marker.py");
+    let dir = std::env::temp_dir().join(format!("lsdocs-serve-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    write(
+        &dir.join("lsdocs.toml"),
+        &format!(
+            "[[plugins]]\nname = \"txt\"\ncommand = [{}, {}, {}]\n\n\
+             [[plugins]]\nname = \"html\"\nbuiltin = \"render-html\"\n",
+            toml_string(python),
+            toml_string(&script.to_string_lossy()),
+            toml_string(&marker.to_string_lossy())
+        ),
+    );
+    write(&dir.join("docs/index.txt"), page);
+    dir
+}
+
+/// Where a test's `exit-once` marker goes: outside the served site.
+fn marker(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "lsdocs-serve-test-{}-{name}-exit-once",
+        std::process::id()
+    ))
+}
+
+#[test]
+fn serve_revives_a_dead_plugin() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python found");
+        return;
+    };
+    let dir = dying_site(&python, "revive", "EXIT 3\n", &marker("revive"));
+    let (server, seen, rx) = spawn(dir);
+    assert!(
+        seen.iter().any(|l| l.contains("plugin `txt` exited (")),
+        "{seen:#?}"
+    );
+
+    settle();
+    write(&server.dir.join("docs/index.txt"), "Fine now.\n");
+    wait_for(&rx, "plugin `txt` had exited; restarting it");
+    wait_for(&rx, "rebuilt in");
+    let (status, body) = get(server.port, "/");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("<p>Fine now.</p>"), "{body}");
+}
+
+#[test]
+fn serve_restarts_once_when_files_change_after_a_death() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python found");
+        return;
+    };
+    // The plugin exits on its first parse only, so the next rebuild sees one
+    // change, which the watcher cannot split: a new file.
+    let marker = marker("file-set");
+    write(&marker, "");
+    let dir = dying_site(&python, "file-set", "Fine now.\n", &marker);
+    let (server, seen, rx) = spawn(dir);
+    assert!(
+        seen.iter().any(|l| l.contains("plugin `txt` exited (")),
+        "{seen:#?}"
+    );
+
+    // The file set changed, so every plugin is restarted once, and nothing
+    // is revived on top of that.
+    settle();
+    write(&server.dir.join("docs/new.txt"), "New page.\n");
+    let mut log = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !log.iter().any(|l: &String| l.contains("rebuilt in")) {
+        log.push(
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("no rebuild in time"),
+        );
+    }
+    assert!(
+        log.iter()
+            .any(|l| l.contains("source files added or removed")),
+        "{log:#?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("had exited")), "{log:#?}");
+    let _ = std::fs::remove_file(&marker);
 }

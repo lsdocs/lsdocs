@@ -1,12 +1,12 @@
-//! Plugin registry, supervision and the build pipeline.
+//! The lsdocs build pipeline. Plugins are run by `lsdocs_runtime`.
 //!
 //! [`build`] runs one site build:
 //!
 //! 1. **Discover** files under the source directory.
-//! 2. **Start** every configured plugin: builtins in-process, others as child
-//!    processes over stdio or a pipe. Each one is initialized, with the list
-//!    of discovered files in [`ProjectInfo::files`], and its capabilities
-//!    recorded.
+//! 2. **Start** every configured plugin with `lsdocs_runtime`: builtins
+//!    in-process, others as child processes over stdio or a pipe. Each one
+//!    is initialized, with the list of discovered files in
+//!    [`ProjectInfo::files`], and its capabilities recorded.
 //! 3. **Parse** each file with the first parser (in config order) that
 //!    handles its extension and whose `files` globs match. Files no parser
 //!    takes are copied to the output as static assets.
@@ -40,21 +40,20 @@ use std::sync::Arc;
 use lsdocs_config::Config;
 use lsdocs_protocol::doctree::{Document, Value};
 use lsdocs_protocol::{
-    ConfigInfo, Diagnostic, InitializeParams, PROTOCOL_VERSION, ParseParams, ParseResult,
-    ParseTransformEachParams, ProgramInfo, ProjectInfo, RenderParams, RenderTransformAllParams,
-    RenderedPage, Severity, SiteInfo, Syntax,
+    Diagnostic, ParseParams, ParseResult, ParseTransformEachParams, ProgramInfo, RenderParams,
+    RenderTransformAllParams, RenderedPage, Severity, Syntax,
 };
 
 mod cache;
 mod manifest;
 mod normalize;
-mod plugin;
 
 pub use cache::DIR as CACHE_DIR;
 pub use normalize::slug;
 
-pub use plugin::Builtins;
-use plugin::{Events, PluginClient};
+pub use lsdocs_runtime::Builtins;
+pub use lsdocs_runtime::config_dir;
+use lsdocs_runtime::{PluginError, Plugins, discover, initialize_params};
 
 /// A failure that stops the build.
 #[derive(Debug)]
@@ -68,49 +67,8 @@ pub enum HostError {
         /// What went wrong.
         error: std::io::Error,
     },
-    /// A plugin names a builtin that does not exist.
-    UnknownBuiltin {
-        /// Plugin name from the config.
-        plugin: String,
-        /// The builtin it asked for.
-        builtin: String,
-        /// Builtins that do exist.
-        known: String,
-    },
-    /// A plugin process could not be started or waited on.
-    Launch {
-        /// Plugin name from the config.
-        plugin: String,
-        /// What went wrong.
-        error: std::io::Error,
-    },
-    /// A plugin started but did not complete the handshake.
-    Handshake {
-        /// Plugin name from the config.
-        plugin: String,
-        /// What went wrong.
-        message: String,
-    },
-    /// A plugin speaks a different protocol version.
-    ProtocolMismatch {
-        /// Plugin name from the config.
-        plugin: String,
-        /// The plugin's version.
-        theirs: String,
-        /// The host's version.
-        ours: String,
-    },
-    /// A plugin request failed.
-    Plugin {
-        /// Plugin name from the config.
-        plugin: String,
-        /// The phase, e.g. `"parse"`.
-        phase: String,
-        /// The source file being processed.
-        source_file: String,
-        /// What went wrong.
-        message: String,
-    },
+    /// Starting, talking to or stopping a plugin failed.
+    Plugin(PluginError),
     /// There are documents to render but no plugin can render.
     NoRenderer,
 }
@@ -122,19 +80,11 @@ impl HostError {
             error,
         }
     }
+}
 
-    pub(crate) fn launch(plugin: &str, error: std::io::Error) -> Self {
-        Self::Launch {
-            plugin: plugin.into(),
-            error,
-        }
-    }
-
-    pub(crate) fn handshake(plugin: &str, message: impl Into<String>) -> Self {
-        Self::Handshake {
-            plugin: plugin.into(),
-            message: message.into(),
-        }
+impl From<PluginError> for HostError {
+    fn from(error: PluginError) -> Self {
+        Self::Plugin(error)
     }
 }
 
@@ -143,35 +93,7 @@ impl fmt::Display for HostError {
         match self {
             HostError::Config(msg) => write!(f, "config: {msg}"),
             HostError::Io { path, error } => write!(f, "{}: {error}", path.display()),
-            HostError::UnknownBuiltin {
-                plugin,
-                builtin,
-                known,
-            } => write!(
-                f,
-                "plugin `{plugin}`: no builtin named `{builtin}` (available: {known})"
-            ),
-            HostError::Launch { plugin, error } => {
-                write!(f, "plugin `{plugin}`: failed to launch: {error}")
-            }
-            HostError::Handshake { plugin, message } => write!(f, "plugin `{plugin}`: {message}"),
-            HostError::ProtocolMismatch {
-                plugin,
-                theirs,
-                ours,
-            } => write!(
-                f,
-                "plugin `{plugin}` speaks protocol version {theirs}, but this lsdocs speaks {ours}"
-            ),
-            HostError::Plugin {
-                plugin,
-                phase,
-                source_file,
-                message,
-            } => write!(
-                f,
-                "plugin `{plugin}` failed to {phase} {source_file}: {message}"
-            ),
+            HostError::Plugin(error) => error.fmt(f),
             HostError::NoRenderer => f.write_str("no configured plugin can render documents"),
         }
     }
@@ -180,7 +102,8 @@ impl fmt::Display for HostError {
 impl std::error::Error for HostError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            HostError::Io { error, .. } | HostError::Launch { error, .. } => Some(error),
+            HostError::Io { error, .. } => Some(error),
+            HostError::Plugin(error) => error.source(),
             _ => None,
         }
     }
@@ -307,7 +230,7 @@ where
     Fut: Future<Output = R> + Send + 'static,
 {
     use futures_util::stream::{self, StreamExt};
-    let width = plugin::default_concurrency() * 2;
+    let width = lsdocs_runtime::default_concurrency() * 2;
     stream::iter(items)
         .map(|item| {
             let task = tokio::spawn(f(item));
@@ -360,10 +283,7 @@ pub async fn build(
 pub struct Session {
     config: Config,
     root: PathBuf,
-    builtins: Builtins,
-    events: Events,
-    init: InitializeParams,
-    plugins: Vec<Arc<PluginClient>>,
+    plugins: Plugins,
     cache: Option<Arc<cache::Cache>>,
     /// Digests of the files the last build left in the output directory.
     outputs: HashMap<String, blake3::Hash>,
@@ -378,7 +298,7 @@ impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Session")
             .field("root", &self.root)
-            .field("plugins", &self.plugins.len())
+            .field("plugins", &self.plugins.clients().len())
             .finish_non_exhaustive()
     }
 }
@@ -392,17 +312,16 @@ impl Session {
         options: &BuildOptions,
     ) -> Result<Self, HostError> {
         let files = discover(&root.join(&config.source_dir))?;
-        let init = initialize_params(&config, root, files);
-        let events = Events::default();
-        let plugins = start_plugins(&config, &init, root, builtins, &events).await?;
+        let init = initialize_params(&config, root, files, host_info());
+        let plugins = {
+            let _phase = Phase::start("start", format_args!("{} plugin(s)", config.plugins.len()));
+            Plugins::start(&config, init, root, builtins).await?
+        };
         let cache = options
             .cache
-            .then(|| Arc::new(cache::Cache::new(cache::dir(root), &init)));
+            .then(|| Arc::new(cache::Cache::new(cache::dir(root), plugins.init())));
         Ok(Self {
             root: root.to_path_buf(),
-            builtins: builtins.clone(),
-            events,
-            init,
             plugins,
             cache,
             earlier: manifest::read(root, &root.join(&config.output_dir)),
@@ -413,21 +332,22 @@ impl Session {
     }
 
     /// Builds the site, restarting the plugins first if the set of source
-    /// files changed since they started.
+    /// files changed since they started, and otherwise restarting any whose
+    /// process exited.
     pub async fn build(&mut self) -> Result<BuildReport, HostError> {
         let files = discover(&self.root.join(&self.config.source_dir))?;
-        if files != self.init.project.files {
+        if files != self.plugins.init().project.files {
             tracing::info!("source files added or removed; restarting plugins");
-            stop_plugins(std::mem::take(&mut self.plugins)).await;
-            self.init = initialize_params(&self.config, &self.root, files);
-            self.plugins = start_plugins(
-                &self.config,
-                &self.init,
-                &self.root,
-                &self.builtins,
-                &self.events,
-            )
-            .await?;
+            let init = initialize_params(&self.config, &self.root, files, host_info());
+            let _phase = Phase::start(
+                "start",
+                format_args!("{} plugin(s)", self.config.plugins.len()),
+            );
+            self.plugins.restart(init).await?;
+        } else {
+            // A plugin that exited (during the last build, say) is started
+            // again; one still dead fails this build.
+            self.plugins.revive().await?;
         }
         if let Some(cache) = &self.cache {
             cache.begin_build();
@@ -435,7 +355,7 @@ impl Session {
         let mut report = run_pipeline(
             &self.config,
             &self.root,
-            &self.init.project.files,
+            &self.plugins.init().project.files,
             &self.plugins,
             self.cache.clone(),
             &mut self.outputs,
@@ -457,7 +377,7 @@ impl Session {
             cache.prune();
         }
         // Diagnostics plugins sent as notifications, during this build.
-        let notified = self.events.take_diagnostics();
+        let notified = self.plugins.take_diagnostics();
         let mut report = report?;
         report.diagnostics.extend(notified);
         self.dependencies.clone_from(&report.dependencies);
@@ -475,10 +395,7 @@ impl Session {
     /// files: a change to one is a change of settings, which needs the
     /// plugins restarted, as `lsdocs serve` does.
     pub fn config_files(&self) -> std::collections::BTreeSet<PathBuf> {
-        self.plugins
-            .iter()
-            .flat_map(|p| p.config_files.iter().cloned())
-            .collect()
+        self.plugins.config_files()
     }
 
     /// The configuration the session builds.
@@ -488,80 +405,15 @@ impl Session {
 
     /// Stops every plugin.
     pub async fn stop(self) {
-        stop_plugins(self.plugins).await;
+        self.plugins.stop().await;
     }
 }
 
-/// The `initialize` params for a project with these source files.
-fn initialize_params(config: &Config, root: &Path, files: Vec<String>) -> InitializeParams {
-    InitializeParams {
-        protocol_version: PROTOCOL_VERSION.into(),
-        host: ProgramInfo {
-            name: "lsdocs".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-        },
-        project: ProjectInfo {
-            root: std::path::absolute(root)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned()),
-            source_dir: std::path::absolute(root.join(&config.source_dir))
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned()),
-            files,
-        },
-        site: SiteInfo {
-            title: config.title.clone(),
-            base_url: config.base_url.clone(),
-        },
-        config: ConfigInfo {
-            dir: std::path::absolute(config_dir(root))
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            name: String::new(),
-        },
-    }
-}
-
-/// Where plugins' settings are: `.config/` in the project directory.
-pub fn config_dir(root: &Path) -> std::path::PathBuf {
-    root.join(".config")
-}
-
-/// Starts every configured plugin; if one fails, stops those started.
-async fn start_plugins(
-    config: &Config,
-    init: &InitializeParams,
-    root: &Path,
-    builtins: &Builtins,
-    events: &Events,
-) -> Result<Vec<Arc<PluginClient>>, HostError> {
-    let mut plugins = Vec::with_capacity(config.plugins.len());
-    let _phase = Phase::start("start", format_args!("{} plugin(s)", config.plugins.len()));
-    for entry in &config.plugins {
-        match PluginClient::start(entry, init, root, builtins, events).await {
-            Ok(plugin) => plugins.push(Arc::new(plugin)),
-            Err(e) => {
-                stop_plugins(plugins).await;
-                return Err(e);
-            }
-        }
-    }
-    events.set_plugins(&plugins);
-    Ok(plugins)
-}
-
-/// Stops plugins. Every task using one has finished by now, so each `Arc`
-/// is the last one.
-async fn stop_plugins(plugins: Vec<Arc<PluginClient>>) {
-    for plugin in plugins {
-        let Ok(plugin) = Arc::try_unwrap(plugin) else {
-            tracing::warn!("a plugin is still in use at shutdown");
-            continue;
-        };
-        if let Err(e) = plugin.shutdown().await {
-            tracing::warn!("{e}");
-        }
+/// This program, as plugins are told in `initialize`.
+fn host_info() -> ProgramInfo {
+    ProgramInfo {
+        name: "lsdocs".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
     }
 }
 
@@ -569,11 +421,12 @@ async fn run_pipeline(
     config: &Config,
     root: &Path,
     files: &[String],
-    plugins: &[Arc<PluginClient>],
+    set: &Plugins,
     cache: Option<Arc<cache::Cache>>,
     previous: &mut HashMap<String, blake3::Hash>,
     earlier: &[String],
 ) -> Result<BuildReport, HostError> {
+    let plugins = set.clients();
     let mut report = BuildReport::default();
     let source_dir = root.join(&config.source_dir);
     let output_dir = root.join(&config.output_dir);
@@ -584,7 +437,7 @@ async fn run_pipeline(
     for source in files.iter().cloned() {
         let ext = source.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
         let parser = plugins.iter().find(|p| {
-            p.capabilities
+            p.capabilities()
                 .parse
                 .as_ref()
                 .is_some_and(|cap| cap.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
@@ -596,10 +449,7 @@ async fn run_pipeline(
         }
     }
     // Every plugin's directives and roles, for the parsers.
-    let mut syntax = Syntax::default();
-    for plugin in plugins {
-        syntax.merge(&plugin.capabilities.syntax);
-    }
+    let syntax = set.syntax();
     let syntax_key = serde_json::to_vec(&syntax).unwrap_or_default();
     let syntax = Arc::new(syntax);
     let phase = Phase::start(
@@ -681,7 +531,7 @@ async fn run_pipeline(
     // parallel.
     let transformers: Vec<_> = plugins
         .iter()
-        .filter(|p| p.capabilities.transform.is_some())
+        .filter(|p| p.capabilities().transform.is_some())
         .collect();
     let phase = Phase::start(
         "transform",
@@ -692,9 +542,9 @@ async fn run_pipeline(
         ),
     );
     for plugin in transformers {
-        tracing::debug!("transform: plugin `{}`", plugin.name);
+        tracing::debug!("transform: plugin `{}`", plugin.name());
         let collects = plugin
-            .capabilities
+            .capabilities()
             .transform
             .as_ref()
             .is_some_and(|t| t.each);
@@ -716,7 +566,7 @@ async fn run_pipeline(
                         let source = document.source.clone();
                         let key = cache::document_key(&cache, &plugin, "collect", &document, &[]);
                         if let Some(result) = cache::get(&cache, &key) {
-                            return Ok((source, result));
+                            return Ok::<_, HostError>((source, result));
                         }
                         let result = plugin.read(ParseTransformEachParams { document }).await?;
                         cache::put(&cache, &key, &result, &result.dependencies);
@@ -757,7 +607,7 @@ async fn run_pipeline(
                         severity: Severity::Error,
                         message: format!(
                             "plugin `{}` generated a document at `{}`, which is taken or not a valid path",
-                            plugin.name, document.source
+                            plugin.name(), document.source
                         ),
                         ..Diagnostic::default()
                     });
@@ -797,7 +647,7 @@ async fn run_pipeline(
                 async move {
                     let key = cache::document_key(&cache, &plugin, "apply", &document, &digest);
                     if let Some(result) = cache::get(&cache, &key) {
-                        return Ok((i, result));
+                        return Ok::<_, HostError>((i, result));
                     }
                     let result = plugin.apply(document).await?;
                     cache::put(&cache, &key, &result, &result.dependencies);
@@ -830,7 +680,7 @@ async fn run_pipeline(
         let (renderer, render) = plugins
             .iter()
             .find_map(|p| {
-                let render = p.capabilities.render.as_ref()?;
+                let render = p.capabilities().render.as_ref()?;
                 (!render.formats.is_empty()).then_some((p, render))
             })
             .ok_or(HostError::NoRenderer)?;
@@ -860,7 +710,7 @@ async fn run_pipeline(
                     );
                     if let Some(result) = cache::get(&cache, &key) {
                         tracing::trace!("render: {source} (cached)");
-                        return Ok((source, metadata, result));
+                        return Ok::<_, HostError>((source, metadata, result));
                     }
                     tracing::trace!("render: {source}");
                     let result = renderer.render(RenderParams { document, format }).await?;
@@ -905,7 +755,8 @@ async fn run_pipeline(
                         severity: Severity::Error,
                         message: format!(
                             "plugin `{}` returned a site file with an invalid or taken path `{}`",
-                            renderer.name, file.path
+                            renderer.name(),
+                            file.path
                         ),
                         ..Diagnostic::default()
                     });
@@ -1021,42 +872,51 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), HostError> {
     std::fs::write(path, bytes).map_err(|e| HostError::io(path, e))
 }
 
-/// Files under `dir`, relative to it with `/` separators, sorted. Hidden
-/// files and directories (starting with `.`) are skipped.
-fn discover(dir: &Path) -> Result<Vec<String>, HostError> {
-    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), HostError> {
-        let entries = std::fs::read_dir(dir).map_err(|e| HostError::io(dir, e))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| HostError::io(dir, e))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let file_type = entry
-                .file_type()
-                .map_err(|e| HostError::io(entry.path(), e))?;
-            if file_type.is_dir() {
-                walk(&entry.path(), &rel, out)?;
-            } else {
-                out.push(rel);
-            }
-        }
-        Ok(())
-    }
-    let mut files = Vec::new();
-    walk(dir, "", &mut files)?;
-    files.sort();
-    Ok(files)
-}
-
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+
+    #[tokio::test]
+    async fn file_set_change_skips_revive() {
+        // A source file added between builds restarts every plugin once, with
+        // the new file list; nothing is left for `revive` to do afterwards.
+        let root =
+            std::env::temp_dir().join(format!("lsdocs-host-{}-file-set", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.bin"), "a").unwrap();
+        let builtins =
+            Builtins::new().with("quiet", || lsdocs_plugin_sdk::Plugin::new("quiet", "0"));
+        let config = Config {
+            title: None,
+            base_url: None,
+            source_dir: "docs".into(),
+            output_dir: "site".into(),
+            plugins: vec![lsdocs_config::Plugin {
+                name: "quiet".into(),
+                launch: lsdocs_config::Launch::Builtin {
+                    name: "quiet".into(),
+                },
+                files: Vec::new(),
+            }],
+        };
+        let options = BuildOptions { cache: false };
+        let mut session = Session::start(config, &root, &builtins, &options)
+            .await
+            .unwrap();
+        session.build().await.unwrap();
+        std::fs::write(root.join("docs/b.bin"), "b").unwrap();
+        session.build().await.unwrap();
+        assert_eq!(session.plugins.init().project.files, ["a.bin", "b.bin"]);
+        assert_eq!(
+            session.plugins.revive().await.unwrap(),
+            Vec::<String>::new()
+        );
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn in_parallel_keeps_input_order() {

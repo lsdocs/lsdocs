@@ -65,6 +65,7 @@
     ],
     lsdocs: [
         lsdocs-host,
+        lsdocs-runtime,
         lsdocs
     ],
     lsdocs-bench: [

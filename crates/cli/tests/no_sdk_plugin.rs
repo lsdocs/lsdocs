@@ -1,7 +1,8 @@
 //! A plugin written from `spec/wire.md` alone, with no lsdocs SDK:
 //! `examples/plugins/txt-parser/txt_parser.py`, standard-library Python.
 //! Building a site with it checks that the spec is enough to implement the
-//! protocol. Skipped when no Python is installed.
+//! protocol. Skipped when no Python is installed. A variant of it that
+//! exits mid-build checks what a build does when a plugin dies.
 
 // These tests build sites with the built-in plugins.
 #![cfg(all(
@@ -78,6 +79,40 @@ fn a_plugin_written_from_the_spec_builds_a_site() {
         "{html}"
     );
     assert!(html.contains("<p>Second paragraph.</p>"), "{html}");
+}
+
+#[test]
+fn a_plugin_that_exits_fails_the_build_with_its_status() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python found");
+        return;
+    };
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/plugins/exits_on_marker.py");
+    let site = std::env::temp_dir().join(format!("lsdocs-test-{}-exits", std::process::id()));
+    let _ = std::fs::remove_dir_all(&site);
+    std::fs::create_dir_all(site.join("docs")).unwrap();
+    std::fs::write(
+        site.join("lsdocs.toml"),
+        format!(
+            "[[plugins]]\nname = \"txt\"\ncommand = [{}, {}]\n\n\
+             [[plugins]]\nname = \"html\"\nbuiltin = \"render-html\"\n",
+            toml_string(&python),
+            toml_string(&script.to_string_lossy())
+        ),
+    )
+    .unwrap();
+    std::fs::write(site.join("docs/index.txt"), "EXIT 3\n").unwrap();
+    let output = Command::new(LSDOCS)
+        .args(["build", "--no-cache", "--config"])
+        .arg(site.join("lsdocs.toml"))
+        .env_remove("LSDOCS_LOG")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let _ = std::fs::remove_dir_all(&site);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("plugin `txt` exited ("), "{stderr}");
+    assert!(stderr.contains("during parse of index.txt"), "{stderr}");
 }
 
 /// `s` as a TOML basic string.

@@ -1,0 +1,83 @@
+//! The project the plugins work on: its files, and what they are told
+//! about it in `initialize`.
+
+use std::path::{Path, PathBuf};
+
+use lsdocs_config::Config;
+use lsdocs_protocol::{
+    ConfigInfo, InitializeParams, PROTOCOL_VERSION, ProgramInfo, ProjectInfo, SiteInfo,
+};
+
+use crate::PluginError;
+
+/// The `initialize` params for a project with these source files, from
+/// the program `host`.
+pub fn initialize_params(
+    config: &Config,
+    root: &Path,
+    files: Vec<String>,
+    host: ProgramInfo,
+) -> InitializeParams {
+    InitializeParams {
+        protocol_version: PROTOCOL_VERSION.into(),
+        host,
+        project: ProjectInfo {
+            root: std::path::absolute(root)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+            source_dir: std::path::absolute(root.join(&config.source_dir))
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+            files,
+        },
+        site: SiteInfo {
+            title: config.title.clone(),
+            base_url: config.base_url.clone(),
+        },
+        config: ConfigInfo {
+            dir: std::path::absolute(config_dir(root))
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            name: String::new(),
+        },
+    }
+}
+
+/// Where plugins' settings are: `.config/` in the project directory.
+pub fn config_dir(root: &Path) -> PathBuf {
+    root.join(".config")
+}
+
+/// Files under `dir`, relative to it with `/` separators, sorted. Hidden
+/// files and directories (starting with `.`) are skipped.
+pub fn discover(dir: &Path) -> Result<Vec<String>, PluginError> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), PluginError> {
+        let entries = std::fs::read_dir(dir).map_err(|e| PluginError::io(dir, e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| PluginError::io(dir, e))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let file_type = entry
+                .file_type()
+                .map_err(|e| PluginError::io(entry.path(), e))?;
+            if file_type.is_dir() {
+                walk(&entry.path(), &rel, out)?;
+            } else {
+                out.push(rel);
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, "", &mut files)?;
+    files.sort();
+    Ok(files)
+}
