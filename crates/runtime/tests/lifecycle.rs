@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use lsdocs_config::{Command, Config, Launch, Transport};
 use lsdocs_plugin_sdk::{Context, Parser, Plugin, PluginResult};
 use lsdocs_protocol::doctree::Document;
-use lsdocs_protocol::{InitializeParams, ParseParams, ParseResult};
+use lsdocs_protocol::{HostParseParams, InitializeParams, ParseParams, ParseResult};
 use lsdocs_runtime::{Builtins, PluginError, Plugins};
 
 /// Exits with status 3 when asked to parse text containing `EXIT`.
@@ -31,11 +31,65 @@ impl Parser for ExitsOnParse {
     }
 }
 
+/// Parses `ask` files by asking the host to parse their text as `txt`.
+struct Asks;
+
+impl Parser for Asks {
+    fn extensions(&self) -> Vec<String> {
+        vec!["ask".into()]
+    }
+
+    async fn parse(&self, params: ParseParams, ctx: &Context) -> PluginResult<ParseResult> {
+        ctx.host_parse(HostParseParams {
+            extension: "txt".into(),
+            source: params.source,
+            text: params.text,
+            ..HostParseParams::default()
+        })
+        .await
+    }
+}
+
+/// Parses nothing: an in-process plugin that is never revived.
+struct Quiet;
+
+impl Parser for Quiet {
+    fn extensions(&self) -> Vec<String> {
+        vec!["quiet".into()]
+    }
+
+    async fn parse(&self, params: ParseParams, _ctx: &Context) -> PluginResult<ParseResult> {
+        Ok(ParseResult {
+            document: Document::new(params.source),
+            ..ParseResult::default()
+        })
+    }
+}
+
+fn builtins() -> Builtins {
+    Builtins::new()
+        .with("asks", || Plugin::new("asks", "0").parser(Asks))
+        .with("quiet", || Plugin::new("quiet", "0").parser(Quiet))
+}
+
+fn builtin_entry(name: &str) -> lsdocs_config::Plugin {
+    lsdocs_config::Plugin {
+        name: name.into(),
+        launch: Launch::Builtin { name: name.into() },
+        files: Vec::new(),
+    }
+}
+
 /// The plugin side, when this binary was started as a plugin.
 #[test]
 fn plugin_process() {
     if std::env::var_os(lsdocs_rpc::transport::pipe::ENV_VAR).is_none() {
         return;
+    }
+    // The host runs plugins in their root: a `fail-start` file there makes
+    // this one exit before it connects.
+    if Path::new("fail-start").exists() {
+        std::process::exit(1);
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -88,7 +142,7 @@ async fn start(root: &Path, plugins: Vec<lsdocs_config::Plugin>) -> Plugins {
         &config(plugins),
         InitializeParams::default(),
         root,
-        &Builtins::new(),
+        &builtins(),
     )
     .await
     .unwrap()
@@ -147,4 +201,49 @@ async fn parallel_requests_all_report_died() {
             .all(|r| matches!(r, Err(PluginError::Died { .. }))),
         "{results:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revive_restarts_only_dead_remote_plugins() {
+    let root = root("revive");
+    let mut plugins = start(&root, vec![builtin_entry("quiet"), exits_entry()]).await;
+    assert_eq!(plugins.revive().await.unwrap(), Vec::<String>::new());
+    let _ = plugins.clients()[1].parse(params("a.txt", "EXIT")).await;
+    assert_eq!(plugins.revive().await.unwrap(), ["exits"]);
+    assert!(plugins.clients().iter().all(|c| c.is_alive()));
+    plugins.clients()[1]
+        .parse(params("a.txt", "fine"))
+        .await
+        .unwrap();
+    plugins.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revive_reregisters_for_host_parse() {
+    let root = root("reregister");
+    let mut plugins = start(&root, vec![exits_entry(), builtin_entry("asks")]).await;
+    let _ = plugins.clients()[0].parse(params("a.txt", "EXIT")).await;
+    plugins.revive().await.unwrap();
+    plugins.clients()[1]
+        .parse(params("b.ask", "fine"))
+        .await
+        .unwrap();
+    plugins.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revive_failure_is_retried_next_time() {
+    let root = root("retry");
+    let mut plugins = start(&root, vec![exits_entry()]).await;
+    let marker = root.join("fail-start");
+    std::fs::write(&marker, "").unwrap();
+    let _ = plugins.clients()[0].parse(params("a.txt", "EXIT")).await;
+    let failed = plugins.revive().await;
+    assert!(
+        matches!(failed, Err(PluginError::Handshake { .. })),
+        "{failed:?}"
+    );
+    std::fs::remove_file(&marker).unwrap();
+    assert_eq!(plugins.revive().await.unwrap(), ["exits"]);
+    plugins.stop().await;
 }

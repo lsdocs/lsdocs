@@ -70,6 +70,38 @@ impl Plugins {
         Ok(())
     }
 
+    /// Starts again every plugin whose process exited, telling it the same
+    /// `initialize` params, and returns their config names in order.
+    /// In-process plugins are never restarted. If one fails to start, that
+    /// error is returned: those restarted before it keep running, and the
+    /// rest are tried again by the next call.
+    pub async fn revive(&mut self) -> Result<Vec<String>, PluginError> {
+        let mut revived = Vec::new();
+        let mut result = Ok(());
+        for (client, entry) in self.clients.iter_mut().zip(&self.entries) {
+            if client.is_alive() {
+                continue;
+            }
+            tracing::warn!("plugin `{}` had exited; restarting it", entry.name);
+            match PluginClient::start(entry, &self.init, &self.root, &self.builtins, &self.events)
+                .await
+            {
+                // The old client is dropped here; its process is gone, so
+                // there is nothing to shut down politely.
+                Ok(started) => {
+                    *client = Arc::new(started);
+                    revived.push(entry.name.clone());
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        self.events.set_plugins(&self.clients);
+        result.map(|()| revived)
+    }
+
     /// The running plugins, in config order.
     pub fn clients(&self) -> &[Arc<PluginClient>] {
         &self.clients

@@ -332,7 +332,8 @@ impl Session {
     }
 
     /// Builds the site, restarting the plugins first if the set of source
-    /// files changed since they started.
+    /// files changed since they started, and otherwise restarting any whose
+    /// process exited.
     pub async fn build(&mut self) -> Result<BuildReport, HostError> {
         let files = discover(&self.root.join(&self.config.source_dir))?;
         if files != self.plugins.init().project.files {
@@ -343,6 +344,10 @@ impl Session {
                 format_args!("{} plugin(s)", self.config.plugins.len()),
             );
             self.plugins.restart(init).await?;
+        } else {
+            // A plugin that exited (during the last build, say) is started
+            // again; one still dead fails this build.
+            self.plugins.revive().await?;
         }
         if let Some(cache) = &self.cache {
             cache.begin_build();
@@ -869,7 +874,49 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), HostError> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+
+    #[tokio::test]
+    async fn file_set_change_skips_revive() {
+        // A source file added between builds restarts every plugin once, with
+        // the new file list; nothing is left for `revive` to do afterwards.
+        let root =
+            std::env::temp_dir().join(format!("lsdocs-host-{}-file-set", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.bin"), "a").unwrap();
+        let builtins =
+            Builtins::new().with("quiet", || lsdocs_plugin_sdk::Plugin::new("quiet", "0"));
+        let config = Config {
+            title: None,
+            base_url: None,
+            source_dir: "docs".into(),
+            output_dir: "site".into(),
+            plugins: vec![lsdocs_config::Plugin {
+                name: "quiet".into(),
+                launch: lsdocs_config::Launch::Builtin {
+                    name: "quiet".into(),
+                },
+                files: Vec::new(),
+            }],
+        };
+        let options = BuildOptions { cache: false };
+        let mut session = Session::start(config, &root, &builtins, &options)
+            .await
+            .unwrap();
+        session.build().await.unwrap();
+        std::fs::write(root.join("docs/b.bin"), "b").unwrap();
+        session.build().await.unwrap();
+        assert_eq!(session.plugins.init().project.files, ["a.bin", "b.bin"]);
+        assert_eq!(
+            session.plugins.revive().await.unwrap(),
+            Vec::<String>::new()
+        );
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn in_parallel_keeps_input_order() {
