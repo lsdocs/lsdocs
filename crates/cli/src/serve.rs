@@ -1,7 +1,7 @@
 //! `lsdocs serve`: build, serve the output over HTTP, and rebuild when
 //! files change, reloading open pages.
 //!
-//! - **Watching** polls the site directory every [`POLL`] for changed
+//! - **Watching** polls the project directory every [`POLL`] for changed
 //!   modification times and sizes. Polling needs no platform support and
 //!   also works on network and WSL mounts, where file events often do not
 //!   arrive. The output directory, the cache and hidden directories are
@@ -33,7 +33,7 @@ use tokio::sync::broadcast;
 use crate::keys::{self, Key, Keys};
 use crate::log;
 
-/// How often the site directory is checked for changes.
+/// How often the project directory is checked for changes.
 pub const POLL: Duration = Duration::from_millis(250);
 
 /// The server-sent events endpoint pages listen on for reloads.
@@ -59,7 +59,7 @@ pub async fn serve(
     builtins: &Builtins,
     options: &ServeOptions,
 ) -> Result<(), String> {
-    let root = crate::site_root(config_path);
+    let root = crate::project_root(config_path);
     let load = || crate::load_config(config_path, overrides.clone());
     let mut session = Session::start(load()?, &root, builtins, &options.build)
         .await
@@ -74,7 +74,7 @@ pub async fn serve(
     let (reload, _) = broadcast::channel(16);
     tokio::spawn(http(listener, output_dir.clone(), reload.clone()));
     let mut keys = Keys::start();
-    // Printed, not logged: `--quiet` still shows where the site is.
+    // Printed, not logged: `--quiet` still shows where the website is.
     eprintln!(
         "serving {} at http://{addr}/ ({})",
         output_dir.display(),
@@ -245,7 +245,7 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
 }
 
 /// Modification times and sizes of every watched file: those under the
-/// site directory, and the files the last build depended on (which may be
+/// project directory, and the files the last build depended on (which may be
 /// elsewhere, such as the code of generated API pages; a missing one counts
 /// as watched too, so creating it rebuilds).
 #[derive(Debug, PartialEq, Eq)]
@@ -284,13 +284,13 @@ impl Snapshot {
     }
 }
 
-/// The site config, every plugin's settings under `.config/`, and the
+/// The project config, every plugin's settings under `.config/`, and the
 /// other files (and directories) plugins read settings from, such as a
 /// theme directory's: a change to any restarts the plugins, which read
 /// their settings at startup.
 #[derive(Debug, PartialEq, Eq)]
 struct ConfigState {
-    site: (Option<(SystemTime, u64)>, Snapshot),
+    project: (Option<(SystemTime, u64)>, Snapshot),
     files: ConfigFiles,
 }
 
@@ -318,7 +318,7 @@ impl ConfigFiles {
 impl ConfigState {
     fn take(config_path: &Path, config_dir: &Path, session: &Session) -> Self {
         Self {
-            site: (
+            project: (
                 stamp(config_path),
                 Snapshot::take(config_dir, &[], &BTreeSet::new()),
             ),

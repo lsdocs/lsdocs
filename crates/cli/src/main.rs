@@ -10,7 +10,7 @@ mod keys;
 mod log;
 mod serve;
 
-/// Build documentation sites with language-agnostic plugins.
+/// A documentation processor with language-agnostic plugins.
 #[derive(Debug, Parser)]
 #[command(name = "lsdocs", version)]
 struct Cli {
@@ -33,7 +33,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Build the site.
+    /// Build the project's documentation.
     Build {
         /// Path to the config file. Paths in it are relative to its directory.
         #[arg(short, long, default_value = "lsdocs.toml")]
@@ -52,7 +52,8 @@ enum Commands {
         #[arg(long)]
         no_cache: bool,
     },
-    /// Build the site, serve it, and rebuild and reload pages on changes.
+    /// Build the project as a website, serve it, and rebuild and reload
+    /// pages on changes.
     Serve {
         /// Path to the config file. Paths in it are relative to its directory.
         #[arg(short, long, default_value = "lsdocs.toml")]
@@ -76,9 +77,9 @@ enum Commands {
         #[arg(short, long, default_value_t = 8000)]
         port: u16,
     },
-    /// Create a starter site: `lsdocs.toml` and `docs/index.md`.
+    /// Create a starter project: `lsdocs.toml` and `docs/index.md`.
     Init {
-        /// Directory to create the site in.
+        /// Directory to create the project in.
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
@@ -211,8 +212,8 @@ fn load_config(config_path: &Path, cli: Overrides) -> Result<Config, String> {
     Ok(config)
 }
 
-/// The site's root: the directory holding the config file.
-fn site_root(config_path: &Path) -> PathBuf {
+/// The project's root: the directory holding the config file.
+fn project_root(config_path: &Path) -> PathBuf {
     match config_path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
@@ -225,7 +226,7 @@ async fn build(
     options: &BuildOptions,
 ) -> Result<ExitCode, String> {
     let config = load_config(config_path, cli)?;
-    let root = site_root(config_path);
+    let root = project_root(config_path);
 
     let report = lsdocs_host::build(&config, &root, &builtins(), options)
         .await

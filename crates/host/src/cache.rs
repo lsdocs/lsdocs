@@ -8,7 +8,7 @@
 //! Only plugins that declare a cache key in their capabilities
 //! (`Capabilities::cache`) are cached. A result's key covers the cache
 //! format, the lsdocs version, the plugin's name, version, settings files and
-//! cache key, the project and site settings (but not the file list), the
+//! cache key, the project and `[site]` settings (but not the file list), the
 //! phase, and the request's input. Entries are MessagePack files named by
 //! their key in `.lsdocs-cache/` at the project root. After a build, entries it did not use
 //! are deleted, so the cache holds what the last build needed. Other files
@@ -45,7 +45,7 @@ pub(crate) struct Cache {
     dir: PathBuf,
     /// The project directory, which relative dependency paths start from.
     root: PathBuf,
-    /// The project and site settings part of every key.
+    /// The project and `[site]` settings part of every key.
     settings: Vec<u8>,
     /// Encoded entries, by key.
     memory: Mutex<HashMap<String, Arc<Vec<u8>>>>,

@@ -21,7 +21,7 @@ pub(crate) fn normalize(documents: &mut [Document]) -> Vec<Diagnostic> {
     normalize_among(documents, &sources)
 }
 
-/// Normalizes `documents`, which are among the site's documents
+/// Normalizes `documents`, which are among the project's documents
 /// `sources` (e.g. documents a plugin generated, joining the others).
 pub(crate) fn normalize_among(
     documents: &mut [Document],
@@ -36,7 +36,7 @@ pub(crate) fn normalize_among(
 }
 
 /// Gives every link in `doc` without a `target` the one its URL points
-/// to, among the site's documents `sources` (see [`link_target`]).
+/// to, among the project's documents `sources` (see [`link_target`]).
 pub(crate) fn link_targets(doc: &mut Document, sources: &BTreeSet<String>) {
     let source = doc.source.clone();
     visit(&mut doc.children, &mut |node| {

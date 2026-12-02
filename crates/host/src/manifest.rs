@@ -28,7 +28,7 @@ struct Manifest {
     files: Vec<String>,
 }
 
-/// The manifest's path for the site at `root`.
+/// The manifest's path for the project at `root`.
 fn path(root: &Path) -> PathBuf {
     crate::cache::dir(root).join(FILE)
 }
@@ -92,7 +92,7 @@ mod tests {
     /// A fresh directory. A counter keeps parallel tests apart: a clock
     /// that only resolves microseconds (macOS) gives two of them the same
     /// time.
-    fn site() -> PathBuf {
+    fn project() -> PathBuf {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "lsdocs-manifest-{}-{}",
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn round_trips_for_the_same_output_dir_only() {
-        let root = site();
+        let root = project();
         let out = root.join("_site");
         let files = ["b.html".to_owned(), "a.css".to_owned()];
         write(&root, &out, files.iter());
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn drops_paths_outside_the_output_dir_and_bad_manifests() {
-        let root = site();
+        let root = project();
         let out = root.join("_site");
         assert!(read(&root, &out).is_empty());
         let manifest = Manifest {
