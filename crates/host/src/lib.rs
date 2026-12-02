@@ -685,7 +685,13 @@ async fn run_pipeline(
             })
             .ok_or(HostError::NoRenderer)?;
         let format = render.formats[0].clone();
-        let site = render.all;
+        // Every plugin that asked for `render/transform/all`, in config
+        // order: the renderer and any that only write output files.
+        let all_plugins: Vec<_> = plugins
+            .iter()
+            .filter(|p| p.capabilities().render.as_ref().is_some_and(|r| r.all))
+            .collect();
+        let site = !all_plugins.is_empty();
         let results = in_parallel(documents, {
             let renderer = Arc::clone(renderer);
             let format = format.clone();
@@ -739,23 +745,24 @@ async fn run_pipeline(
             });
             report.documents += 1;
         }
-        if site {
-            let result = renderer
+        for plugin in all_plugins {
+            let result = plugin
                 .render_all(RenderTransformAllParams {
                     format: format.clone(),
-                    pages,
+                    pages: pages.clone(),
                 })
                 .await?;
             report.diagnostics.extend(result.diagnostics);
             for file in result.files {
+                // Taken by a page, an asset, or an earlier plugin's file.
                 let taken =
                     outputs.iter().any(|(p, _)| *p == file.path) || assets.contains(&file.path);
                 if !is_safe_output_path(&file.path) || taken {
                     report.diagnostics.push(Diagnostic {
                         severity: Severity::Error,
                         message: format!(
-                            "plugin `{}` returned a site file with an invalid or taken path `{}`",
-                            renderer.name(),
+                            "plugin `{}` returned an output file with an invalid or taken path `{}`",
+                            plugin.name(),
                             file.path
                         ),
                         ..Diagnostic::default()
@@ -916,6 +923,141 @@ mod tests {
         );
         session.stop().await;
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A parser and renderer for `.txt` files, and output-files plugins.
+    mod files {
+        use lsdocs_plugin_sdk::protocol::{
+            OutputFile, ParseParams, ParseResult, RenderParams, RenderResult,
+            RenderTransformAllParams, RenderTransformAllResult,
+        };
+        use lsdocs_plugin_sdk::{Context, OutputFiles, Parser, Plugin, PluginResult, Renderer};
+
+        pub struct Txt;
+
+        impl Parser for Txt {
+            fn extensions(&self) -> Vec<String> {
+                vec!["txt".into()]
+            }
+            async fn parse(&self, params: ParseParams, _: &Context) -> PluginResult<ParseResult> {
+                Ok(ParseResult {
+                    document: lsdocs_plugin_sdk::doctree::Document::new(params.source),
+                    ..ParseResult::default()
+                })
+            }
+        }
+
+        impl Renderer for Txt {
+            fn formats(&self) -> Vec<String> {
+                vec!["txt".into()]
+            }
+            async fn render(&self, _: RenderParams, _: &Context) -> PluginResult<RenderResult> {
+                Ok(RenderResult {
+                    output: b"page".to_vec(),
+                    extension: "txt".into(),
+                    ..RenderResult::default()
+                })
+            }
+        }
+
+        /// Writes `path` with the number of pages as its content, plus
+        /// `tag`.
+        pub struct Files(pub &'static str, pub &'static str);
+
+        impl OutputFiles for Files {
+            async fn files(
+                &self,
+                params: RenderTransformAllParams,
+                _: &Context,
+            ) -> PluginResult<RenderTransformAllResult> {
+                Ok(RenderTransformAllResult {
+                    files: vec![OutputFile {
+                        path: self.0.into(),
+                        output: format!("{} {}", params.pages.len(), self.1).into_bytes(),
+                    }],
+                    ..RenderTransformAllResult::default()
+                })
+            }
+        }
+
+        pub fn txt() -> Plugin {
+            Plugin::new("txt", "0").parser(Txt).renderer(Txt)
+        }
+    }
+
+    /// Builds `docs/a.txt` with the given builtins, in config order.
+    async fn build_txt(
+        tag: &str,
+        builtins: Builtins,
+        names: &[&str],
+    ) -> (std::path::PathBuf, BuildReport) {
+        let root = std::env::temp_dir().join(format!("lsdocs-host-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.txt"), "a").unwrap();
+        let config = Config {
+            title: None,
+            base_url: None,
+            source_dir: "docs".into(),
+            output_dir: "out".into(),
+            plugins: names
+                .iter()
+                .map(|name| lsdocs_config::Plugin {
+                    name: (*name).into(),
+                    launch: lsdocs_config::Launch::Builtin {
+                        name: (*name).into(),
+                    },
+                    files: Vec::new(),
+                })
+                .collect(),
+        };
+        let report = build(&config, &root, &builtins, &BuildOptions { cache: false })
+            .await
+            .unwrap();
+        (root, report)
+    }
+
+    #[tokio::test]
+    async fn output_files_from_a_plugin_that_does_not_render() {
+        let builtins = Builtins::new().with("txt", files::txt).with("inv", || {
+            lsdocs_plugin_sdk::Plugin::new("inv", "0")
+                .output_files(files::Files("objects.inv", "inv"))
+        });
+        let (root, report) = build_txt("output-files", builtins, &["txt", "inv"]).await;
+        let written = std::fs::read_to_string(root.join("out/objects.inv")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(written, "1 inv");
+    }
+
+    #[tokio::test]
+    async fn two_plugins_writing_one_output_file_is_an_error() {
+        let builtins = Builtins::new()
+            .with("txt", files::txt)
+            .with("one", || {
+                lsdocs_plugin_sdk::Plugin::new("one", "0")
+                    .output_files(files::Files("sitemap.xml", "one"))
+            })
+            .with("two", || {
+                lsdocs_plugin_sdk::Plugin::new("two", "0")
+                    .output_files(files::Files("sitemap.xml", "two"))
+            });
+        let (root, report) = build_txt("output-clash", builtins, &["txt", "one", "two"]).await;
+        let written = std::fs::read_to_string(root.join("out/sitemap.xml")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(written, "1 one");
+        let errors: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", report.diagnostics);
+        assert!(errors[0].message.contains("`two`"), "{}", errors[0].message);
+        assert!(
+            errors[0].message.contains("sitemap.xml"),
+            "{}",
+            errors[0].message
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
