@@ -1104,7 +1104,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-doctree"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#4dd78de961e047ca48d705111890eed343f4f4a4"
+source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#ab03b3d62587b993d5db010697bcf325b6d6703a"
 dependencies = [
  "serde",
  "serde_json",
@@ -1197,7 +1197,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-render-html"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#6f7cfcb0e7f7294b951290241a9901c565bd6c1e"
+source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#4890a7079821cf91ce8fab6cd18a8a1b06b16c86"
 dependencies = [
  "blake3",
  "lsdocs-plugin-sdk",
@@ -1274,7 +1274,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-transform-links"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-transform-links?branch=main#d118493f1923f681fd2236046933213cc0e403bd"
+source = "git+https://github.com/lsdocs/lsdocs-transform-links?branch=main#b21a1b9047c422cd368d007a9eda684aeb30eae5"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde_json",
