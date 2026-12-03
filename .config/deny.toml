@@ -30,6 +30,9 @@ confidence-threshold = 0.9
 exceptions = [
     # Lift when apidoc-python is rewritten in Python (no more ruff crates).
     { crate = "ruff_unicode_names2", allow = ["Unicode-DFS-2016"] },
+    # Mozilla's root certificates (ext-ref downloads inventories over
+    # HTTPS).
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [licenses.private]

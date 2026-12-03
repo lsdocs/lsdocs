@@ -343,8 +343,8 @@ Decisions:
 - [x] Inline semantics: `abbr`, `command`, `dfn`, `file`, `guilabel`, `kbd`,
       `mailheader`, `makevar`, `manpage`, `menuselection`, `mimetype`,
       `newsgroup`, `program`, `regexp`, `samp`.
-- [x] `extlinks`-style link shortcuts (roles declared from the plugin's
-      options).
+- [x] `extlinks`-style link shortcuts: the `ext-links` plugin (in
+      lsdocs-ext-ref), its roles declared from its settings.
 
 **Exit:** every directive and role above works from reStructuredText and
 from Markdown in a test site, and a mid-sized Sphinx project (to be
@@ -404,7 +404,8 @@ Decisions:
       resolved `links`).
 - [x] Cross-references: qualified names to anchors, across pages, in the
       scope a reference is written in.
-- [ ] Inventory export and import (the `ext-ref` TODO).
+- [x] Inventory export and import: the `ext-ref` plugin (in
+      lsdocs-ext-ref).
 - [x] Domains: object description directives (`.. py:function::`, with
       their signatures read), `module` / `currentmodule`, and roles
       (`:py:func:`, `:cpp:class:`), declared as syntax extensions so they
@@ -821,6 +822,7 @@ and TODO.
 | lsdocs-markdown | `parser-myst`, `parser-pulldown-cmark` (one per Markdown dialect) |
 | lsdocs-apidoc | the API documentation framework |
 | lsdocs-apidoc-python, -typescript, -rust, -clang | the language packages |
+| lsdocs-ext-ref | `ext-ref` (inventories: references out, `objects.inv` export) and `ext-links` |
 | lsdocs-sphinx-addons, lsdocs-extras, lsdocs-render-html, lsdocs-transform-toc, -links, -nav, -highlight | one plugin each |
 | lsdocs (this one) | the host, the CLI and its end-to-end tests, this roadmap |
 | lsdocs-bench | the benchmarks |
@@ -874,12 +876,10 @@ and Known limitations sections), when the workspace was split.
 Moved to [lsdocs-extras](https://github.com/lsdocs/lsdocs-extras) (its README's TODO
 and Known limitations sections), when the workspace was split.
 
-### Plugins to write
-- [ ] `ext-ref`: references to other projects' objects and labels, read from
-      inventories (Sphinx's `objects.inv` as one format among others, not
-      the only one), and an inventory written for the lsdocs project, so
-      other projects can link to it. Replaces intersphinx; not specific to
-      Sphinx.
+### `ext-ref` and `ext-links`
+Written in [lsdocs-ext-ref](https://github.com/lsdocs/lsdocs-ext-ref) (its README's TODO
+and Known limitations sections). Next there: `[doxygen-tags]`, references
+resolved against Doxygen tag files, the second inventory format.
 
 ### Rendering
 Moved to [lsdocs-render-html](https://github.com/lsdocs/lsdocs-render-html) (its README's TODO

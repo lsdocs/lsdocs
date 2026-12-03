@@ -35,6 +35,8 @@ lsdocs-host.workspace = true
 lsdocs-parser-markdown = { workspace = true, optional = true }
 lsdocs-parser-rst = { workspace = true, optional = true }
 lsdocs-plugin-sdk.workspace = true
+lsdocs-ext-links = { workspace = true, optional = true }
+lsdocs-ext-ref = { workspace = true, optional = true }
 lsdocs-render-html = { workspace = true, optional = true }
 lsdocs-transform-highlight = { workspace = true, optional = true }
 lsdocs-transform-links = { workspace = true, optional = true }
@@ -62,6 +64,8 @@ default = [
     "apidoc-python",
     "apidoc-rust",
     "apidoc-typescript",
+    "ext-links",
+    "ext-ref",
     "extras",
     "parser-myst",
     "parser-pulldown-cmark",
@@ -75,6 +79,8 @@ default = [
 ]
 # Each built-in plugin, named as `builtin = "<name>"` names it. Without
 # them lsdocs builds and its unit tests run with no plugins at all.
+ext-links = ["dep:lsdocs-ext-links"]
+ext-ref = ["dep:lsdocs-ext-ref"]
 extras = ["dep:lsdocs-extras-plugin"]
 parser-myst = ["dep:lsdocs-parser-markdown", "lsdocs-parser-markdown/myst"]
 parser-pulldown-cmark = ["dep:lsdocs-parser-markdown", "lsdocs-parser-markdown/pulldown-cmark"]
@@ -96,4 +102,5 @@ apidoc-clang = ["dep:lsdocs-apidoc-clang"]
 
 [dev-dependencies]
 insta.workspace = true
+lsdocs-ext-ref.workspace = true
 serde_json.workspace = true
