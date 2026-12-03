@@ -121,6 +121,8 @@ fn a_project_links_out_reports_misses_and_exports() {
     );
     assert!(index.contains("Setting up"), "{index}");
     assert!(index.contains("href=\"https://x.test/7\""), "{index}");
+    // The miss keeps its text.
+    assert!(index.contains("not nowhere;"), "{index}");
     // The same link from MyST.
     let guide = html(&root, "guide.html");
     assert!(guide.contains("href=\"https://x.test/7\""), "{guide}");

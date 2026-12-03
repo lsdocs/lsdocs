@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use lsdocs_plugin_sdk::doctree::{Document, LinkTarget, Node, plain_text};
+use lsdocs_plugin_sdk::doctree::{Document, LinkTarget, Node, Text, plain_text};
 use lsdocs_plugin_sdk::links::{UrlTarget, resolve_url};
 use lsdocs_protocol::{Diagnostic, Severity};
 
@@ -203,8 +203,16 @@ fn unwrap_pending(nodes: &mut Vec<Node>, diagnostics: &mut Vec<Diagnostic>) {
                 code: Some("missing-reference".into()),
                 ..Diagnostic::default()
             });
-            // Its children take its place and are looked at next.
-            let children = std::mem::take(&mut r.children);
+            // Its children take its place and are looked at next. An
+            // untitled one has none (a resolver would have filled them in):
+            // it shows its target.
+            let mut children = std::mem::take(&mut r.children);
+            if children.is_empty() {
+                children.push(Node::Text(Text {
+                    span: None,
+                    value: std::mem::take(&mut r.target),
+                }));
+            }
             nodes.splice(i..=i, children);
             continue;
         }
@@ -484,6 +492,22 @@ mod tests {
         assert_eq!(d.code.as_deref(), Some("missing-reference"));
         assert_eq!(d.span, Some(Span::new(4, 5)));
         assert_eq!(d.message, "no target for `py:func` `f`");
+    }
+
+    #[test]
+    fn untitled_pending_reference_shows_its_target() {
+        // An untitled `:ref:` brings no text: a resolver fills it in.
+        // Left unresolved, it shows its target instead of nothing.
+        let mut doc = Document::new("a.md");
+        doc.children = vec![Node::Paragraph(Paragraph {
+            children: vec![text("not "), pending("nowhere", Vec::new(), 4), text(";")],
+            ..Paragraph::default()
+        })];
+        pending_references(&mut doc);
+        assert_eq!(
+            doc.children[0].children(),
+            [text("not "), text("nowhere"), text(";")]
+        );
     }
 
     #[test]
