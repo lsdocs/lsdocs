@@ -700,11 +700,19 @@ async fn run_pipeline(
             })
             .ok_or(HostError::NoRenderer)?;
         let format = render.formats[0].clone();
-        // Every plugin that asked for `render/transform/all`, in config
-        // order: the renderer and any that only write output files.
-        let all_plugins: Vec<_> = plugins
-            .iter()
-            .filter(|p| p.capabilities().render.as_ref().is_some_and(|r| r.all))
+        // Every plugin that asked for `render/transform/all`: the renderer
+        // first (its files win a clash), then the others in config order.
+        let asks_all = |p: &&Arc<lsdocs_runtime::PluginClient>| {
+            p.capabilities().render.as_ref().is_some_and(|r| r.all)
+        };
+        let all_plugins: Vec<_> = std::iter::once(renderer)
+            .filter(asks_all)
+            .chain(
+                plugins
+                    .iter()
+                    .filter(|p| !Arc::ptr_eq(p, renderer))
+                    .filter(asks_all),
+            )
             .collect();
         let wants_all = !all_plugins.is_empty();
         let results = in_parallel(documents, {
@@ -977,6 +985,43 @@ mod tests {
             }
         }
 
+        /// [`Txt`], also writing `sitemap.xml` ("renderer") after
+        /// rendering.
+        pub struct TxtSitemap;
+
+        impl Renderer for TxtSitemap {
+            const RENDERS_ALL: bool = true;
+            fn formats(&self) -> Vec<String> {
+                vec!["txt".into()]
+            }
+            async fn render(
+                &self,
+                params: RenderParams,
+                ctx: &Context,
+            ) -> PluginResult<RenderResult> {
+                Renderer::render(&Txt, params, ctx).await
+            }
+            async fn render_all(
+                &self,
+                _: RenderTransformAllParams,
+                _: &Context,
+            ) -> PluginResult<RenderTransformAllResult> {
+                Ok(RenderTransformAllResult {
+                    files: vec![OutputFile {
+                        path: "sitemap.xml".into(),
+                        output: b"renderer".to_vec(),
+                    }],
+                    ..RenderTransformAllResult::default()
+                })
+            }
+        }
+
+        pub fn txt_sitemap() -> Plugin {
+            Plugin::new("txt-sitemap", "0")
+                .parser(Txt)
+                .renderer(TxtSitemap)
+        }
+
         /// Writes `path` with the number of pages as its content, plus
         /// `tag`.
         pub struct Files(pub &'static str, pub &'static str);
@@ -1077,6 +1122,30 @@ mod tests {
             "{}",
             errors[0].message
         );
+    }
+
+    #[tokio::test]
+    async fn the_renderer_writes_its_files_first() {
+        // Listed after an output-files plugin returning the same path, the
+        // renderer still goes first (as the protocol says); the other
+        // plugin's file is the one refused.
+        let builtins = Builtins::new()
+            .with("one", || {
+                lsdocs_plugin_sdk::Plugin::new("one", "0")
+                    .output_files(files::Files("sitemap.xml", "one"))
+            })
+            .with("txt", files::txt_sitemap);
+        let (root, report) = build_txt("renderer-first", builtins, &["one", "txt"]).await;
+        let written = std::fs::read_to_string(root.join("out/sitemap.xml")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(written, "renderer");
+        let errors: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", report.diagnostics);
+        assert!(errors[0].message.contains("`one`"), "{}", errors[0].message);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
