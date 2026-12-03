@@ -182,7 +182,6 @@ fn unique(title: &str, used: &mut HashSet<String>) -> String {
     id
 }
 
-/// Calls `f` on every node, parents before children.
 /// Replaces every `PendingReference` left in `doc` (no plugin resolved
 /// it) with its children, returning a `missing-reference` warning for
 /// each, in document order.
@@ -223,6 +222,7 @@ fn unwrap_pending(nodes: &mut Vec<Node>, diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
+/// Calls `f` on every node, parents before children.
 fn visit(nodes: &mut [Node], f: &mut impl FnMut(&mut Node)) {
     for node in nodes {
         f(node);
