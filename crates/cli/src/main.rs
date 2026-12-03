@@ -51,6 +51,10 @@ enum Commands {
         /// (`.lsdocs-cache/` next to the config).
         #[arg(long)]
         no_cache: bool,
+        /// Fail the build if there is any warning (after building
+        /// everything).
+        #[arg(short = 'W', long)]
+        fail_on_warning: bool,
     },
     /// Build the project as a website, serve it, and rebuild and reload
     /// pages on changes.
@@ -157,6 +161,7 @@ fn main() -> ExitCode {
             output_dir,
             base_url,
             no_cache,
+            fail_on_warning,
         } => runtime.block_on(build(
             &config,
             Overrides {
@@ -165,6 +170,7 @@ fn main() -> ExitCode {
                 base_url,
             },
             &BuildOptions { cache: !no_cache },
+            fail_on_warning,
         )),
         Commands::Serve {
             config,
@@ -224,6 +230,7 @@ async fn build(
     config_path: &Path,
     cli: Overrides,
     options: &BuildOptions,
+    fail_on_warning: bool,
 ) -> Result<ExitCode, String> {
     let config = load_config(config_path, cli)?;
     let root = project_root(config_path);
@@ -244,11 +251,13 @@ async fn build(
         report.assets,
         root.join(&config.output_dir).display()
     );
-    Ok(if report.has_errors() {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(
+        if report.has_errors() || (fail_on_warning && report.has_warnings()) {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        },
+    )
 }
 
 const STARTER_CONFIG: &str = r#"[site]

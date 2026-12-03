@@ -682,3 +682,38 @@ fn parsers_hand_text_to_each_other() {
         let _ = std::fs::remove_dir_all(&site);
     }
 }
+
+#[test]
+fn warnings_fail_the_build_with_w() {
+    let site = temp_dir("fail-on-warning");
+    write(
+        &site.join("lsdocs.toml"),
+        "[[plugins]]\nname = \"markdown\"\nbuiltin = \"parser-myst\"\n\n\
+         [[plugins]]\nname = \"sphinx\"\nbuiltin = \"sphinx-addons\"\n\n\
+         [[plugins]]\nname = \"links\"\nbuiltin = \"transform-links\"\n\n\
+         [[plugins]]\nname = \"html\"\nbuiltin = \"render-html\"\n",
+    );
+    write(
+        &site.join("docs/index.md"),
+        "# Home\n\nSee {ref}`nowhere`.\n",
+    );
+    let config = site.join("lsdocs.toml").to_string_lossy().into_owned();
+
+    // A warning alone does not fail the build.
+    let output = lsdocs(&["build", "--config", &config]);
+    let log = stderr(&output);
+    assert!(output.status.success(), "{log}");
+    assert!(
+        log.contains("warning[missing-reference]: index.md:3:5: no target for `std:ref` `nowhere`"),
+        "{log}"
+    );
+
+    // With -W it does, after building everything; the results come from
+    // the cache this time, and the reference is still reported.
+    let output = lsdocs(&["build", "--config", &config, "-W"]);
+    let log = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{log}");
+    assert!(log.contains("missing-reference"), "{log}");
+    assert!(site.join("site/index.html").exists());
+    let _ = std::fs::remove_dir_all(&site);
+}
