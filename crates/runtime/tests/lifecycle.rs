@@ -129,6 +129,8 @@ fn exits_entry() -> lsdocs_config::Plugin {
 
 fn config(plugins: Vec<lsdocs_config::Plugin>) -> Config {
     Config {
+        name: None,
+        version: None,
         title: None,
         base_url: None,
         source_dir: "docs".into(),

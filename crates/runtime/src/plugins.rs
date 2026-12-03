@@ -223,6 +223,8 @@ mod tests {
 
     fn config<const N: usize>(builtins: [&str; N]) -> Config {
         Config {
+            name: None,
+            version: None,
             title: None,
             base_url: None,
             source_dir: "docs".into(),

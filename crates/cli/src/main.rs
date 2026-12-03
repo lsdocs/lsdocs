@@ -168,6 +168,7 @@ fn main() -> ExitCode {
                 source_dir,
                 output_dir,
                 base_url,
+                ..Overrides::default()
             },
             &BuildOptions { cache: !no_cache },
             fail_on_warning,
@@ -187,6 +188,7 @@ fn main() -> ExitCode {
                     source_dir,
                     output_dir,
                     base_url,
+                    ..Overrides::default()
                 },
                 &builtins(),
                 &serve::ServeOptions {
