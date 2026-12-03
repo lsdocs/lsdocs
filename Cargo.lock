@@ -1017,7 +1017,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#bf7165af7a9aa57ed7deb52048a4a1055b8fb446"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#207160be2f58403e561b402a509fc85bc291d23c"
 dependencies = [
  "serde",
 ]
@@ -1039,7 +1039,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#bf7165af7a9aa57ed7deb52048a4a1055b8fb446"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#207160be2f58403e561b402a509fc85bc291d23c"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -1138,7 +1138,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-markdown"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#b74f73e485c9bba8ed979c738d49c7090d2439d9"
+source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#a71d7e949a2a2489f20f03e718e538b24318d886"
 dependencies = [
  "lsdocs-parser-myst",
  "lsdocs-plugin-sdk",
@@ -1150,7 +1150,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-myst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#b74f73e485c9bba8ed979c738d49c7090d2439d9"
+source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#a71d7e949a2a2489f20f03e718e538b24318d886"
 dependencies = [
  "lsdocs-plugin-sdk",
  "markdown-it-rs",
@@ -1162,7 +1162,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#2d7f0e806975aaa1e0fedc1325363061279ebb55"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#4265afb335bbe892a89967fb89bb44880966f059"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-rst",
@@ -1185,7 +1185,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#60fa3dbe64971eb44f7116813eae454a8165d62e"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#32de0a1041728057ecdd85ca20a562e307818f20"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -1197,7 +1197,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-render-html"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#4890a7079821cf91ce8fab6cd18a8a1b06b16c86"
+source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#441d788a250b26725ffefc2bd198bc4e6b96b262"
 dependencies = [
  "blake3",
  "lsdocs-plugin-sdk",
@@ -1228,7 +1228,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#2d7f0e806975aaa1e0fedc1325363061279ebb55"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#4265afb335bbe892a89967fb89bb44880966f059"
 dependencies = [
  "serde",
  "unicode-normalization",
@@ -1252,7 +1252,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-sphinx-addons"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#77370705d355b954547101babad8b7c5b578e619"
+source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#ecc10ac61e1a7aaa1adf65c29f8aa1bfb2120fda"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-rst",
@@ -1274,7 +1274,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-transform-links"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-transform-links?branch=main#b21a1b9047c422cd368d007a9eda684aeb30eae5"
+source = "git+https://github.com/lsdocs/lsdocs-transform-links?branch=main#35049c490b1bf88e79e57397b555c3fb8f00aa6f"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde_json",

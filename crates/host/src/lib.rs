@@ -155,6 +155,13 @@ impl BuildReport {
             .any(|d| d.severity == Severity::Error)
     }
 
+    /// Whether any diagnostic is a warning.
+    pub fn has_warnings(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Warning)
+    }
+
     /// Formats a diagnostic as `severity[code]: file:line:col: message`.
     pub fn format_diagnostic(&self, d: &Diagnostic) -> String {
         let severity = match d.severity {
@@ -672,6 +679,14 @@ async fn run_pipeline(
     }
 
     drop(phase);
+
+    // References no plugin resolved show their text, with a warning (on
+    // cached results too: this runs on the documents as they are now).
+    for document in &mut documents {
+        let missing = normalize::pending_references(document);
+        let source = document.source.clone();
+        add_diagnostics(&mut report, &source, missing);
+    }
 
     // Render, documents in parallel.
     let mut outputs: Vec<(String, Vec<u8>)> = Vec::new();

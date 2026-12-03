@@ -183,6 +183,38 @@ fn unique(title: &str, used: &mut HashSet<String>) -> String {
 }
 
 /// Calls `f` on every node, parents before children.
+/// Replaces every `PendingReference` left in `doc` (no plugin resolved
+/// it) with its children, returning a `missing-reference` warning for
+/// each, in document order.
+pub(crate) fn pending_references(doc: &mut Document) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    unwrap_pending(&mut doc.children, &mut diagnostics);
+    diagnostics
+}
+
+fn unwrap_pending(nodes: &mut Vec<Node>, diagnostics: &mut Vec<Diagnostic>) {
+    let mut i = 0;
+    while i < nodes.len() {
+        if let Node::PendingReference(r) = &mut nodes[i] {
+            diagnostics.push(Diagnostic {
+                severity: Severity::Warning,
+                message: format!("no target for `{}:{}` `{}`", r.domain, r.role, r.target),
+                span: r.span,
+                code: Some("missing-reference".into()),
+                ..Diagnostic::default()
+            });
+            // Its children take its place and are looked at next.
+            let children = std::mem::take(&mut r.children);
+            nodes.splice(i..=i, children);
+            continue;
+        }
+        if let Some(children) = nodes[i].children_mut() {
+            unwrap_pending(children, diagnostics);
+        }
+        i += 1;
+    }
+}
+
 fn visit(nodes: &mut [Node], f: &mut impl FnMut(&mut Node)) {
     for node in nodes {
         f(node);
@@ -419,5 +451,65 @@ mod tests {
             label: None,
         });
         assert_eq!(targets, [resolved, label]);
+    }
+
+    fn pending(target: &str, children: Vec<Node>, at: u32) -> Node {
+        Node::PendingReference(lsdocs_plugin_sdk::doctree::PendingReference {
+            span: Some(Span::new(at, at + 1)),
+            domain: "py".into(),
+            role: "func".into(),
+            target: target.into(),
+            children,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn leftover_pending_reference_becomes_its_children() {
+        use lsdocs_plugin_sdk::doctree::InlineCode;
+        let code = Node::InlineCode(InlineCode {
+            value: "f()".into(),
+            ..InlineCode::default()
+        });
+        let mut doc = Document::new("a.md");
+        doc.children = vec![Node::Paragraph(Paragraph {
+            children: vec![text("see "), pending("f", vec![code.clone()], 4)],
+            ..Paragraph::default()
+        })];
+        let diagnostics = pending_references(&mut doc);
+        assert_eq!(doc.children[0].children(), [text("see "), code]);
+        assert_eq!(diagnostics.len(), 1);
+        let d = &diagnostics[0];
+        assert_eq!(d.severity, Severity::Warning);
+        assert_eq!(d.code.as_deref(), Some("missing-reference"));
+        assert_eq!(d.span, Some(Span::new(4, 5)));
+        assert_eq!(d.message, "no target for `py:func` `f`");
+    }
+
+    #[test]
+    fn nested_pending_reference_is_reported() {
+        use lsdocs_plugin_sdk::doctree::Emphasis;
+        let mut doc = Document::new("a.md");
+        // One inside another's text, and one inside emphasis.
+        let inner = pending("g", vec![text("g")], 2);
+        doc.children = vec![Node::Paragraph(Paragraph {
+            children: vec![Node::Emphasis(Emphasis {
+                children: vec![pending("f", vec![inner], 1)],
+                ..Emphasis::default()
+            })],
+            ..Paragraph::default()
+        })];
+        let diagnostics = pending_references(&mut doc);
+        let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["no target for `py:func` `f`", "no target for `py:func` `g`"]
+        );
+        assert_eq!(plain_text(&doc.children), "g");
+        assert!(
+            !doc.descendants()
+                .any(|n| matches!(n, Node::PendingReference(_))),
+            "{doc:?}"
+        );
     }
 }
