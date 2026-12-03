@@ -1,6 +1,6 @@
 //! The lsdocs build pipeline. Plugins are run by `lsdocs_runtime`.
 //!
-//! [`build`] runs one site build:
+//! [`build`] runs one build:
 //!
 //! 1. **Discover** files under the source directory.
 //! 2. **Start** every configured plugin with `lsdocs_runtime`: builtins
@@ -22,7 +22,7 @@
 //!    `manifest` module).
 //! 8. **Stop** every plugin.
 //!
-//! Problems with the site's content are returned as diagnostics in the
+//! Problems with the project's content are returned as diagnostics in the
 //! [`BuildReport`]; problems that stop the build are a [`HostError`].
 //!
 //! Within each phase, documents are processed in parallel on the runtime's
@@ -113,7 +113,7 @@ impl std::error::Error for HostError {
 #[derive(Debug, Clone)]
 pub struct BuildOptions {
     /// Reuse parse and render results from earlier builds, kept in
-    /// [`CACHE_DIR`] at the site root. On by default.
+    /// [`CACHE_DIR`] at the project root. On by default.
     pub cache: bool,
 }
 
@@ -258,7 +258,7 @@ fn line_col(text: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
-/// Builds the site configured by `config`, whose paths are relative to
+/// Builds the project configured by `config`, whose paths are relative to
 /// `root` (the directory holding `lsdocs.toml`), once: starts the plugins,
 /// builds, and stops them.
 pub async fn build(
@@ -273,7 +273,7 @@ pub async fn build(
     report
 }
 
-/// A site's plugins kept running between builds, as `lsdocs serve` does.
+/// A project's plugins kept running between builds, as `lsdocs serve` does.
 ///
 /// Each [`Session::build`] rediscovers the source files. Plugins are told
 /// the file list when they start, so when files are added or removed they
@@ -331,7 +331,7 @@ impl Session {
         })
     }
 
-    /// Builds the site, restarting the plugins first if the set of source
+    /// Builds the project, restarting the plugins first if the set of source
     /// files changed since they started, and otherwise restarting any whose
     /// process exited.
     pub async fn build(&mut self) -> Result<BuildReport, HostError> {
@@ -594,7 +594,7 @@ async fn run_pipeline(
             }
             report.diagnostics.extend(generated.diagnostics);
             add_dependencies(&mut report, root, &generated.dependencies);
-            // Generated documents join the site, after a check that their
+            // Generated documents join the project, after a check that their
             // paths are free.
             let mut sources: std::collections::BTreeSet<String> =
                 documents.iter().map(|d| d.source.clone()).collect();
@@ -691,7 +691,7 @@ async fn run_pipeline(
             .iter()
             .filter(|p| p.capabilities().render.as_ref().is_some_and(|r| r.all))
             .collect();
-        let site = !all_plugins.is_empty();
+        let wants_all = !all_plugins.is_empty();
         let results = in_parallel(documents, {
             let renderer = Arc::clone(renderer);
             let format = format.clone();
@@ -702,7 +702,7 @@ async fn run_pipeline(
                 let cache = cache.clone();
                 async move {
                     let source = document.source.clone();
-                    let metadata = if site {
+                    let metadata = if wants_all {
                         document.metadata.clone()
                     } else {
                         Default::default()
@@ -741,7 +741,7 @@ async fn run_pipeline(
                 path,
                 metadata,
                 // Kept only for `render/transform/all`, like the metadata.
-                data: if site { result.data } else { Value::Null },
+                data: if wants_all { result.data } else { Value::Null },
             });
             report.documents += 1;
         }
@@ -843,7 +843,7 @@ fn write_if_changed(
     Ok(true)
 }
 
-/// Notes the files a result depends on (relative to the site `root`).
+/// Notes the files a result depends on (relative to the project `root`).
 fn add_dependencies(report: &mut BuildReport, root: &Path, dependencies: &[String]) {
     for dependency in dependencies {
         let path = root.join(dependency);

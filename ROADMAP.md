@@ -1,6 +1,7 @@
 # lsdocs Roadmap
 
-lsdocs is a static-site generator written in Rust. Its extension model borrows
+lsdocs is a documentation processor written in Rust, built on an LSP-style
+protocol; building a static website is its most common use. Its extension model borrows
 the Language Server Protocol's design: parsers, transformers and renderers are
 **plugins** that talk to a central **host** over an RPC protocol. A plugin can
 be written in any language. First-party plugins can run in-process at no IPC
@@ -374,15 +375,15 @@ language is its own package that depends on it and only extracts.
 
 Decisions:
 - `dependencies` (on parse, collect, apply and collected results) are
-  absolute paths or paths relative to the site directory. A cache entry
+  absolute paths or paths relative to the project directory. A cache entry
   records a digest of each (or that it is missing) and is reused only
   while they match; the cache format is now `lsdocs-cache-2`. A build
   reports them (`BuildReport::dependencies`) and `lsdocs serve` watches
-  them besides the site directory. `parser-rst` (`include`, `:file:`)
+  them besides the project directory. `parser-rst` (`include`, `:file:`)
   and `sphinx-addons` (`literalinclude`) report the files they read and
   are cached again with `file_access` on.
 - `host/parse` is the first plugin -> host request. The host answers it
-  with the first parser taking the extension, with the site's syntax
+  with the first parser taking the extension, with the project's syntax
   extensions, without normalizing. In the Rust SDK it is
   `Context::parse`; in-process plugins reach the host through their
   event sink (`EventSink::parse`), remote ones through the connection.
@@ -398,7 +399,7 @@ Decisions:
 - [x] Doc comment formats: Google and NumPy docstring sections, Sphinx
       field lists, Doxygen / Javadoc / TSDoc tags, split out by the
       framework; their text (Markdown, reStructuredText) parsed into the
-      document tree by the site's parsers (`host/parse`).
+      document tree by the project's parsers (`host/parse`).
 - [x] rustdoc's intra-doc links (in `apidoc-rust`, from rustdoc's
       resolved `links`).
 - [x] Cross-references: qualified names to anchors, across pages, in the
@@ -428,10 +429,10 @@ Decisions:
   build on: they implement `Language` (domain, extraction, signature
   format and reading, the domain's object directives and roles) and get
   a plugin from `apidoc_plugin::plugin`.
-- **Doc comment markup goes through the site's parsers** (`host/parse`,
+- **Doc comment markup goes through the project's parsers** (`host/parse`,
   12a): the framework splits the docstring sections, and each piece is
   parsed by the parser of the language's doc format (`md` or `rst`),
-  with the site's syntax extensions, so roles in docstrings work.
+  with the project's syntax extensions, so roles in docstrings work.
 - **Anchors are `<domain>.<qualified name>`** (`py.pkg.mod.Class`), case
   kept. References resolve in their scope (the item, then each scope
   around it), then as the end of exactly one qualified name; an
@@ -835,7 +836,7 @@ core's (host, CLI) and the organization's.
 ### Protocol and host
 - [ ] Transformers receive whole documents; send only the subtrees a
       transformer selects, and accept patches back (decide with benchmarks).
-- [ ] Site-wide data (the navigation) is sent with every page; share it
+- [ ] Project-wide data (the navigation) is sent with every page; share it
       once instead (an open decision, below).
 - [x] Restart policy: a plugin that fails to start, or exits during a
       build, fails that build with its exit status; `lsdocs serve` starts
@@ -874,10 +875,10 @@ Moved to [lsdocs-extras](https://github.com/lsdocs/lsdocs-extras) (its README's 
 and Known limitations sections), when the workspace was split.
 
 ### Plugins to write
-- [ ] `ext-ref`: references to other sites' objects and labels, read from
+- [ ] `ext-ref`: references to other projects' objects and labels, read from
       inventories (Sphinx's `objects.inv` as one format among others, not
-      the only one), and an inventory written for the lsdocs site, so
-      other sites can link to it. Replaces intersphinx; not specific to
+      the only one), and an inventory written for the lsdocs project, so
+      other projects can link to it. Replaces intersphinx; not specific to
       Sphinx.
 
 ### Rendering
@@ -894,7 +895,7 @@ and Known limitations sections), when the workspace was split.
 | Decision | Leaning | Decide by |
 |---|---|---|
 | Transformers: whole tree vs. patches | whole tree; patches decided with benchmarks | before 1.0 |
-| Site-wide data shared once (e.g. navigation) instead of per page | open | when nav cost matters |
+| Project-wide data shared once (e.g. navigation) instead of per page | open | when nav cost matters |
 | How Sphinx add-ons hook into parsing | declared syntax: parsers make neutral nodes, a transformer gives them meaning | 11a |
 
 Decided ones, with their reasons, are in [HISTORY.md](HISTORY.md) (phases 0-9)

@@ -221,7 +221,7 @@ enum Kind {
 
 /// A started, initialized plugin.
 pub struct PluginClient {
-    /// The name from the site config.
+    /// The name from the project config.
     pub(crate) name: String,
     /// The name it reported (which may differ from the config's name).
     pub(crate) plugin_name: String,
@@ -235,7 +235,7 @@ pub struct PluginClient {
     pub(crate) config_files: Vec<PathBuf>,
     /// What it said it can do.
     pub(crate) capabilities: Capabilities,
-    /// The `files` globs from the site config, if any.
+    /// The `files` globs from the project config, if any.
     files: Option<GlobSet>,
     /// Limits phase requests in flight to the plugin's `max_concurrency`.
     permits: Semaphore,
@@ -518,7 +518,7 @@ impl PluginClient {
         match result {
             Ok(result) => Ok(result),
             Err(message) => Err(self
-                .failed("parse/transform/all", "the site", message)
+                .failed("parse/transform/all", "the whole project", message)
                 .await),
         }
     }
@@ -583,7 +583,8 @@ impl PluginClient {
         }
     }
 
-    /// The site-wide render transform (`render/transform/all`).
+    /// The render transform over every rendered page
+    /// (`render/transform/all`).
     pub async fn render_all(
         &self,
         params: RenderTransformAllParams,
@@ -602,7 +603,7 @@ impl PluginClient {
         match result {
             Ok(result) => Ok(result),
             Err(message) => Err(self
-                .failed("render/transform/all", "the site", message)
+                .failed("render/transform/all", "the whole project", message)
                 .await),
         }
     }
@@ -704,7 +705,7 @@ fn compile_globs(plugin: &str, patterns: &[String]) -> Result<Option<GlobSet>, P
 }
 
 /// Builds the process command for a plugin. Relative program paths are
-/// resolved against the site root, as the child's working directory does
+/// resolved against the project root, as the child's working directory does
 /// not apply to finding the program itself on every platform.
 fn command_for(command: &Command, root: &Path) -> tokio::process::Command {
     let resolve = |program: &str| {
