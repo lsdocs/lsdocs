@@ -109,6 +109,10 @@ fn builtins() -> Builtins {
     let builtins = builtins.with("apidoc-rust", lsdocs_apidoc_rust::plugin);
     #[cfg(feature = "apidoc-typescript")]
     let builtins = builtins.with("apidoc-typescript", lsdocs_apidoc_typescript::plugin);
+    #[cfg(feature = "ext-links")]
+    let builtins = builtins.with("ext-links", lsdocs_ext_links::plugin);
+    #[cfg(feature = "ext-ref")]
+    let builtins = builtins.with("ext-ref", lsdocs_ext_ref::plugin);
     #[cfg(feature = "parser-myst")]
     let builtins = builtins.with("parser-myst", lsdocs_parser_markdown::myst::plugin);
     #[cfg(feature = "parser-pulldown-cmark")]
@@ -350,6 +354,8 @@ mod tests {
         feature = "apidoc-python",
         feature = "apidoc-rust",
         feature = "apidoc-typescript",
+        feature = "ext-links",
+        feature = "ext-ref",
         feature = "extras",
         feature = "parser-myst",
         feature = "parser-pulldown-cmark",
@@ -370,6 +376,8 @@ mod tests {
                 "apidoc-python",
                 "apidoc-rust",
                 "apidoc-typescript",
+                "ext-links",
+                "ext-ref",
                 "extras",
                 "parser-myst",
                 "parser-pulldown-cmark",
@@ -391,6 +399,8 @@ mod tests {
             feature = "apidoc-python",
             feature = "apidoc-rust",
             feature = "apidoc-typescript",
+            feature = "ext-links",
+            feature = "ext-ref",
             feature = "extras",
             feature = "parser-myst",
             feature = "parser-pulldown-cmark",

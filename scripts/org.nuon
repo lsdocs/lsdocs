@@ -45,6 +45,10 @@
     lsdocs-sphinx-addons: [
         lsdocs-sphinx-addons
     ],
+    lsdocs-ext-ref: [
+        lsdocs-ext-ref
+        lsdocs-ext-links
+    ],
     lsdocs-extras: [
         lsdocs-extras-plugin
     ],
