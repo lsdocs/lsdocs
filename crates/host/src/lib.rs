@@ -912,6 +912,8 @@ mod tests {
         let builtins =
             Builtins::new().with("quiet", || lsdocs_plugin_sdk::Plugin::new("quiet", "0"));
         let config = Config {
+            name: None,
+            version: None,
             title: None,
             base_url: None,
             source_dir: "docs".into(),
@@ -1011,6 +1013,8 @@ mod tests {
         std::fs::create_dir_all(root.join("docs")).unwrap();
         std::fs::write(root.join("docs/a.txt"), "a").unwrap();
         let config = Config {
+            name: None,
+            version: None,
             title: None,
             base_url: None,
             source_dir: "docs".into(),

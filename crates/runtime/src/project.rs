@@ -22,6 +22,8 @@ pub fn initialize_params(
         protocol_version: PROTOCOL_VERSION.into(),
         host,
         project: ProjectInfo {
+            name: config.name.clone(),
+            version: config.version.clone(),
             root: std::path::absolute(root)
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned()),
@@ -80,4 +82,30 @@ pub fn discover(dir: &Path) -> Result<Vec<String>, PluginError> {
     walk(dir, "", &mut files)?;
     files.sort();
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn plugins_are_told_the_project_name_and_version() {
+        let config = Config::from_toml(
+            "[project]
+name = \"My Project\"
+version = \"2.1\"
+",
+        )
+        .unwrap();
+        let params = initialize_params(
+            &config,
+            Path::new("proj"),
+            Vec::new(),
+            ProgramInfo::default(),
+        );
+        assert_eq!(params.project.name.as_deref(), Some("My Project"));
+        assert_eq!(params.project.version.as_deref(), Some("2.1"));
+    }
 }
