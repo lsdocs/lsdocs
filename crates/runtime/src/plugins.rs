@@ -7,6 +7,7 @@ use std::sync::Arc;
 use lsdocs_config::Config;
 use lsdocs_protocol::{Diagnostic, InitializeParams, Syntax};
 
+use crate::definitions::{self, Definer};
 use crate::plugin::{Events, PluginClient};
 use crate::{Builtins, PluginError};
 
@@ -20,6 +21,9 @@ pub struct Plugins {
     builtins: Builtins,
     /// The config's plugin entries, to start them again.
     entries: Vec<lsdocs_config::Plugin>,
+    /// What the running clients define, merged; replaced whenever clients
+    /// are started again.
+    syntax: Syntax,
 }
 
 impl std::fmt::Debug for Plugins {
@@ -41,9 +45,17 @@ impl Plugins {
     ) -> Result<Self, PluginError> {
         let events = Events::default();
         let clients = start_all(&config.plugins, &init, root, builtins, &events).await?;
+        let syntax = match resolve_syntax(&config.plugins, &clients) {
+            Ok(syntax) => syntax,
+            Err(e) => {
+                stop_clients(clients).await;
+                return Err(e);
+            }
+        };
         events.set_plugins(&clients);
         Ok(Self {
             clients,
+            syntax,
             events,
             init,
             root: root.to_path_buf(),
@@ -67,6 +79,14 @@ impl Plugins {
         )
         .await?;
         self.events.set_plugins(&self.clients);
+        self.syntax = match resolve_syntax(&self.entries, &self.clients) {
+            Ok(syntax) => syntax,
+            Err(e) => {
+                self.events.set_plugins(&[]);
+                stop_clients(std::mem::take(&mut self.clients)).await;
+                return Err(e);
+            }
+        };
         Ok(())
     }
 
@@ -90,6 +110,14 @@ impl Plugins {
             )
             .await?;
             self.events.set_plugins(&self.clients);
+            self.syntax = match resolve_syntax(&self.entries, &self.clients) {
+                Ok(syntax) => syntax,
+                Err(e) => {
+                    self.events.set_plugins(&[]);
+                    stop_clients(std::mem::take(&mut self.clients)).await;
+                    return Err(e);
+                }
+            };
             return Ok(self.entries.iter().map(|e| e.name.clone()).collect());
         }
         let mut revived = Vec::new();
@@ -115,6 +143,11 @@ impl Plugins {
             }
         }
         self.events.set_plugins(&self.clients);
+        // A revived plugin may define other things than it did before, so
+        // the stored syntax is resolved again from the running clients.
+        if !revived.is_empty() {
+            self.syntax = resolve_syntax(&self.entries, &self.clients)?;
+        }
         result.map(|()| revived)
     }
 
@@ -123,13 +156,10 @@ impl Plugins {
         &self.clients
     }
 
-    /// Every plugin's directives and roles, merged in config order.
+    /// Every plugin's directives and roles, resolved when the plugins were
+    /// started (see [`definitions::resolve`]).
     pub fn syntax(&self) -> Syntax {
-        let mut syntax = Syntax::default();
-        for client in &self.clients {
-            syntax.merge(&client.capabilities().syntax);
-        }
-        syntax
+        self.syntax.clone()
     }
 
     /// What the plugins were told in `initialize`.
@@ -154,6 +184,29 @@ impl Plugins {
     pub async fn stop(self) {
         stop_clients(self.clients).await;
     }
+}
+
+/// Resolves what `clients` define (one per entry, in config order) and logs
+/// which overrides won.
+fn resolve_syntax(
+    entries: &[lsdocs_config::Plugin],
+    clients: &[Arc<PluginClient>],
+) -> Result<Syntax, PluginError> {
+    let definers: Vec<_> = entries
+        .iter()
+        .zip(clients)
+        .map(|(entry, client)| Definer {
+            config_name: &entry.name,
+            defines: &client.capabilities().defines,
+            overrides: &entry.overrides,
+        })
+        .collect();
+    let resolved =
+        definitions::resolve(&definers).map_err(|e| PluginError::Config(e.to_string()))?;
+    for note in &resolved.notes {
+        tracing::info!("{note}");
+    }
+    Ok(resolved.syntax)
 }
 
 /// Starts the plugins `entries` describe, in order; if one fails, stops
@@ -237,6 +290,7 @@ mod tests {
                         name: (*b).to_owned(),
                     },
                     files: Vec::new(),
+                    overrides: Vec::new(),
                 })
                 .collect(),
         }
