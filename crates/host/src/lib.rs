@@ -1026,6 +1026,114 @@ mod tests {
         assert!(errors[0].message.contains("`one`"), "{}", errors[0].message);
     }
 
+    /// A Python interpreter: `LSDOCS_PYTHON`, else `python3` or `python`.
+    fn python() -> Option<String> {
+        std::env::var("LSDOCS_PYTHON")
+            .into_iter()
+            .chain(["python3".to_owned(), "python".to_owned()])
+            .find(|p| {
+                std::process::Command::new(p)
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_failed_hook_leaves_remote_plugins_usable() {
+        // `slow` (a child process) has requests in flight when `fail`
+        // fails the build: they are dropped (and cancelled), and the late
+        // answers it still sends must not be taken for the next build's.
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python found");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("lsdocs-host-{}-abort", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(root.join(format!("docs/{name}.txt")), name).unwrap();
+        }
+        let marker = root.join("fail-once");
+        std::fs::write(&marker, "").unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugins/hook_plugin.py");
+        let external = |name: &str, args: &[&str]| lsdocs_config::Plugin {
+            name: name.into(),
+            launch: lsdocs_config::Launch::External {
+                command: lsdocs_config::Command::Program {
+                    program: python.clone(),
+                    args: std::iter::once(script.to_string_lossy().into_owned())
+                        .chain(args.iter().map(|a| (*a).to_owned()))
+                        .collect(),
+                },
+                transport: lsdocs_config::Transport::Stdio,
+            },
+            files: Vec::new(),
+            overrides: Vec::new(),
+        };
+        let config = Config {
+            name: None,
+            version: None,
+            title: None,
+            base_url: None,
+            source_dir: "docs".into(),
+            output_dir: "out".into(),
+            plugins: vec![
+                lsdocs_config::Plugin {
+                    name: "txt".into(),
+                    launch: lsdocs_config::Launch::Builtin { name: "txt".into() },
+                    files: Vec::new(),
+                    overrides: Vec::new(),
+                },
+                external("slow", &["slow", "slow"]),
+                external("fail", &["fail", "fail", &marker.to_string_lossy()]),
+            ],
+        };
+        let builtins = Builtins::new().with("txt", files::txt);
+        let limit = std::time::Duration::from_secs(20);
+        let mut session = Session::start(config, &root, &builtins, &BuildOptions { cache: false })
+            .await
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let first = tokio::time::timeout(limit, session.build()).await.unwrap();
+        let error = first.unwrap_err().to_string();
+        assert!(error.contains("boom"), "{error}");
+        // `slow` takes 0.9 s for all three documents; the build stopped at
+        // the first failure instead.
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(800),
+            "{:?}",
+            started.elapsed()
+        );
+
+        let report = tokio::time::timeout(limit, session.build())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut seen = Vec::new();
+        for d in &report.diagnostics {
+            let (hook, source) = d.message.split_once(' ').unwrap();
+            // An answer meant for another request would name another
+            // document than the one it was taken for.
+            assert_eq!(d.source.as_deref(), Some(source), "{d:?}");
+            seen.push(format!("{hook} {source}"));
+        }
+        assert_eq!(
+            seen,
+            [
+                "slow a.txt",
+                "slow b.txt",
+                "slow c.txt",
+                "fail a.txt",
+                "fail b.txt",
+                "fail c.txt"
+            ]
+        );
+        tokio::time::timeout(limit, session.stop()).await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn in_parallel_keeps_input_order() {
         // Later items finish first; results still come back in input order.

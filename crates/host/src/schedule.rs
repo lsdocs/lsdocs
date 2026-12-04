@@ -11,16 +11,26 @@
 //!   hook reads (an export barrier). A node *fires* once: a project hook
 //!   by running, an export by being sent (`export`) to every plugin with a
 //!   hook that reads it.
-//! - **Gates.** Before a document hook runs on a document, every node it
-//!   comes after must have fired: each project hook that precedes it in
-//!   the graph and each export it reads. Until then the document is
-//!   parked. Otherwise the hook runs if [`PluginClient::hook_wants`] the
-//!   document as it is now, and is skipped if not.
+//! - **Walk.** Each document runs one hook at a time. Next it runs the
+//!   first of its hooks, in graph order, that is not done, whose
+//!   preceding hooks (those of the document's hooks that precede it in the
+//!   graph) are done, and whose gates have fired: every project hook that
+//!   precedes it and every export it reads. So a hook waiting for a gate
+//!   holds up only the hooks it precedes, not unrelated later ones. The
+//!   chosen hook runs if [`PluginClient::hook_wants`] the document as it
+//!   is now, and is skipped (done) if not. A document with nothing it can
+//!   run is parked until a node fires.
 //! - **Latches.** A node fires once every node it comes after has fired
-//!   and every document is past the document hooks it waits for (for a
-//!   project hook, those preceding it; for an export, its writers). Each
-//!   node counts the documents still short of them; a document is counted
-//!   off after its last such hook, run or skipped.
+//!   and every document is done with the document hooks it waits for (for
+//!   a project hook, those preceding it; for an export, its writers). Each
+//!   document keeps a count per node of those still to do and is counted
+//!   off the node when it reaches zero; the node counts the documents not
+//!   yet counted off.
+//! - **Bounded requests.** At most twice [`default_concurrency`] document
+//!   hook requests are started at once; the rest queue in order. A
+//!   document is copied for its request only when the request starts, so
+//!   at most that many copies exist at a time, as the old transform
+//!   passes allowed.
 //! - **Generated documents** (from a project hook) are checked (a safe,
 //!   free path), marked `generated`, normalized and added to the latches
 //!   of the nodes they can still reach, before the hook counts as fired;
@@ -35,14 +45,15 @@
 //! value; a project hook writing the export gives the whole value.
 //!
 //! The order of the output does not depend on timing: each document only
-//! changes on its own walk, in graph order; export maps are keyed by
-//! source; diagnostics are gathered by (graph position, document) and
+//! changes on its own walk, related hooks in graph order (unrelated ones
+//! touch different data, so their order does not show); export maps are
+//! keyed by source; diagnostics are gathered by (graph position, document) and
 //! sorted; generated documents follow the parsed ones in the order of the
 //! hooks that made them; and link targets and generated documents'
 //! normalization only see the documents of generating hooks that precede
 //! the hook in question.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -52,7 +63,7 @@ use lsdocs_protocol::{
     OutputFile, RenderedPage, Scope, Severity, Stage,
 };
 use lsdocs_runtime::graph::{BuildGraph, HookRef};
-use lsdocs_runtime::{PluginClient, Plugins};
+use lsdocs_runtime::{PluginClient, Plugins, default_concurrency};
 use tokio::task::JoinSet;
 
 use crate::cache::{self, Cache};
@@ -86,7 +97,7 @@ pub(crate) async fn run_pre_render(
     let mut run = Run::new(plugins, cache, false, BTreeMap::new());
     for (i, document) in std::mem::take(documents).into_iter().enumerate() {
         run.parsed_sources.insert(document.source.clone());
-        run.add_document(document, None, (0, i));
+        run.add_document(document, None, (0, i))?;
     }
     run.all_sources = run.parsed_sources.clone();
     run.drive().await?;
@@ -129,7 +140,8 @@ pub(crate) async fn run_assemble(
     report: &mut BuildReport,
     root: &Path,
 ) -> Result<Vec<OutputFile>, HostError> {
-    let pages = serde_json::to_value(&pages).unwrap_or_default();
+    let pages = serde_json::to_value(&pages)
+        .map_err(|e| HostError::Internal(format!("cannot encode the pages: {e}")))?;
     let mut provided: BTreeMap<String, Provided> = exported
         .exports
         .iter()
@@ -246,9 +258,13 @@ impl NodeState {
 struct Template {
     /// Indices into `Run::doc_hooks`, in order.
     hooks: Vec<usize>,
-    /// For each position in `hooks`, the nodes whose latch the document
-    /// leaves after it.
-    finish_at: Vec<Vec<usize>>,
+    /// For each position in `hooks`, the earlier positions whose hooks
+    /// precede it.
+    preds: Vec<Vec<usize>>,
+    /// For each position in `hooks`, the nodes whose latch holds its hook.
+    latch_at: Vec<Vec<usize>>,
+    /// For each node, how many of `hooks` are in its latch.
+    in_latch: Vec<usize>,
     /// Every node whose latch the document is in.
     counts: Vec<usize>,
 }
@@ -257,12 +273,15 @@ struct DocState {
     /// `None` while a hook has it.
     document: Option<Document>,
     template: usize,
-    /// Position in the template's hooks.
-    cursor: usize,
+    /// Which of the template's hooks are done (run or skipped).
+    done: Vec<bool>,
+    /// For each node, how many of its latch hooks are still to do.
+    left: Vec<usize>,
+    /// The position whose hook has the document (queued or running).
+    current: Option<usize>,
     /// Sort key (see [`Key`]).
     key: (usize, usize),
-    running: bool,
-    done: bool,
+    finished: bool,
 }
 
 /// What a task did.
@@ -301,6 +320,13 @@ struct Run<'a> {
     template_of: HashMap<Option<HookRef>, usize>,
     docs: Vec<DocState>,
     parked: Vec<usize>,
+    /// Documents whose next hook is chosen but not started, waiting for a
+    /// slot (see `max_running`).
+    queued: VecDeque<usize>,
+    /// Document hook requests started and not done.
+    running: usize,
+    /// Most document hook requests started at once.
+    max_running: usize,
     parsed_sources: BTreeSet<String>,
     /// Every document's source, for the generated documents' check.
     all_sources: BTreeSet<String>,
@@ -467,6 +493,9 @@ impl<'a> Run<'a> {
             template_of: HashMap::new(),
             docs: Vec::new(),
             parked: Vec::new(),
+            queued: VecDeque::new(),
+            running: 0,
+            max_running: default_concurrency() * 2,
             parsed_sources: BTreeSet::new(),
             all_sources: BTreeSet::new(),
             generated: Vec::new(),
@@ -485,20 +514,36 @@ impl<'a> Run<'a> {
         if let Some(&t) = self.template_of.get(&start) {
             return t;
         }
+        let graph = self.graph;
         let hooks: Vec<usize> = (0..self.doc_hooks.len())
-            .filter(|&i| start.is_none_or(|g| self.graph.precedes(g, self.doc_hooks[i])))
+            .filter(|&i| start.is_none_or(|g| graph.precedes(g, self.doc_hooks[i])))
             .collect();
-        let mut finish_at = vec![Vec::new(); hooks.len()];
+        let preds = (0..hooks.len())
+            .map(|p| {
+                (0..p)
+                    .filter(|&q| graph.precedes(self.doc_hooks[hooks[q]], self.doc_hooks[hooks[p]]))
+                    .collect()
+            })
+            .collect();
+        let mut latch_at = vec![Vec::new(); hooks.len()];
+        let mut in_latch = vec![0; self.nodes.len()];
         let mut counts = Vec::new();
         for (n, node) in self.nodes.iter().enumerate() {
-            if let Some(last) = hooks.iter().rposition(|&i| node.latch[i]) {
-                finish_at[last].push(n);
+            for (p, &i) in hooks.iter().enumerate() {
+                if node.latch[i] {
+                    latch_at[p].push(n);
+                    in_latch[n] += 1;
+                }
+            }
+            if in_latch[n] > 0 {
                 counts.push(n);
             }
         }
         self.templates.push(Template {
             hooks,
-            finish_at,
+            preds,
+            latch_at,
+            in_latch,
             counts,
         });
         self.template_of.insert(start, self.templates.len() - 1);
@@ -507,35 +552,42 @@ impl<'a> Run<'a> {
 
     /// Adds a document that walks the hooks after `start`, counting it in
     /// the latches it is part of.
-    fn add_document(&mut self, document: Document, start: Option<HookRef>, key: (usize, usize)) {
+    fn add_document(
+        &mut self,
+        document: Document,
+        start: Option<HookRef>,
+        key: (usize, usize),
+    ) -> Result<(), HostError> {
         let template = self.template(start);
         for &n in &self.templates[template].counts {
             let node = &mut self.nodes[n];
-            if node.state == Fire::Waiting {
-                node.remaining += 1;
-            } else {
-                tracing::warn!(
-                    "schedule: {:?} fired before a document it waits for",
-                    node.kind
-                );
+            if node.state != Fire::Waiting {
+                return Err(HostError::Internal(format!(
+                    "{:?} ran before the document {} it waits for",
+                    node.kind, document.source
+                )));
             }
+            node.remaining += 1;
         }
+        let t = &self.templates[template];
         self.docs.push(DocState {
             document: Some(document),
             template,
-            cursor: 0,
+            done: vec![false; t.hooks.len()],
+            left: t.in_latch.clone(),
+            current: None,
             key,
-            running: false,
-            done: false,
+            finished: false,
         });
+        Ok(())
     }
 
     /// Runs the graph to the end, or to the first error.
     async fn drive(&mut self) -> Result<(), HostError> {
         for d in 0..self.docs.len() {
-            self.advance(d);
+            self.advance(d)?;
         }
-        self.fire_ready();
+        self.fire_ready()?;
         while let Some(joined) = self.tasks.join_next().await {
             let done = match joined {
                 Ok(done) => done?,
@@ -549,17 +601,21 @@ impl<'a> Run<'a> {
                     doc,
                     document,
                     result,
-                } => self.document_done(doc, document, result),
-                Done::Project { node, result } => self.project_done(node, result),
+                } => {
+                    self.running -= 1;
+                    self.document_done(doc, document, result)?;
+                }
+                Done::Project { node, result } => self.project_done(node, result)?,
                 Done::Delivered { node, to } => {
                     if let NodeKind::Export(name) = &self.nodes[node].kind {
                         self.delivered
                             .extend(to.into_iter().map(|p| (p, name.clone())));
                     }
-                    self.fired(node);
+                    self.fired(node)?;
                 }
             }
-            self.fire_ready();
+            self.fire_ready()?;
+            self.start_queued();
         }
         let stuck: Vec<String> = self
             .nodes
@@ -570,7 +626,7 @@ impl<'a> Run<'a> {
                 NodeKind::Export(x) => format!("export `{x}`"),
             })
             .collect();
-        let waiting = self.docs.iter().filter(|d| !d.done).count();
+        let waiting = self.docs.iter().filter(|d| !d.finished).count();
         if !stuck.is_empty() || waiting > 0 {
             return Err(HostError::Internal(format!(
                 "the build graph stalled with {waiting} document(s) waiting and these not run: {}",
@@ -580,47 +636,86 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Moves document `d` along its walk until a hook runs on it, it waits
-    /// for a gate, or it is done.
-    fn advance(&mut self, d: usize) {
+    /// Moves document `d` on: picks the first of its hooks, in graph
+    /// order, that is not done, whose preceding hooks (for this document)
+    /// are done and whose gates have fired, and runs it, or skips it if it
+    /// does not want the document as it is now and picks again. A hook
+    /// waiting for a gate does not hold up later hooks it does not
+    /// precede. The document is parked if all it has left waits for
+    /// gates, and finished when nothing is left.
+    fn advance(&mut self, d: usize) -> Result<(), HostError> {
         loop {
             let doc = &self.docs[d];
-            if doc.running || doc.done {
-                return;
+            if doc.current.is_some() || doc.finished {
+                return Ok(());
             }
             let template = &self.templates[doc.template];
-            let Some(&hi) = template.hooks.get(doc.cursor) else {
-                self.docs[d].done = true;
-                return;
-            };
-            if !self.gates[hi]
-                .iter()
-                .all(|&n| self.nodes[n].state == Fire::Fired)
-            {
-                self.parked.push(d);
-                return;
+            let mut left = false;
+            let mut pick = None;
+            for (p, &hi) in template.hooks.iter().enumerate() {
+                if doc.done[p] {
+                    continue;
+                }
+                left = true;
+                if template.preds[p].iter().all(|&q| doc.done[q])
+                    && self.gates[hi]
+                        .iter()
+                        .all(|&n| self.nodes[n].state == Fire::Fired)
+                {
+                    pick = Some(p);
+                    break;
+                }
             }
-            let h = self.doc_hooks[hi];
-            let client = &self.clients[h.plugin];
+            let Some(p) = pick else {
+                if left {
+                    self.parked.push(d);
+                } else {
+                    self.docs[d].finished = true;
+                }
+                return Ok(());
+            };
+            let h = self.doc_hooks[template.hooks[p]];
             let id = &self.graph.decl(h).id;
-            let Some(document) = &doc.document else {
-                return;
-            };
-            if client.hook_wants(id, document) {
-                self.spawn_document(d, h);
-                return;
+            let wants = doc
+                .document
+                .as_ref()
+                .is_some_and(|document| self.clients[h.plugin].hook_wants(id, document));
+            if wants {
+                self.docs[d].current = Some(p);
+                self.queued.push_back(d);
+                self.start_queued();
+                return Ok(());
             }
-            self.pass(d);
+            self.mark_done(d, p)?;
         }
     }
 
-    /// Counts document `d` past its current hook.
-    fn pass(&mut self, d: usize) {
+    /// Marks hook position `p` of document `d` done, counting the document
+    /// off the latches it was the last of.
+    fn mark_done(&mut self, d: usize, p: usize) -> Result<(), HostError> {
         let doc = &mut self.docs[d];
-        for &n in &self.templates[doc.template].finish_at[doc.cursor] {
-            self.nodes[n].remaining -= 1;
+        doc.done[p] = true;
+        for &n in &self.templates[doc.template].latch_at[p] {
+            doc.left[n] -= 1;
+            if doc.left[n] == 0 {
+                let node = &mut self.nodes[n];
+                node.remaining = node.remaining.checked_sub(1).ok_or_else(|| {
+                    HostError::Internal(format!("{:?} counted a document off twice", node.kind))
+                })?;
+            }
         }
-        doc.cursor += 1;
+        Ok(())
+    }
+
+    /// Starts queued document hooks while fewer than `max_running` run.
+    /// Bounding them bounds the documents copied for requests at once.
+    fn start_queued(&mut self) {
+        while self.running < self.max_running {
+            let Some(d) = self.queued.pop_front() else {
+                return;
+            };
+            self.spawn_document(d);
+        }
     }
 
     /// The digests a document hook's cache key covers besides the
@@ -645,14 +740,18 @@ impl<'a> Run<'a> {
         extra
     }
 
-    fn spawn_document(&mut self, d: usize, h: HookRef) {
-        let hi = self.templates[self.docs[d].template].hooks[self.docs[d].cursor];
-        let extra = self.key_extra(h, hi);
-        let doc = &mut self.docs[d];
-        let Some(document) = doc.document.take() else {
+    fn spawn_document(&mut self, d: usize) {
+        let doc = &self.docs[d];
+        let Some(p) = doc.current else {
             return;
         };
-        doc.running = true;
+        let hi = self.templates[doc.template].hooks[p];
+        let h = self.doc_hooks[hi];
+        let extra = self.key_extra(h, hi);
+        let Some(document) = self.docs[d].document.take() else {
+            return;
+        };
+        self.running += 1;
         let client = Arc::clone(&self.clients[h.plugin]);
         let cache = self.cache.clone();
         let id = self.graph.decl(h).id.clone();
@@ -667,6 +766,7 @@ impl<'a> Run<'a> {
                     result,
                 });
             }
+            // A copy: a result without `document` leaves it unchanged.
             let result = client
                 .hook_document(HookDocumentParams {
                     hook: id,
@@ -683,8 +783,19 @@ impl<'a> Run<'a> {
     }
 
     /// Applies a document hook's result.
-    fn document_done(&mut self, d: usize, mut document: Document, result: HookDocumentResult) {
-        let hi = self.templates[self.docs[d].template].hooks[self.docs[d].cursor];
+    fn document_done(
+        &mut self,
+        d: usize,
+        mut document: Document,
+        result: HookDocumentResult,
+    ) -> Result<(), HostError> {
+        let Some(p) = self.docs[d].current.take() else {
+            return Err(HostError::Internal(format!(
+                "a hook answered for {}, which no hook had",
+                document.source
+            )));
+        };
+        let hi = self.templates[self.docs[d].template].hooks[p];
         let h = self.doc_hooks[hi];
         let source = document.source.clone();
         // No `document` means the tree is unchanged (a hook that only
@@ -736,11 +847,9 @@ impl<'a> Run<'a> {
                 .push(((self.rank[&h], self.docs[d].key, 0), diagnostics));
         }
         self.dependencies.extend(result.dependencies);
-        let doc = &mut self.docs[d];
-        doc.document = Some(document);
-        doc.running = false;
-        self.pass(d);
-        self.advance(d);
+        self.docs[d].document = Some(document);
+        self.mark_done(d, p)?;
+        self.advance(d)
     }
 
     /// The parsed documents and those generated by project hooks before
@@ -768,7 +877,7 @@ impl<'a> Run<'a> {
     }
 
     /// Starts every node that can fire, until none can.
-    fn fire_ready(&mut self) {
+    fn fire_ready(&mut self) -> Result<(), HostError> {
         loop {
             let ready = (0..self.nodes.len()).find(|&n| {
                 let node = &self.nodes[n];
@@ -780,22 +889,23 @@ impl<'a> Run<'a> {
                         .all(|&p| self.nodes[p].state == Fire::Fired)
             });
             match ready {
-                Some(n) => self.fire(n),
-                None => return,
+                Some(n) => self.fire(n)?,
+                None => return Ok(()),
             }
         }
     }
 
-    fn fire(&mut self, n: usize) {
+    fn fire(&mut self, n: usize) -> Result<(), HostError> {
         self.nodes[n].state = Fire::Running;
         match &self.nodes[n].kind {
             NodeKind::Project(q) => {
                 let q = *q;
                 self.spawn_project(n, q);
+                Ok(())
             }
             NodeKind::Export(name) => {
                 let name = name.clone();
-                self.send_export(n, name);
+                self.send_export(n, name)
             }
         }
     }
@@ -836,9 +946,11 @@ impl<'a> Run<'a> {
     }
 
     /// Applies a project hook's result.
-    fn project_done(&mut self, n: usize, mut result: HookProjectResult) {
+    fn project_done(&mut self, n: usize, mut result: HookProjectResult) -> Result<(), HostError> {
         let NodeKind::Project(q) = self.nodes[n].kind else {
-            return;
+            return Err(HostError::Internal(
+                "an export answered as a project hook".into(),
+            ));
         };
         let rank = self.rank[&q];
         if self.cache.is_some() {
@@ -878,19 +990,20 @@ impl<'a> Run<'a> {
                 self.diagnostics
                     .push(((rank, (usize::MAX, 0), 0), result.diagnostics));
             }
-            self.add_generated(q, documents);
+            self.add_generated(q, documents)?;
         }
-        self.fired(n);
+        self.fired(n)?;
         for d in first_new..self.docs.len() {
-            self.advance(d);
+            self.advance(d)?;
         }
+        Ok(())
     }
 
     /// Checks, marks and normalizes documents the project hook `g`
     /// generated, and adds them.
-    fn add_generated(&mut self, g: HookRef, documents: Vec<Document>) {
+    fn add_generated(&mut self, g: HookRef, documents: Vec<Document>) -> Result<(), HostError> {
         if documents.is_empty() {
-            return;
+            return Ok(());
         }
         let rank = self.rank[&g];
         let mut problems = Vec::new();
@@ -928,19 +1041,19 @@ impl<'a> Run<'a> {
         }
         for (i, document) in new.into_iter().enumerate() {
             self.generated.push((g, document.source.clone()));
-            self.add_document(document, Some(g), (rank + 1, i));
+            self.add_document(document, Some(g), (rank + 1, i))?;
         }
+        Ok(())
     }
 
     /// Sends the export of node `n` to every plugin with a hook that
     /// reads it and has not been sent it.
-    fn send_export(&mut self, n: usize, name: String) {
+    fn send_export(&mut self, n: usize, name: String) -> Result<(), HostError> {
         let node = &mut self.nodes[n];
         let value = match node.provided.take() {
             Some(Provided::Sent(digest)) => {
                 node.digest = digest;
-                self.fired(n);
-                return;
+                return self.fired(n);
             }
             Some(Provided::Send(value)) => value,
             None => Arc::new(match node.project_writer {
@@ -959,8 +1072,7 @@ impl<'a> Run<'a> {
             })
             .collect();
         if to.is_empty() {
-            self.fired(n);
-            return;
+            return self.fired(n);
         }
         let clients: Vec<Arc<PluginClient>> =
             to.iter().map(|&p| Arc::clone(&self.clients[p])).collect();
@@ -974,14 +1086,16 @@ impl<'a> Run<'a> {
             .await?;
             Ok(Done::Delivered { node: n, to })
         });
+        Ok(())
     }
 
     /// Marks node `n` fired and moves on the documents waiting for it.
-    fn fired(&mut self, n: usize) {
+    fn fired(&mut self, n: usize) -> Result<(), HostError> {
         self.nodes[n].state = Fire::Fired;
         for d in std::mem::take(&mut self.parked) {
-            self.advance(d);
+            self.advance(d)?;
         }
+        Ok(())
     }
 }
 
@@ -996,11 +1110,14 @@ mod tests {
 
     use lsdocs_plugin_sdk::doctree::{Custom, Document, Node, Value, text};
     use lsdocs_plugin_sdk::protocol::{
-        Diagnostic, RenderTransformEachParams, RenderTransformEachResult, Severity, Stage,
+        Diagnostic, ParseTransformAllResult, ParseTransformEachParams, ParseTransformEachResult,
+        RenderParams, RenderResult, RenderTransformAllParams, RenderTransformAllResult,
+        RenderTransformEachParams, RenderTransformEachResult, Severity, Stage,
     };
     use lsdocs_plugin_sdk::{
-        Context, DocumentOutput, Hook, InspectDocument, PerDocument, Plugin, PluginError,
-        PluginResult, ProjectOutput, Rewrite, RewriteDocument, RunProject, Transformer, Whole,
+        Context, DocumentOutput, Hook, InspectDocument, OutputFiles, PerDocument, Plugin,
+        PluginError, PluginResult, ProjectOutput, Renderer, Rewrite, RewriteDocument, RunProject,
+        Transformer, Whole,
     };
     use lsdocs_runtime::{Builtins, Plugins, initialize_params};
     use tokio::sync::Notify;
@@ -1071,10 +1188,19 @@ mod tests {
         plugins: &Plugins,
         docs: &mut Vec<Document>,
     ) -> (Result<Exported, crate::HostError>, BuildReport) {
+        run_cached(plugins, docs, &None).await
+    }
+
+    /// [`run`] with `cache`.
+    async fn run_cached(
+        plugins: &Plugins,
+        docs: &mut Vec<Document>,
+        cache: &Option<Arc<Cache>>,
+    ) -> (Result<Exported, crate::HostError>, BuildReport) {
         let mut report = BuildReport::default();
         let result = tokio::time::timeout(
             LIMIT,
-            run_pre_render(plugins, docs, &None, &mut report, &root("unused")),
+            run_pre_render(plugins, docs, cache, &mut report, &root("unused")),
         )
         .await
         .expect("the build did not finish in time");
@@ -1699,6 +1825,485 @@ mod tests {
         let (result, _) = run(&plugins, &mut docs).await;
         let error = result.expect_err("the build should fail").to_string();
         assert!(error.contains("boom"), "{error}");
+        plugins.stop().await;
+    }
+
+    /// A fresh cache in its own directory.
+    fn new_cache(tag: &str, plugins: &Plugins) -> Option<Arc<Cache>> {
+        let dir = root(tag);
+        let _ = std::fs::remove_dir_all(&dir);
+        Some(Arc::new(Cache::new(dir, plugins.init())))
+    }
+
+    fn hits(cache: &Option<Arc<Cache>>) -> usize {
+        cache.as_ref().unwrap().hits()
+    }
+
+    fn begin(cache: &Option<Arc<Cache>>) {
+        cache.as_ref().unwrap().begin_build();
+    }
+
+    // ---------------------------------------------------------------
+    // two_instances_do_not_share_cached_results
+    // ---------------------------------------------------------------
+
+    /// A legacy collecting transformer: collects each document's source,
+    /// and generates `<config name>.md` holding everything collected in
+    /// its metadata. `apply` leaves documents as they are, so a second
+    /// instance's `read` gets the very requests the first's did.
+    struct Collector;
+
+    impl Transformer for Collector {
+        const READS: bool = true;
+
+        async fn read(
+            &self,
+            params: ParseTransformEachParams,
+            _: &Context,
+        ) -> PluginResult<ParseTransformEachResult> {
+            Ok(ParseTransformEachResult {
+                data: Value::from(params.document.source),
+                ..ParseTransformEachResult::default()
+            })
+        }
+
+        async fn conclude(
+            &self,
+            collected: &Value,
+            ctx: &Context,
+        ) -> PluginResult<ParseTransformAllResult> {
+            let mut doc = Document::new(format!("{}.md", ctx.config().name));
+            doc.metadata.insert("collected".into(), collected.clone());
+            Ok(ParseTransformAllResult {
+                documents: vec![doc],
+                ..ParseTransformAllResult::default()
+            })
+        }
+
+        async fn apply(
+            &self,
+            params: RenderTransformEachParams,
+            _: &Context,
+        ) -> PluginResult<RenderTransformEachResult> {
+            Ok(RenderTransformEachResult {
+                document: params.document,
+                ..RenderTransformEachResult::default()
+            })
+        }
+    }
+
+    fn collector() -> Plugin {
+        Plugin::new("collector", "0")
+            .cacheable()
+            .transformer(Collector)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_instances_do_not_share_cached_results() {
+        let plugins = start(
+            "instances",
+            &[("one", collector), ("two", collector)],
+            &SOURCES,
+        )
+        .await;
+        let cache = new_cache("instances-cache", &plugins);
+        let three = serde_json::json!({"a.md": "a.md", "b.md": "b.md", "c.md": "c.md"});
+        let four =
+            serde_json::json!({"a.md": "a.md", "b.md": "b.md", "c.md": "c.md", "one.md": "one.md"});
+        for round in ["cold", "warm"] {
+            begin(&cache);
+            let mut docs = documents();
+            let (result, _) = run_cached(&plugins, &mut docs, &cache).await;
+            result.unwrap();
+            assert_eq!(doc(&docs, "one.md").metadata["collected"], three, "{round}");
+            assert_eq!(doc(&docs, "two.md").metadata["collected"], four, "{round}");
+        }
+        assert!(hits(&cache) > 0);
+        plugins.stop().await;
+    }
+
+    // ---------------------------------------------------------------
+    // unrelated_hook_passes_a_waiting_one
+    // ---------------------------------------------------------------
+
+    const E_VALUES: PerDocument<bool> = PerDocument::new("e");
+    const T_VALUE: Whole<usize> = Whole::new("t");
+    static FREE_SIGNAL: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+    /// On `b.md`, waits until `free/u` has run on `a.md`.
+    struct E;
+
+    impl InspectDocument for E {
+        async fn run(
+            &self,
+            doc: &Document,
+            out: &mut DocumentOutput,
+            _: &Context,
+        ) -> PluginResult<()> {
+            if doc.source == "b.md" {
+                FREE_SIGNAL.notified().await;
+            }
+            out.export(&E_VALUES, true)
+        }
+    }
+
+    struct P;
+
+    impl RunProject for P {
+        async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+            out.export(&T_VALUE, ctx.read(&E_VALUES)?.len())
+        }
+    }
+
+    struct G;
+
+    impl InspectDocument for G {
+        async fn run(
+            &self,
+            _: &Document,
+            out: &mut DocumentOutput,
+            ctx: &Context,
+        ) -> PluginResult<()> {
+            out.set_metadata("g", *ctx.read(&T_VALUE)?)
+        }
+    }
+
+    /// On `a.md`, lets `gated/e` finish on `b.md`.
+    struct U;
+
+    impl InspectDocument for U {
+        async fn run(
+            &self,
+            doc: &Document,
+            out: &mut DocumentOutput,
+            _: &Context,
+        ) -> PluginResult<()> {
+            if doc.source == "a.md" {
+                FREE_SIGNAL.notify_one();
+            }
+            out.set_metadata("u", true)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn unrelated_hook_passes_a_waiting_one() {
+        let plugins = start(
+            "passes",
+            &[
+                ("gated", || {
+                    Plugin::new("gated", "0")
+                        .max_concurrency(8)
+                        .hook(
+                            Hook::document("e", Stage::Decorate)
+                                .reads_metadata(&["title"])
+                                .writes_export(&E_VALUES),
+                            E,
+                        )
+                        .hook(
+                            Hook::project("p", Stage::Decorate)
+                                .reads_export(&E_VALUES)
+                                .writes_export(&T_VALUE),
+                            P,
+                        )
+                        .hook(
+                            Hook::document("g", Stage::Decorate)
+                                .reads_export(&T_VALUE)
+                                .writes_metadata(&["g"]),
+                            G,
+                        )
+                }),
+                ("free", || {
+                    Plugin::new("free", "0").hook(
+                        Hook::document("u", Stage::Decorate)
+                            .reads_metadata(&["title"])
+                            .writes_metadata(&["u"]),
+                        U,
+                    )
+                }),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let graph = plugins.graph();
+        let labels: Vec<String> = graph.order.iter().map(|&h| graph.label(h)).collect();
+        assert_eq!(labels, ["gated/e", "gated/p", "gated/g", "free/u"]);
+        assert!(!graph.precedes(graph.order[2], graph.order[3]));
+        // On a.md, `g` waits for `p`, which waits for `e` on b.md, which
+        // waits for `u` on a.md: only done if `u` may pass `g`.
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        for d in &docs {
+            assert_eq!(d.metadata["g"], serde_json::json!(3));
+            assert_eq!(d.metadata["u"], serde_json::json!(true));
+        }
+        plugins.stop().await;
+    }
+
+    // ---------------------------------------------------------------
+    // legacy_conclude_generates_documents
+    // ---------------------------------------------------------------
+
+    /// A legacy transformer generating `gen.md` in `conclude` and tracing
+    /// `gen` in `apply`.
+    struct GenTransformer;
+
+    impl Transformer for GenTransformer {
+        const READS: bool = true;
+
+        async fn conclude(
+            &self,
+            collected: &Value,
+            _: &Context,
+        ) -> PluginResult<ParseTransformAllResult> {
+            let mut doc = Document::new("gen.md");
+            doc.children.push(text("generated"));
+            doc.metadata.insert("collected".into(), collected.clone());
+            Ok(ParseTransformAllResult {
+                documents: vec![doc],
+                ..ParseTransformAllResult::default()
+            })
+        }
+
+        async fn apply(
+            &self,
+            params: RenderTransformEachParams,
+            ctx: &Context,
+        ) -> PluginResult<RenderTransformEachResult> {
+            Trace("gen").apply(params, ctx).await
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn legacy_conclude_generates_documents() {
+        let plugins = start(
+            "conclude",
+            &[
+                ("a", || Plugin::new("a", "0").transformer(Trace("a"))),
+                ("gen", || {
+                    Plugin::new("gen", "0").transformer(GenTransformer)
+                }),
+                ("b", || Plugin::new("b", "0").transformer(Trace("b"))),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, report) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let sources: Vec<&str> = docs.iter().map(|d| d.source.as_str()).collect();
+        assert_eq!(sources, ["a.md", "b.md", "c.md", "gen.md"]);
+        for d in &docs[..3] {
+            assert_eq!(d.metadata["trace"], serde_json::json!(["a", "gen", "b"]));
+        }
+        let generated = doc(&docs, "gen.md");
+        // Generated after `a`; seen by `gen`'s apply and by `b`.
+        assert_eq!(generated.metadata["trace"], serde_json::json!(["gen", "b"]));
+        assert_eq!(generated.metadata["generated"], serde_json::json!(true));
+        // What `read` collected (null per document: it collects nothing).
+        assert_eq!(
+            generated.metadata["collected"],
+            serde_json::json!({"a.md": null, "b.md": null, "c.md": null})
+        );
+        plugins.stop().await;
+    }
+
+    // ---------------------------------------------------------------
+    // assemble_takes_the_renderers_files_first
+    // ---------------------------------------------------------------
+
+    /// Output files: each `(path, content)`.
+    struct Out(&'static [(&'static str, &'static str)]);
+
+    impl OutputFiles for Out {
+        async fn files(
+            &self,
+            _: RenderTransformAllParams,
+            _: &Context,
+        ) -> PluginResult<RenderTransformAllResult> {
+            Ok(RenderTransformAllResult {
+                files: self
+                    .0
+                    .iter()
+                    .map(|(path, text)| lsdocs_plugin_sdk::protocol::OutputFile {
+                        path: (*path).into(),
+                        output: text.as_bytes().to_vec(),
+                    })
+                    .collect(),
+                ..RenderTransformAllResult::default()
+            })
+        }
+    }
+
+    /// A renderer whose render-all writes `x.txt`.
+    struct Rend;
+
+    impl Renderer for Rend {
+        const RENDERS_ALL: bool = true;
+
+        fn formats(&self) -> Vec<String> {
+            vec!["txt".into()]
+        }
+
+        async fn render(&self, _: RenderParams, _: &Context) -> PluginResult<RenderResult> {
+            Ok(RenderResult::default())
+        }
+
+        async fn render_all(
+            &self,
+            params: RenderTransformAllParams,
+            ctx: &Context,
+        ) -> PluginResult<RenderTransformAllResult> {
+            OutputFiles::files(&Out(&[("x.txt", "rend")]), params, ctx).await
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn assemble_takes_the_renderers_files_first() {
+        let plugins = start(
+            "assemble",
+            &[
+                ("one", || {
+                    Plugin::new("one", "0")
+                        .output_files(Out(&[("x.txt", "one"), ("page.html", "one")]))
+                }),
+                ("rend", || Plugin::new("rend", "0").renderer(Rend)),
+                ("two", || {
+                    Plugin::new("two", "0").output_files(Out(&[("y.txt", "two"), ("x.txt", "two")]))
+                }),
+            ],
+            &[],
+        )
+        .await;
+        let mut report = BuildReport::default();
+        let mut taken: HashSet<String> = ["page.html".to_owned()].into();
+        let files = run_assemble(
+            &plugins,
+            Vec::new(),
+            &Exported::default(),
+            Some(1),
+            &mut taken,
+            &None,
+            &mut report,
+            &root("unused"),
+        )
+        .await
+        .unwrap();
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.output.as_slice()))
+            .collect();
+        assert_eq!(files, [("x.txt", &b"rend"[..]), ("y.txt", &b"two"[..])]);
+        let errors: Vec<&str> = report
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                "plugin `one` returned an output file with an invalid or taken path `x.txt`",
+                "plugin `one` returned an output file with an invalid or taken path `page.html`",
+                "plugin `two` returned an output file with an invalid or taken path `x.txt`",
+            ]
+        );
+        plugins.stop().await;
+    }
+
+    // ---------------------------------------------------------------
+    // cached_hooks_are_keyed_on_the_exports_they_read
+    // ---------------------------------------------------------------
+
+    const TITLES: PerDocument<String> = PerDocument::new("titles");
+    const TITLE_LIST: Whole<Vec<String>> = Whole::new("title-list");
+
+    struct TitleEntries;
+
+    impl InspectDocument for TitleEntries {
+        async fn run(
+            &self,
+            doc: &Document,
+            out: &mut DocumentOutput,
+            _: &Context,
+        ) -> PluginResult<()> {
+            out.export(&TITLES, doc.title().unwrap_or_default())
+        }
+    }
+
+    struct TitleTree;
+
+    impl RunProject for TitleTree {
+        async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+            out.export(&TITLE_LIST, ctx.read(&TITLES)?.values().cloned().collect())
+        }
+    }
+
+    struct TitleApply;
+
+    impl InspectDocument for TitleApply {
+        async fn run(
+            &self,
+            _: &Document,
+            out: &mut DocumentOutput,
+            ctx: &Context,
+        ) -> PluginResult<()> {
+            out.set_metadata("titles", &*ctx.read(&TITLE_LIST)?)
+        }
+    }
+
+    fn titles() -> Plugin {
+        Plugin::new("titles", "0")
+            .cacheable()
+            .hook(
+                Hook::document("entries", Stage::Decorate)
+                    .reads_metadata(&["title"])
+                    .writes_export(&TITLES),
+                TitleEntries,
+            )
+            .hook(
+                Hook::project("tree", Stage::Decorate)
+                    .reads_export(&TITLES)
+                    .writes_export(&TITLE_LIST),
+                TitleTree,
+            )
+            .hook(
+                Hook::document("apply", Stage::Decorate)
+                    .reads_export(&TITLE_LIST)
+                    .writes_metadata(&["titles"]),
+                TitleApply,
+            )
+    }
+
+    fn titled(first: &str) -> Vec<Document> {
+        let mut docs = documents();
+        for d in &mut docs {
+            let title = if d.source == "a.md" { first } else { &d.source };
+            d.metadata.insert("title".into(), Value::from(title));
+        }
+        docs
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn cached_hooks_are_keyed_on_the_exports_they_read() {
+        let plugins = start("cached", &[("titles", titles)], &SOURCES).await;
+        let cache = new_cache("cached-cache", &plugins);
+        let mut hit_counts = Vec::new();
+        let mut outputs = Vec::new();
+        for first in ["A", "A", "Z"] {
+            begin(&cache);
+            let mut docs = titled(first);
+            let (result, _) = run_cached(&plugins, &mut docs, &cache).await;
+            result.unwrap();
+            hit_counts.push(hits(&cache));
+            outputs.push(docs[1].metadata["titles"].clone());
+        }
+        // Cold; then all 7 results (3 entries, tree, 3 applies); then a.md's
+        // new title misses its entry, the tree (its export changed) and
+        // every apply (theirs did): only b.md's and c.md's entries hit.
+        assert_eq!(hit_counts, [0, 7, 2]);
+        assert_eq!(outputs[1], serde_json::json!(["A", "b.md", "c.md"]));
+        assert_eq!(outputs[2], serde_json::json!(["Z", "b.md", "c.md"]));
         plugins.stop().await;
     }
 }
