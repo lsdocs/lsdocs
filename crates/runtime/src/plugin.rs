@@ -12,11 +12,10 @@ use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Plugin};
 use lsdocs_protocol::doctree::Document;
 use lsdocs_protocol::doctree::Value;
 use lsdocs_protocol::{
-    Capabilities, Diagnostic, HostParseParams, InitializeParams, LogLevel, PROTOCOL_VERSION,
-    ParseParams, ParseResult, ParseTransformAllParams, ParseTransformAllResult,
-    ParseTransformEachParams, ParseTransformEachResult, RenderParams, RenderResult,
-    RenderTransformAllParams, RenderTransformAllResult, RenderTransformEachParams,
-    RenderTransformEachResult, Syntax, notification, request,
+    Capabilities, Diagnostic, ExportParams, HookDecl, HookDocumentParams, HookDocumentResult,
+    HookProjectParams, HookProjectResult, HostParseParams, InitializeParams, LogLevel,
+    PROTOCOL_VERSION, ParseParams, ParseResult, RenderParams, RenderResult, Syntax, notification,
+    request,
 };
 use lsdocs_rpc::transport::{Transport, pipe};
 use lsdocs_rpc::{Options, Peer, Router};
@@ -236,8 +235,6 @@ pub struct PluginClient {
     files: Option<GlobSet>,
     /// Limits phase requests in flight to the plugin's `max_concurrency`.
     permits: Semaphore,
-    /// An in-process plugin's collected data for the apply pass.
-    collected: Mutex<Arc<Value>>,
     kind: Kind,
 }
 
@@ -365,6 +362,12 @@ impl PluginClient {
             }
         };
 
+        if let Some(id) = duplicate_hook(&capabilities.hooks) {
+            return Err(PluginError::handshake(
+                &name,
+                format!("declares the hook `{id}` more than once"),
+            ));
+        }
         let limit = capabilities
             .max_concurrency
             .map_or_else(default_concurrency, |n| (n as usize).max(1));
@@ -380,7 +383,6 @@ impl PluginClient {
             capabilities,
             files,
             permits: Semaphore::new(limit),
-            collected: Mutex::default(),
             kind,
         })
     }
@@ -432,19 +434,19 @@ impl PluginClient {
         self.files.as_ref().is_none_or(|set| set.is_match(source))
     }
 
-    /// Whether a transformer should see `doc`: its file matches and it
-    /// contains one of the node kinds the transformer selects.
-    pub fn wants_document(&self, doc: &Document) -> bool {
+    /// Whether the hook `hook` should be sent `doc`: the document matches
+    /// the plugin's `files` globs, and it contains a node kind the hook
+    /// reads (or the hook reads no node kind). False for a hook the plugin
+    /// did not declare.
+    pub fn hook_wants(&self, hook: &str, doc: &Document) -> bool {
         if !self.wants_file(&doc.source) {
             return false;
         }
-        let Some(transform) = &self.capabilities.transform else {
+        let Some(decl) = self.capabilities.hooks.iter().find(|h| h.id == hook) else {
             return false;
         };
-        transform.nodes.is_empty()
-            || doc
-                .descendants()
-                .any(|n| transform.nodes.iter().any(|k| *k == n.kind()))
+        let kinds = decl.node_filter();
+        kinds.is_empty() || doc.descendants().any(|n| kinds.contains(&&*n.kind()))
     }
 
     /// Parses a file (`parse`).
@@ -466,98 +468,73 @@ impl PluginClient {
         }
     }
 
-    /// The collect pass over one document (`parse/transform/each`).
-    pub async fn read(
+    /// Runs a document hook on one document (`hook/document`).
+    pub async fn hook_document(
         &self,
-        params: ParseTransformEachParams,
-    ) -> Result<ParseTransformEachResult, PluginError> {
+        params: HookDocumentParams,
+    ) -> Result<HookDocumentResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
+        let phase = format!("hook/document `{}`", params.hook);
         let source = params.document.source.clone();
         let result = match &self.kind {
-            Kind::InProcess { plugin, ctx } => {
-                plugin.read(params, ctx).await.map_err(|e| e.to_string())
-            }
+            Kind::InProcess { plugin, ctx } => plugin
+                .hook_document(params, ctx)
+                .await
+                .map_err(|e| e.to_string()),
             Kind::Remote { peer, .. } => peer
-                .request::<request::ParseTransformEach>(&params)
+                .request::<request::HookDocument>(&params)
                 .await
                 .map_err(|e| e.to_string()),
         };
         match result {
             Ok(result) => Ok(result),
-            Err(message) => Err(self.failed("parse/transform/each", &source, message).await),
+            Err(message) => Err(self.failed(&phase, &source, message).await),
         }
     }
 
-    /// Hands the plugin what it collected from every document, once before
-    /// the apply pass: sent with `parse/transform/all`, or kept here for an
-    /// in-process plugin.
-    pub async fn set_collected(
+    /// Runs a project hook (`hook/project`).
+    pub async fn hook_project(
         &self,
-        collected: Value,
-    ) -> Result<ParseTransformAllResult, PluginError> {
-        let result = match &self.kind {
-            Kind::InProcess { plugin, ctx } => {
-                let shared = Arc::new(collected);
-                *self
-                    .collected
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&shared);
-                plugin
-                    .conclude(&shared, ctx)
-                    .await
-                    .map_err(|e| e.to_string())
-            }
-            Kind::Remote { peer, .. } => peer
-                .request::<request::ParseTransformAll>(&ParseTransformAllParams { collected })
-                .await
-                .map_err(|e| e.to_string()),
-        };
-        match result {
-            Ok(result) => Ok(result),
-            Err(message) => Err(self
-                .failed("parse/transform/all", "the whole project", message)
-                .await),
-        }
-    }
-
-    /// Transforms one document. Collected data comes from
-    /// [`PluginClient::set_collected`].
-    pub async fn apply(
-        &self,
-        document: Document,
-    ) -> Result<RenderTransformEachResult, PluginError> {
+        params: HookProjectParams,
+    ) -> Result<HookProjectResult, PluginError> {
         let _permit = self.permits.acquire().await.ok();
-        let source = document.source.clone();
+        let phase = format!("hook/project `{}`", params.hook);
         let result = match &self.kind {
-            Kind::InProcess { plugin, ctx } => {
-                // Copy the `Arc` under the lock and the data outside it, so
-                // parallel applies do not queue on the lock.
-                let shared = Arc::clone(
-                    &self
-                        .collected
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner),
-                );
-                let collected = (*shared).clone();
-                let params = RenderTransformEachParams {
-                    document,
-                    collected,
-                };
-                plugin.apply(params, ctx).await.map_err(|e| e.to_string())
-            }
-            Kind::Remote { peer, .. } => {
-                let params = RenderTransformEachParams {
-                    document,
-                    collected: Value::Null,
-                };
-                peer.request::<request::RenderTransformEach>(&params)
-                    .await
-                    .map_err(|e| e.to_string())
-            }
+            Kind::InProcess { plugin, ctx } => plugin
+                .hook_project(params, ctx)
+                .await
+                .map_err(|e| e.to_string()),
+            Kind::Remote { peer, .. } => peer
+                .request::<request::HookProject>(&params)
+                .await
+                .map_err(|e| e.to_string()),
         };
         match result {
             Ok(result) => Ok(result),
-            Err(message) => Err(self.failed("render/transform/each", &source, message).await),
+            Err(message) => Err(self.failed(&phase, "the whole project", message).await),
+        }
+    }
+
+    /// Delivers the export `name` (`export`), once before the plugin's
+    /// first hook that reads it. The plugin keeps it for its hooks.
+    pub async fn send_export(&self, name: &str, value: Arc<Value>) -> Result<(), PluginError> {
+        let _permit = self.permits.acquire().await.ok();
+        let params = ExportParams {
+            name: name.to_owned(),
+            value: Arc::unwrap_or_clone(value),
+        };
+        let result = match &self.kind {
+            Kind::InProcess { plugin, ctx } => {
+                plugin.export(params, ctx).await.map_err(|e| e.to_string())
+            }
+            Kind::Remote { peer, .. } => peer
+                .request::<request::Export>(&params)
+                .await
+                .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(message) => Err(self.failed("export", &format!("`{name}`"), message).await),
         }
     }
 
@@ -577,31 +554,6 @@ impl PluginClient {
         match result {
             Ok(result) => Ok(result),
             Err(message) => Err(self.failed("render", &source, message).await),
-        }
-    }
-
-    /// The render transform over every rendered page
-    /// (`render/transform/all`).
-    pub async fn render_all(
-        &self,
-        params: RenderTransformAllParams,
-    ) -> Result<RenderTransformAllResult, PluginError> {
-        let _permit = self.permits.acquire().await.ok();
-        let result = match &self.kind {
-            Kind::InProcess { plugin, ctx } => plugin
-                .render_all(params, ctx)
-                .await
-                .map_err(|e| e.to_string()),
-            Kind::Remote { peer, .. } => peer
-                .request::<request::RenderTransformAll>(&params)
-                .await
-                .map_err(|e| e.to_string()),
-        };
-        match result {
-            Ok(result) => Ok(result),
-            Err(message) => Err(self
-                .failed("render/transform/all", "the whole project", message)
-                .await),
         }
     }
 
@@ -682,6 +634,16 @@ impl PluginClient {
             message,
         }
     }
+}
+
+/// The first hook id declared more than once, if any: ids are unique
+/// within a plugin, as requests name hooks by id alone.
+fn duplicate_hook(hooks: &[HookDecl]) -> Option<&str> {
+    let mut seen = std::collections::HashSet::new();
+    hooks
+        .iter()
+        .map(|h| h.id.as_str())
+        .find(|id| !seen.insert(*id))
 }
 
 fn compile_globs(plugin: &str, patterns: &[String]) -> Result<Option<GlobSet>, PluginError> {
@@ -841,6 +803,7 @@ mod tests {
                     name: if name == "a" { "first" } else { "second" }.into(),
                 },
                 files: vec!["only/**".into()],
+                overrides: Vec::new(),
             };
             let init = InitializeParams::default();
             let client = PluginClient::start(&entry, &init, Path::new("."), &builtins, &events)

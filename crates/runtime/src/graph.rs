@@ -114,8 +114,8 @@ impl fmt::Display for GraphError {
 
 impl std::error::Error for GraphError {}
 
-/// The ordered hooks.
-#[derive(Debug, Clone)]
+/// The ordered hooks. The default is the graph of no hooks.
+#[derive(Debug, Clone, Default)]
 pub struct BuildGraph {
     /// Every hook, in an order that respects the graph.
     pub order: Vec<HookRef>,
