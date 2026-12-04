@@ -7,9 +7,10 @@
 have the runtime schedule a build from the graph those declarations make.
 
 **Architecture:** `lsdocs-protocol` gets the declaration and request
-types (protocol `1.0-rc.2`). `lsdocs-plugin-sdk` gets a hook API and keeps
-its current traits as adapters over hooks, so the first-party plugin
-repositories keep building unchanged. `lsdocs` gets a pure graph builder
+types (protocol `1.0-rc.2`). `lsdocs-plugin-sdk` is rewritten around hooks
+(typed results, typed export handles) and keeps its current API in a
+deprecated `legacy` module, so the first-party plugin repositories keep
+building until each is ported; then `legacy` is removed. `lsdocs` gets a pure graph builder
 and a definitions resolver in `lsdocs-runtime`, and a scheduler in
 `lsdocs-host` that replaces the per-plugin transform loop and
 `render/transform/all`.
@@ -29,13 +30,22 @@ first; this plan argues from it).
 - Comments and docs: ASCII only. Commits: Conventional Commits.
 - No `unwrap`/`expect`/`panic!` outside tests; `missing_docs` is on.
 - `nur ci` passes in each repository before its last commit.
-- Branch `ccr-695293c1-6x96ef` in each of the three repositories.
+- Branches: `feat/hook-graph` in lsdocs-protocol and lsdocs,
+  `feat/hook-api` in lsdocs-plugin-sdk, `refactor/declare-hooks` in each
+  plugin repository (Phase 5), `refactor/remove-legacy-api` for Phase 6.
+  Never commit to `main`.
+- Commit titles and PR titles: Conventional Commits, `!` for breaking
+  changes. PRs: one per repository per phase, e.g.
+  `feat(protocol)!: declare hooks and build the plugin graph`,
+  `feat(sdk)!: hook API with typed results and exports`,
+  `feat(host)!: schedule builds from the hook graph`,
+  `refactor: declare hooks`, `refactor(sdk)!: remove the legacy API`.
 - Cross-repository work: `nur link ../<repo>` while developing (untracked
   `[patch]`); before committing a dependent repo, push the dependency
   and `nur bump <crate>` so `Cargo.lock` points at the pushed revision.
-- The first-party plugin repositories (transform-*, sphinx-addons,
-  ext-ref, render-html, apidoc-*, extras, markdown, rst) are not changed
-  by this plan; they must keep compiling against the new SDK.
+- Until Phase 5 ports it, every first-party plugin repository
+  (transform-*, sphinx-addons, ext-ref, render-html, apidoc-*, extras,
+  markdown, rst) must keep compiling, unchanged, against the new SDK.
 - Output must not depend on timing: results and diagnostics are gathered
   in graph order, then source order.
 
@@ -64,6 +74,8 @@ first; this plan argues from it).
 ---
 
 ## Phase 1: lsdocs-protocol
+
+Branch `feat/hook-graph` (it already holds the proposal).
 
 ### Task 1: Declaration types
 
@@ -345,35 +357,28 @@ Expected: no matches; `nur ci` passes.
 - [ ] **Step 3: Commit and push**
 
 ```bash
-git commit -am "docs(spec): describe hooks, stages and the build graph" && git push -u origin ccr-695293c1-6x96ef
+git commit -am "docs(spec): describe hooks, stages and the build graph" && git push -u origin feat/hook-graph
 ```
 
 ---
 
 ## Phase 2: lsdocs-plugin-sdk
 
-Develop against `nur link ../lsdocs-protocol`; before the phase's last
-commit, `nur unlink` and `nur bump lsdocs-protocol`.
+Branch `feat/hook-api`. Develop against `nur link ../lsdocs-protocol`;
+before the phase's last commit, `nur unlink` and `nur bump lsdocs-protocol`.
 
-### Task 5: Node kinds and data constructors
+### Task 5: Node kinds
 
 **Files:**
 - Create: `crates/plugin-sdk/src/hooks.rs`
-- Modify: `crates/plugin-sdk/src/lib.rs` (`pub mod hooks;`)
+- Modify: `crates/plugin-sdk/src/lib.rs` (`pub mod hooks;`, re-export `Kind`)
 
 **Interfaces:**
-- Produces:
-  - `pub enum Kind { ... }`: one variant per core node kind in
-    `schema/doctree/document.json`, with `pub fn name(self) -> &'static str` (the
-    `"type"` string) and `pub const ALL: &'static [Kind]`.
-  - `pub fn node(kind: Kind) -> Data`, `pub fn custom(kind: &str) -> Result<Data, PluginError>`
-    (gives `Node("custom:<kind>")`; empty or whitespace is an error),
-    `pub fn metadata(key: &str) -> Result<Data, PluginError>` (non-empty),
-    `pub fn export(name: &str) -> Result<Data, PluginError>` (uses
-    `Data::is_valid_export_name`), `pub fn any() -> Data`,
-    `pub fn documents() -> Data`.
+- Produces: `pub enum Kind { ... }`, one variant per core node kind in
+  `schema/doctree/document.json`, with `pub fn name(self) -> &'static str`
+  (the `"type"` string) and `pub const ALL: &'static [Kind]`.
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -382,31 +387,20 @@ fn kinds_match_the_doctree_schema() {
     let dir = std::path::PathBuf::from(std::env::var("LSDOCS_FIXTURES").unwrap());
     let schema: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
         dir.join("../schema/doctree/document.json")).unwrap()).unwrap();
-    let mut from_schema = node_type_names(&schema); // every "type" const in the Node oneOf
+    let mut from_schema = node_type_names(&schema); // each "type" const in the node oneOf
     from_schema.sort();
     let mut ours: Vec<&str> = Kind::ALL.iter().map(|k| k.name()).collect();
     ours.sort();
     assert_eq!(ours, from_schema);
 }
-
-#[test]
-fn constructors_check_their_input() {
-    assert_eq!(custom("mermaid").unwrap(), Data::Node("custom:mermaid".into()));
-    assert!(custom("").is_err());
-    assert!(metadata("").is_err());
-    assert!(export("a b").is_err());
-}
 ```
-
-`node_type_names` is a test helper walking the schema's node `oneOf`
-for each variant's `type` `const` (or `enum`).
 
 - [ ] **Step 2: Run to see it fail**
 
 Run: `nur test` (it sets `LSDOCS_FIXTURES`)
 Expected: FAIL to compile.
 
-- [ ] **Step 3: Implement `hooks.rs`**
+- [ ] **Step 3: Implement `Kind`**
 
 - [ ] **Step 4: Run**
 
@@ -416,54 +410,101 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat(sdk): typed node kinds and data constructors for hook declarations"
+git add -A && git commit -m "feat(sdk): typed node kinds"
 ```
 
-### Task 6: The hook API in the Rust SDK
+### Task 6: Hook builder, typed results and typed exports
 
 **Files:**
 - Modify: `crates/plugin-sdk/src/hooks.rs`, `crates/plugin-sdk/src/lib.rs`
   (`Plugin` ~350, `capabilities_for` ~516, router in `serve_on` ~1094,
-  `Context` ~686, `testing` module ~876)
+  `Context` ~686, `testing` ~876)
 
 **Interfaces:**
-- Consumes: Task 5 constructors; protocol `HookDecl`, `HookDocument*`,
-  `HookProject*`, `ExportParams`.
+- Consumes: Task 5; protocol `HookDecl`, `Data`, `HookDocument*`,
+  `HookProject*`, `ExportParams`, `Defines`.
 - Produces:
-  - `pub struct Hook` builder: `Hook::document(id, Stage)`, `Hook::project(id, Stage)`,
-    `.reads(impl IntoIterator<Item = Data>)`, `.writes(...)`, `.before(&str)`, `.after(&str)`;
-    `fn decl(&self) -> HookDecl`.
-  - `pub trait DocumentHook: Send + Sync + 'static { fn run(&self, params: HookDocumentParams, ctx: &Context) -> impl Future<Output = PluginResult<HookDocumentResult>> + Send; }`
-  - `pub trait ProjectHook` likewise with `HookProjectParams` / `HookProjectResult`.
-  - `Plugin::document_hook(self, Hook, impl DocumentHook) -> Self`,
-    `Plugin::project_hook(self, Hook, impl ProjectHook) -> Self`,
-    `Plugin::defines(self, impl Fn(&Setup) -> Defines + Send + Sync + 'static) -> Self`.
-    Adding a hook whose `id` the plugin already has, or whose scope does
-    not match the trait, makes `setup()` fail with that message.
+  - Export handles (const-constructible; names checked at `setup()`):
+    `pub struct PerDocument<T>`, `pub struct Whole<T>`;
+    `PerDocument::<T>::new(name: &'static str)`, `Whole::<T>::new(name)`.
+    `T: Serialize + DeserializeOwned + Send + Sync + 'static`.
+  - Builder with a typestate saying what the handler may change:
+    `pub struct Hook<S>`; states `Inspect`, `Rewrite`, `Project`.
+    - `Hook::document(id: &str, stage: Stage) -> Hook<Inspect>`;
+      `Hook::project(id, stage) -> Hook<Project>`.
+    - On every state: `reads_nodes(impl IntoIterator<Item = Kind>)`,
+      `reads_custom(&[&str])`, `reads_metadata(&[&str])`,
+      `reads_export(&PerDocument<T> | &Whole<T>)` (trait `ExportHandle`),
+      `reads_any()`, `writes_metadata(&[&str])`, `before(&str)`, `after(&str)`.
+    - `Hook<Inspect>`: `writes_nodes(..)`, `writes_custom(..)`,
+      `writes_any()` -> `Hook<Rewrite>`; `writes_export(&PerDocument<T>)`.
+    - `Hook<Project>`: `writes_export(&Whole<T>)`, `writes_documents()`.
+    - A hook that calls no `reads_*` declares `reads: None` (any); same
+      for writes, except that `Hook<Inspect>` with no write calls declares
+      `writes: Some(vec![])`. `fn decl(&self) -> HookDecl`.
+  - Handler traits (implemented by structs, like `Parser` today):
+    - `pub trait InspectDocument: Send + Sync + 'static { fn run(&self, doc: &Document, out: &mut DocumentOutput, ctx: &Context) -> impl Future<Output = PluginResult<()>> + Send; }`
+    - `pub trait RewriteDocument` - same, with `doc: &mut Document`.
+    - `pub trait RunProject` - `fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> ...`.
+  - `DocumentOutput`: `set_metadata(&mut self, key: &str, value: impl Serialize) -> PluginResult<()>`,
+    `remove_metadata(&mut self, key: &str)`, `export<T>(&mut self, handle: &PerDocument<T>, value: T) -> PluginResult<()>`,
+    `diagnostic(Diagnostic)`, `depends_on(impl Into<String>)`. A key or
+    export not declared in `writes` is an error naming it (cheap, and
+    catches typos; it is not a check of the document itself).
+    For `Rewrite` hooks, metadata changes go on the document and
+    `set_metadata` is not offered (it lives on an `InspectOutput`-only
+    impl), so one handler cannot return both shapes.
+  - `ProjectOutput`: `export<T>(&Whole<T>, T)`, `document(Document)`,
+    `file(OutputFile)`, `diagnostic`, `depends_on`.
+  - `Context::read<T>(&self, handle: &PerDocument<T>) -> PluginResult<Arc<BTreeMap<String, T>>>`,
+    `Context::read<T>(&self, handle: &Whole<T>) -> PluginResult<Arc<T>>`
+    (one generic method over `ExportHandle`); decodes the delivered value
+    once per handle type and caches it; reading an export the hook did
+    not declare in `reads` is an error.
+  - `Plugin::hook<S, H: Handler<S>>(self, hook: Hook<S>, handler: H) -> Self`
+    where `Handler<Inspect>` is implemented for `InspectDocument`,
+    `Handler<Rewrite>` for `RewriteDocument`, `Handler<Project>` for `RunProject`.
+  - `Plugin::defines(self, impl Fn(&Setup) -> Defines + Send + Sync + 'static) -> Self`.
+  - Duplicate hook ids, or an invalid export name or metadata key, make
+    `setup()` fail with a message naming it.
   - In-process entry points for the runtime:
     `Plugin::hook_document(&self, HookDocumentParams, &Context) -> PluginResult<HookDocumentResult>`,
     `Plugin::hook_project(&self, HookProjectParams, &Context) -> PluginResult<HookProjectResult>`,
-    `Plugin::export(&self, ExportParams, &Context)`; an unknown hook id is
-    an error naming it.
-  - `Context::export(&self, name: &str) -> Option<Arc<Value>>`: the value
-    delivered by the last `export` request for `name`.
-  - Router: `hook/document`, `hook/project`, `export` routes.
-  - `testing::run_hooks(plugin: &Plugin, documents: Vec<Document>) -> PluginResult<Vec<HookDocumentResult>>`:
+    `Plugin::export(&self, ExportParams, &Context) -> PluginResult<()>`.
+    An `Inspect` hook answers with `metadata` and `exports`, never
+    `document`; a `Rewrite` hook answers with `document`.
+  - Router: `hook/document`, `hook/project`, `export`.
+  - `testing::run_hooks(plugin: &Plugin, documents: Vec<Document>) -> PluginResult<Vec<Document>>`:
     runs one plugin's hooks alone, in declaration order, delivering its
-    own exports to itself (the SDK test harness; not the host's
-    scheduler).
+    own exports to itself.
 
 - [ ] **Step 1: Write the failing tests** (in `lib.rs` tests)
 
-- `hooks_become_capabilities`: a plugin with
-  `Hook::document("toc", Stage::Decorate).reads([node(Kind::Section)]).writes([metadata("toc")?])`
-  has `capabilities().hooks == vec![HookDecl { id: "toc", scope: Document, stage: Decorate, reads: Some(vec![Node("section")]), writes: Some(vec![Metadata("toc")]), before: vec![], after: vec![] }]`.
-- `duplicate_hook_ids_fail_setup`: two hooks with id `"a"` -> `setup()` is `Err` containing `"a"`.
-- `unknown_hook_id_is_an_error`: `hook_document` with `hook: "nope"` -> `Err` containing `"nope"`.
-- `exports_reach_the_context`: after `plugin.export(ExportParams { name: "e", value: json!(1) }, &ctx)`, a document hook reading `ctx.export("e")` returns it in `exports`.
-- `hook_requests_over_the_wire`: like the existing `RenderTransformEach`
-  wire test (~1395), a `hook/document` request through `serve_on` on an
-  in-memory transport returns the hook's result.
+- `builder_declares_what_it_was_told`: the spec's three nav hooks built
+  with the builder give exactly these `HookDecl`s (assert the full
+  `Vec<HookDecl>`): `entries` reads `[node section, metadata title]`,
+  writes `[export nav-entries]`; `tree` reads `[export nav-entries]`,
+  writes `[export nav-tree]`; `apply` reads `[export nav-tree]`, writes
+  `[metadata nav]`.
+- `inspect_hook_answers_with_metadata`: an `InspectDocument` setting
+  `toc` -> result has `metadata == {"toc": ...}` and `document == None`.
+- `rewrite_hook_answers_with_document`.
+- `undeclared_metadata_key_is_an_error`: setting `"tocc"` when `"toc"` is
+  declared -> `Err` containing `"tocc"`.
+- `typed_exports_round_trip`: `PerDocument<u32>` written by doc hooks,
+  read in a project hook through `testing::run_hooks` as
+  `BTreeMap { "a.md": 1, "b.md": 2 }`; the project hook's `Whole<String>`
+  read back by a later doc hook.
+- `another_type_reads_the_same_export`: a second plugin reading
+  `Whole::<serde_json::Value>::new("nav-tree")` gets the JSON form.
+- `bad_names_fail_setup`: `Whole::<u8>::new("a b")` -> `setup()` `Err` containing `"a b"`.
+- `duplicate_hook_ids_fail_setup`, `unknown_hook_id_is_an_error`.
+- `hook_requests_over_the_wire`: like the existing wire test (~1395), a
+  `hook/document` request through `serve_on` returns the hook's result.
+
+These must also hold (compile-fail doc tests, `compile_fail`):
+a `RewriteDocument` passed with a `Hook<Inspect>`, and
+`DocumentOutput::export` given a `Whole<T>`.
 
 - [ ] **Step 2: Run to see them fail**
 
@@ -472,10 +513,10 @@ Expected: FAIL to compile.
 
 - [ ] **Step 3: Implement**
 
-Hooks are stored as `Vec<(HookDecl, Box<dyn DynDocumentHook | DynProjectHook>)>`
-in the same object-safe style as `DynParser`. Exports live in a
-`Mutex<HashMap<String, Arc<Value>>>` shared by the `Context`s of one
-plugin.
+Hooks are stored as boxed object-safe wrappers, as `DynParser` is.
+Delivered export values live in a `Mutex<HashMap<String, Arc<Value>>>`
+shared by one plugin's `Context`s; decoded values in a map keyed by
+`(name, TypeId)`.
 
 - [ ] **Step 4: Run**
 
@@ -485,64 +526,63 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git commit -am "feat(sdk): declare and serve hooks"
+git commit -am "feat(sdk)!: hook builder with typed results and typed exports"
 ```
 
-### Task 7: Legacy traits as adapters
+### Task 7: The `legacy` module
 
 **Files:**
-- Modify: `crates/plugin-sdk/src/lib.rs` (`Transformer`, `Renderer`,
-  `OutputFiles`, `Plugin::syntax`, router, `testing::run_transform*`)
+- Create: `crates/plugin-sdk/src/legacy.rs`
+- Modify: `crates/plugin-sdk/src/lib.rs` (move `Transformer`, `OutputFiles`,
+  the `transformer`/`output_files`/`syntax` builder methods and
+  `testing::run_transform*` into `legacy`; re-export them at the crate
+  root so existing `use lsdocs_plugin_sdk::Transformer` keeps compiling)
 
 **Interfaces:**
 - Consumes: Task 6.
-- Produces: no new public names. `Plugin::transformer`, `renderer` (with
-  `RENDERS_ALL`), `output_files` and `syntax` now register hooks and
-  definitions, exactly per the spec's Migration table:
-  - export name: `format!("{}.collected", setup.config.name)`;
+- Produces: `lsdocs_plugin_sdk::legacy::{Transformer, OutputFiles}`, each
+  `#[deprecated(note = "declare hooks instead; see the hooks module")]`;
+  `Renderer::RENDERS_ALL` and `Renderer::render_all` deprecated in place.
+  `Plugin::transformer`, `output_files`, `syntax` and the render-all path
+  register hooks and definitions exactly per the spec's Migration table:
+  - export name `format!("{}.collected", setup.config.name)`;
   - hook ids `read`, `conclude`, `apply`, `files`;
-  - `read`/`apply` reads: `[any(), node(..) for each of nodes()]`, plus
-    `export(collected)` on `apply` when `READS`; `conclude` reads
-    `[any(), export(collected)]`; all write `[any()]`; stage `Resolve`;
-  - `files`: project, stage `Assemble`, reads `[export("pages")]`, writes `[]`,
-    and its handler decodes `ctx.export("pages")` as `Vec<RenderedPage>`
-    into `RenderTransformAllParams`.
-  - `apply` fills `RenderTransformEachParams::collected` from
-    `ctx.export(collected)`; `conclude` passes it to `Transformer::conclude`.
+  - `read`/`apply` reads `[any, node(..) for each of nodes()]`, plus the
+    export on `apply` when `READS`; `conclude` reads `[any, export]`; all
+    write `[any]`; stage `Resolve`;
+  - `files`: project, stage `Assemble`, reads `[export pages]`, writes `[]`;
+    its handler decodes `pages` into `RenderTransformAllParams`.
   - The old routes (`parse/transform/*`, `render/transform/*`) are removed.
 
 - [ ] **Step 1: Write the failing tests**
 
 - Update `capabilities_follow_the_parts` (~1331): a `READS` transformer
-  with `nodes() == ["heading"]` in a plugin set up with config name
-  `"toc"` yields hooks `read`, `conclude`, `apply` with exactly the
-  declarations above (assert the full `Vec<HookDecl>`), and a renderer
-  with `RENDERS_ALL` yields `files`.
-- `legacy_exports_are_named_by_config_name`: setups with config names
-  `"toc-a"` and `"toc-b"` give exports `toc-a.collected` and
-  `toc-b.collected`.
-- `legacy_syntax_becomes_definitions`: `.syntax(..)` declaring directive
-  `note` gives `defines.directives[0].name == "note"` and
-  `!is_override`.
-- Existing `testing::run_transform` tests keep passing (reimplement
-  `run_transform_in` on `run_hooks`).
+  with `nodes() == ["heading"]` under config name `"toc"` yields hooks
+  `read`, `conclude`, `apply` with exactly the declarations above
+  (assert the full `Vec<HookDecl>`), and a renderer with `RENDERS_ALL`
+  yields `files`.
+- `legacy_exports_are_named_by_config_name`: config names `"toc-a"` and
+  `"toc-b"` give `toc-a.collected` and `toc-b.collected`.
+- `legacy_syntax_becomes_definitions`: `.syntax(..)` declaring `note`
+  gives `defines.directives[0].name == "note"`, not an override.
+- Existing `run_transform` tests keep passing (rebuilt on `run_hooks`).
 
 - [ ] **Step 2: Run to see them fail**
 
 Run: `cargo test -p lsdocs-plugin-sdk`
 Expected: the updated assertions FAIL.
 
-- [ ] **Step 3: Implement the adapters**
+- [ ] **Step 3: Implement**
 
 - [ ] **Step 4: Run**
 
 Run: `nur test`
-Expected: PASS (Rust parts; bindings are Tasks 8-9).
+Expected: PASS (Rust parts).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git commit -am "feat(sdk)!: run Transformer, render_all and syntax as hooks"
+git add -A && git commit -m "refactor(sdk)!: move the transform API into a deprecated legacy module"
 ```
 
 ### Task 8: Hooks in the value-based bindings and Python
@@ -557,17 +597,22 @@ git commit -am "feat(sdk)!: run Transformer, render_all and syntax as hooks"
 **Interfaces:**
 - Consumes: Tasks 5-7.
 - Produces:
-  - `DynamicPlugin.hooks: Vec<(HookDecl, Handler)>`; a document handler
-    gets `{hook, document}` and returns the `HookDocumentResult` map; a
-    project handler gets `{hook}` and returns `HookProjectResult`;
-    `DynamicPlugin.defines: Option<Defines>`; a `export(name)` lookup on
-    the bindings' context.
+  - `DynamicPlugin.hooks: Vec<(HookDecl, Handler)>`, `DynamicPlugin.defines: Option<Defines>`.
+    A document handler gets `{hook, document}`; if its declaration
+    writes no node kind its return value is the metadata patch and
+    `exports` (`{"metadata": {...}, "exports": {...}}`), and returning a
+    `document` key is an error naming the hook; otherwise it returns the
+    document. A project handler returns the `HookProjectResult` map.
+    The legacy fields (`read`, `apply`, `render_all`) stay, mapped as in
+    Task 7.
   - Python: `from lsdocs_plugin import Scope, Stage, Node, Metadata, Export, Custom, ANY, DOCUMENTS`;
-    `Node` has one constant per core kind (`Node.SECTION`), generated
-    from `Kind::ALL` through the native module so it cannot drift;
-    `@plugin.hook(id, *, scope, stage, reads=None, writes=None, before=(), after=())`;
-    `plugin.defines(nodes=(), directives=(), roles=())`; `ctx.export(name)`.
+    `Node.SECTION` etc. come from `Kind::ALL` through the native module;
+    `Export(name)` is a handle used in `reads`/`writes` and with
+    `ctx.export(handle)`; `@plugin.hook(id, *, scope, stage, reads=None, writes=None, before=(), after=())`;
+    `plugin.defines(nodes=(), directives=(), roles=())`.
     `Metadata("")`, `Export("a b")`, `Custom("")` raise `ValueError`.
+    `plugin.read`, `plugin.transform`, `plugin.render_all` emit
+    `DeprecationWarning` and work as before.
 
 - [ ] **Step 1: Write the failing tests** (`test_plugin.py`)
 
@@ -588,9 +633,13 @@ def test_bad_names_are_value_errors():
         with pytest.raises(ValueError):
             bad()
 
-def test_node_constants_cover_every_kind():
-    assert Node.SECTION == {"node": "section"}
-    assert len(Node.ALL) > 20
+def test_inspect_hook_cannot_return_a_document():
+    # run through lsdocs_plugin.testing; the error names "toc"
+    ...
+
+def test_legacy_decorators_warn():
+    with pytest.warns(DeprecationWarning):
+        Plugin("p", "0.1.0").transform(nodes=["heading"])(lambda p, c: p)
 ```
 
 - [ ] **Step 2: Run to see them fail**
@@ -608,7 +657,7 @@ Expected: PASS except `test_toc_port.py` (needs Phase 3's lsdocs; Task 15).
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat(python): declare hooks"
+git add -A && git commit -m "feat(python)!: declare hooks; deprecate read, transform and render_all"
 ```
 
 ### Task 9: Hooks in Node.js and Lua
@@ -620,18 +669,23 @@ git add -A && git commit -m "feat(python): declare hooks"
 - Test: `bindings/node/test/plugin.test.js`, `bindings/lua/spec/plugin_spec.lua`
 
 **Interfaces:**
-- Node: `import { Scope, Stage, Node, metadata, exportOf, custom, ANY, DOCUMENTS } from "@lsdocs/plugin"`;
-  `plugin.hook({ id, scope, stage, reads?, writes?, before?, after? }, handler)`;
-  `plugin.defines({ nodes?, directives?, roles? })`; `ctx.export(name)`.
-  `index.d.ts` types `Data` as a union of the one-key object shapes and
-  `Node` as a frozen object of them; `metadata("")` throws `TypeError`.
+- Node: `import { Scope, Stage, Node, metadata, Export, custom, ANY, DOCUMENTS } from "@lsdocs/plugin"`;
+  `new Export<T>(name)`; `plugin.hook({ id, scope, stage, reads?, writes?, before?, after? }, handler)`,
+  typed in `index.d.ts` so that a document hook whose `writes` holds no
+  node item has handler return type `{ metadata?, exports? }` and one
+  that does returns a document; `ctx.export<T>(handle: Export<T>): T`;
+  `plugin.defines(...)`; bad names throw `TypeError`; legacy methods
+  marked `@deprecated` in `index.d.ts`.
 - Lua: `local lsdocs = require "lsdocs_plugin"`; `lsdocs.Node.SECTION`,
-  `lsdocs.metadata(key)`, `lsdocs.export(name)`, `lsdocs.ANY`;
+  `lsdocs.metadata(key)`, `lsdocs.Export(name)`, `lsdocs.ANY`;
   `plugin:hook({ id=, scope=, stage=, reads=, writes=, before=, after= }, fn)`;
   bad names raise a Lua error.
 
-- [ ] **Step 1: Write the failing tests**: the same three cases as Task 8,
-  in `node:test` and busted style, asserting the same capability JSON.
+- [ ] **Step 1: Write the failing tests**: the cases of Task 8 in
+  `node:test` and busted style, asserting the same capability JSON;
+  plus, for Node, a `tsc --noEmit` check (`test/types.test-d.ts`) where
+  an inspect hook returning `{ document }` fails to type-check
+  (`// @ts-expect-error`).
 
 - [ ] **Step 2: Run to see them fail**
 
@@ -648,15 +702,16 @@ Expected: PASS except the toc-port tests.
 - [ ] **Step 5: Commit and push**
 
 ```bash
-git add -A && git commit -m "feat(node,lua): declare hooks" && git push -u origin ccr-695293c1-6x96ef
+git add -A && git commit -m "feat(node,lua)!: declare hooks; deprecate the transform API" && git push -u origin feat/hook-api
 ```
 
 ---
 
 ## Phase 3: lsdocs
 
-Develop against `nur link ../lsdocs-protocol` and `nur link
-../lsdocs-plugin-sdk`; bump both before the phase's last commit. Every
+Branch `feat/hook-graph`. Develop against `nur link ../lsdocs-protocol`
+and `nur link ../lsdocs-plugin-sdk`; bump both before the phase's last
+commit. Every
 first-party plugin is a git dependency built against the linked SDK:
 `cargo build` must succeed with no change to those repositories (Task 7
 is what guarantees it).
@@ -677,7 +732,7 @@ is what guarantees it).
     `pub fn label(&self, h: HookRef) -> String` (`"<config name>/<id>"`),
     `pub fn render(&self) -> String` (the `--graph` text, Task 14).
   - `pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError>`
-  - `pub enum GraphError { BeforeAfterAgainstStage { from: String, to: String }, BeforeAfterCycle { hooks: Vec<String> }, ExportReadBeforeWritten { export: String, reader: String, writer: String }, BadReference { hook: String, reference: String }, ProjectAssembleScope { hook: String } }`
+  - `pub enum GraphError { BeforeAfterAgainstStage { from: String, to: String }, BeforeAfterCycle { hooks: Vec<String> }, ExportReadBeforeWritten { export: String, reader: String, writer: String }, BadReference { hook: String, reference: String }, ProjectAssembleScope { hook: String }, ExportWriters { export: String, hooks: Vec<String> } }`
     with `Display` naming the hooks. `assemble` hooks must be `project`
     scope (`ProjectAssembleScope` otherwise).
 
@@ -698,6 +753,8 @@ edges = {}
 4. for each related pair still unordered: edge by config order, then hook index
 5. for each export x, each reader r and writer w of x (named explicitly):
    if not precedes(w, r) -> ExportReadBeforeWritten
+6. for each export x: writers of both scopes, or two project writers
+   -> ExportWriters
 order = Kahn's topological sort; among ready hooks pick the smallest
         (stage, config index, hook index)
 ```
@@ -730,6 +787,8 @@ ignored; a string without `/` is `BadReference`.
   hook `after = ["toc/*"]` -> both precede it.
 - `order_is_deterministic`: building the same input 20 times gives the
   same `order`.
+- `mixed_export_writers_are_an_error`: a document hook and a project
+  hook both writing `export:e` -> `ExportWriters`.
 - `nav_example`: the spec's three nav hooks plus `highlight` -> entries
   precedes tree precedes apply; highlight unrelated to all three.
 
@@ -999,7 +1058,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit and push**
 
 ```bash
-git add -A && git commit -m "feat(cli): lsdocs build --graph" && git push -u origin ccr-695293c1-6x96ef
+git add -A && git commit -m "feat(cli): lsdocs build --graph" && git push -u origin feat/hook-graph
 ```
 
 ---
@@ -1015,15 +1074,16 @@ git add -A && git commit -m "feat(cli): lsdocs build --graph" && git push -u ori
 
 **Interfaces:**
 - Each port declares one document hook `toc`, stage `decorate`, reads
-  `[Node.SECTION, Node.HEADING]`, writes `[Metadata("toc")]` plus, with
-  `inline = true`, the node kinds it inserts (`list`, `list_item`,
-  `paragraph`, `link`). Settings are read as today.
+  `[Node.SECTION, Node.HEADING]`, writes `[Metadata("toc")]` plus the
+  node kinds `inline = true` inserts (`list`, `list_item`, `paragraph`,
+  `link`), so it is a rewrite hook and returns the document. Declaring
+  those writes when `inline` is off only adds ordering; it is never wrong.
 
 - [ ] **Step 1: Rewrite the three ports**
 
 - [ ] **Step 2: Run the byte-identical port tests against Phase 3's lsdocs**
 
-Run: `LSDOCS_BIN=<path to lsdocs built from the pushed branch> nur test python; nur test node; nur test lua`
+Run: `LSDOCS_BIN=<lsdocs built from feat/hook-graph> nur test python; nur test node; nur test lua`
 Expected: PASS (`test_python_port_matches_rust` and its Node and Lua twins).
 
 - [ ] **Step 3: Bump, CI, commit, push**
@@ -1033,13 +1093,101 @@ nur bump lsdocs-protocol && nur ci
 git commit -am "docs(examples): port transform-toc to hooks" && git push
 ```
 
+Open the three PRs (protocol, SDK, lsdocs) once Phase 4 is green; they
+merge in that order.
+
+---
+
+## Phase 5: port the first-party plugins
+
+One repository at a time, each attached to the session when its turn
+comes (`add_repo`), on branch `refactor/declare-hooks`, PR title
+`refactor: declare hooks` (or `refactor(<crate>): declare hooks` in a
+repository with several crates). Order, so that each port sits among
+plugins already understood:
+
+1. lsdocs-transform-toc 2. lsdocs-transform-highlight
+3. lsdocs-transform-nav 4. lsdocs-transform-links 5. lsdocs-extras
+6. lsdocs-sphinx-addons 7. lsdocs-ext-ref (ext-ref, ext-links)
+8. lsdocs-render-html (its `render_all` becomes an `assemble` hook)
+9. lsdocs-apidoc (apidoc-plugin), then apidoc-python, -typescript,
+   -rust, -clang 10. lsdocs-markdown, lsdocs-rst (definitions only, if
+   they declare any)
+
+### Task 16 (once per repository): Declare hooks
+
+**Interfaces:**
+- Consumes: the SDK's hook API (Task 6); nothing from `legacy`.
+- Produces: the plugin's hooks with real `reads`/`writes`; its roles and
+  directives as `defines`. Python-domain stand-ins used when
+  apidoc-python is off are declared as `py:*` patterns (spec,
+  Migration), so they give way to apidoc-python's named roles without an
+  override.
+
+- [ ] **Step 1: Write the declaration test**
+
+In the plugin's tests: `declares_hooks` asserts its full
+`capabilities().hooks` (and `defines`) as written down in the PR
+description, so a later change to a declaration is a visible diff.
+
+- [ ] **Step 2: Port the plugin; its existing tests must pass unchanged**
+
+Run: `nur test`
+Expected: PASS.
+
+- [ ] **Step 3: Check the sample site in lsdocs**
+
+Run (in lsdocs, on a scratch branch): `nur link ../<repo>; cargo test -p lsdocs --test sample_site; lsdocs build --graph --config tests/site/lsdocs.toml`
+Expected: PASS with no snapshot change. A snapshot change means a
+declaration is wrong, or the old config order was hiding a real
+dependency: read the diff and the `--graph` output; fix the
+declaration, or, if the new output is the intended one, stop and ask
+before accepting new snapshots.
+
+- [ ] **Step 4: Bump, CI, commit, push**
+
+```bash
+nur bump lsdocs-plugin-sdk && nur ci
+git add -A && git commit -m "refactor: declare hooks" && git push -u origin refactor/declare-hooks
+```
+
+After it merges, `nur bump lsdocs-<plugin>` in lsdocs (a
+`chore(deps): bump lsdocs-<plugin>` PR, or batched with the next).
+
+---
+
+## Phase 6: remove the legacy API
+
+### Task 17: Delete `legacy`
+
+**Files:**
+- Delete: `crates/plugin-sdk/src/legacy.rs` and its re-exports;
+  `Renderer::RENDERS_ALL`/`render_all`; the bindings' `read`,
+  `transform`, `render_all`; the legacy params/result structs in
+  lsdocs-protocol (`ParseTransformEachParams` ...), in a
+  `refactor(protocol)!` commit on that repository.
+
+- [ ] **Step 1: Check nothing uses it**
+
+Run: `gh api -X GET search/code -f q='org:lsdocs Transformer OR render_all OR OutputFiles' --jq '.items[].repository.full_name' | sort -u`
+Expected: only lsdocs-plugin-sdk (and lsdocs-protocol for the structs).
+
+- [ ] **Step 2: Delete, then run each repository's CI**
+
+Run: `nur ci` in lsdocs-protocol, lsdocs-plugin-sdk, lsdocs (after bumps)
+Expected: PASS; sample site snapshots unchanged.
+
+- [ ] **Step 3: Commit, push, PR**
+
+```bash
+git commit -am "refactor(sdk)!: remove the legacy transform API" && git push -u origin refactor/remove-legacy-api
+```
+
 ## Follow-ups (not in this plan)
 
-- Each first-party plugin repository moves from the adapters to declared
-  hooks (one issue per repository), starting with transform-nav and
-  transform-toc, whose declarations the spec already sketches.
 - Same-document concurrency for hooks that write no node kind (the spec
-  allows it; Task 13 runs them one after another).
+  allows it; Task 13 runs them one after another). The SDK's typed
+  results (Task 6) already guarantee such hooks never return a document.
 - The SDK testing helper that prints the graph a plugin's hooks make with
   other plugins (spec, "SDKs"): it needs the runtime's graph builder,
   which the SDK cannot depend on. Either move `graph.rs` to a crate both
