@@ -324,6 +324,12 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
                         reference: reference.clone(),
                     });
                 };
+                if plugin.is_empty() || id.is_empty() {
+                    return Err(GraphError::BadReference {
+                        hook: name(i),
+                        reference: reference.clone(),
+                    });
+                }
                 for j in 0..n {
                     if j == i || plugins[refs[j].plugin].name != plugin {
                         continue;
@@ -379,16 +385,34 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
         edges.add(from, to);
     }
 
-    // 3. Data flow, where it goes one way only.
-    for a in 0..n {
-        for b in (a + 1)..n {
-            if !related(a, b) || !edges.unordered(a, b) {
-                continue;
-            }
-            match (flows(a, b), flows(b, a)) {
-                (true, false) => edges.add(a, b),
-                (false, true) => edges.add(b, a),
-                _ => {}
+    // 3. Data flow, where it goes one way only. Flows through an export go
+    // first: a wrong export order is a startup error (step 5), while the
+    // other flows are tolerated, so a cyclic mix of flows must not let a
+    // metadata or node flow decide the order of an export's writer and
+    // reader. Each pass visits pairs in (config, hook) order.
+    let export_flows = |w: usize, r: usize| {
+        writes[w].iter().any(|d| {
+            matches!(d, Data::Export(x)
+                if reads[r].iter().any(|y| matches!(y, Data::Export(z) if z == x)))
+        })
+    };
+    for exports_only in [true, false] {
+        for a in 0..n {
+            for b in (a + 1)..n {
+                if !related(a, b) || !edges.unordered(a, b) {
+                    continue;
+                }
+                let (ab, ba) = (flows(a, b), flows(b, a));
+                if exports_only
+                    && !((ab && !ba && export_flows(a, b)) || (ba && !ab && export_flows(b, a)))
+                {
+                    continue;
+                }
+                match (ab, ba) {
+                    (true, false) => edges.add(a, b),
+                    (false, true) => edges.add(b, a),
+                    _ => {}
+                }
             }
         }
     }
@@ -736,7 +760,40 @@ mod tests {
             assert!(!g.precedes(r(0, i), r(1, 0)));
             assert!(!g.precedes(r(1, 0), r(0, i)));
         }
+        for i in 0..g.order.len() {
+            for j in (i + 1)..g.order.len() {
+                assert!(!g.precedes(g.order[j], g.order[i]));
+            }
+        }
         assert_eq!(g.label(r(0, 1)), "nav/tree");
         assert!(g.render().contains("nav/tree"));
+    }
+
+    #[test]
+    fn export_flows_are_ordered_before_other_flows() {
+        let x = doc("x", Stage::Decorate, &[m("r")], &[m("x")]);
+        let rd = doc("r", Stage::Decorate, &[e("e")], &[m("r")]);
+        let w = doc("w", Stage::Decorate, &[m("x")], &[e("e")]);
+        let g = build_graph(&[p("a", vec![x]), p("b", vec![rd]), p("c", vec![w])]).unwrap();
+        assert!(g.precedes(r(2, 0), r(1, 0)));
+    }
+
+    #[test]
+    fn empty_reference_parts_are_errors() {
+        for bad in ["/x", "toc/"] {
+            let mut x = doc("x", Stage::Decorate, &[], &[]);
+            x.after = vec![bad.into()];
+            let err = build_graph(&[p("a", vec![x])]).err().unwrap();
+            assert!(matches!(err, GraphError::BadReference { .. }), "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_project_writers_are_an_error() {
+        let w = |id| h(id, Scope::Project, Stage::Decorate, &[], &[e("e")]);
+        let err = build_graph(&[p("a", vec![w("x")]), p("b", vec![w("y")])])
+            .err()
+            .unwrap();
+        assert!(matches!(err, GraphError::ExportWriters { .. }));
     }
 }
