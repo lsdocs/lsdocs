@@ -11,6 +11,7 @@
 //! plugins without building.
 
 mod error;
+pub mod graph;
 mod plugin;
 mod plugins;
 mod project;
