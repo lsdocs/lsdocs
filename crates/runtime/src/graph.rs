@@ -149,8 +149,9 @@ impl BuildGraph {
     }
 
     /// The graph as text, for `--graph`: one hook per line in order,
-    /// `<n>. <stage> <scope> <config name>/<id>`, then, if it has direct
-    /// predecessors, a line `  after: <label>, <label>`.
+    /// `<n>. <stage> <scope> <config name>/<id>`, then, if it has
+    /// predecessors, a line `  after: <label>, <label>` naming only the
+    /// closest ones (the transitive reduction of the order).
     pub fn render(&self) -> String {
         let mut out = String::new();
         for (i, &h) in self.order.iter().enumerate() {
@@ -167,12 +168,18 @@ impl BuildGraph {
                 self.label(h),
             ));
             let me = self.flat(h);
-            let after: Vec<String> = self
-                .order
-                .iter()
-                .filter(|&&o| self.direct[self.flat(o)][me])
-                .map(|&o| self.label(o))
-                .collect();
+            let after: Vec<String> =
+                self.order
+                    .iter()
+                    .filter(|&&o| {
+                        let f = self.flat(o);
+                        self.direct[f][me]
+                            && !self.order.iter().any(|&q| {
+                                self.reach[f][self.flat(q)] && self.reach[self.flat(q)][me]
+                            })
+                    })
+                    .map(|&o| self.label(o))
+                    .collect();
             if !after.is_empty() {
                 out.push_str(&format!("  after: {}\n", after.join(", ")));
             }
@@ -633,6 +640,21 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn render_lists_only_the_closest_predecessors() {
+        let g = build_graph(&[
+            p("a", vec![undeclared("x")]),
+            p("b", vec![undeclared("y")]),
+            p("c", vec![undeclared("z")]),
+        ])
+        .unwrap();
+        assert_eq!(
+            g.render(),
+            "1. decorate document a/x\n2. decorate document b/y\n  after: a/x\n\
+             3. decorate document c/z\n  after: b/y\n"
+        );
     }
 
     #[test]
