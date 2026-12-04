@@ -35,6 +35,9 @@ pub struct Resolved {
     pub node_owners: BTreeMap<String, String>,
     /// Info lines: which override won.
     pub notes: Vec<String>,
+    /// Warnings: project `overrides` entries naming something the plugin
+    /// does not define.
+    pub unmatched: Vec<String>,
 }
 
 /// Why definitions could not be merged.
@@ -61,6 +64,13 @@ impl fmt::Display for DefinitionError {
             first,
             second,
         } = self;
+        if first == second {
+            return write!(
+                f,
+                "{kind} `{name}` is defined twice by `{first}`; mark one \
+                 definition as an override"
+            );
+        }
         write!(
             f,
             "{kind} `{name}` is defined by both `{first}` and `{second}`; \
@@ -75,6 +85,8 @@ impl std::error::Error for DefinitionError {}
 /// One definition of a name.
 struct Candidate<T> {
     owner: usize,
+    /// Position in declaration order over all plugins.
+    seq: usize,
     is_override: bool,
     value: T,
 }
@@ -83,6 +95,7 @@ struct Candidate<T> {
 struct Collector<T> {
     kind: &'static str,
     by_name: BTreeMap<String, Vec<Candidate<T>>>,
+    next: usize,
 }
 
 impl<T> Collector<T> {
@@ -90,24 +103,33 @@ impl<T> Collector<T> {
         Self {
             kind,
             by_name: BTreeMap::new(),
+            next: 0,
         }
     }
 
-    fn add(&mut self, name: &str, candidate: Candidate<T>) {
+    fn add(&mut self, name: &str, owner: usize, is_override: bool, value: T) {
+        let candidate = Candidate {
+            owner,
+            seq: self.next,
+            is_override,
+            value,
+        };
+        self.next += 1;
         self.by_name
             .entry(name.to_owned())
             .or_default()
             .push(candidate);
     }
 
-    /// Picks one definition per name. Returns the winners in config order
-    /// (then declaration order), with the owner's index.
+    /// Picks one definition per name. Returns the winners in declaration
+    /// order (config order of the plugin, then the order it listed them),
+    /// with the owner's index.
     fn pick(
         self,
         owners: &[String],
         notes: &mut Vec<String>,
     ) -> Result<Vec<(usize, String, T)>, DefinitionError> {
-        let mut picked = Vec::new();
+        let mut picked: Vec<(usize, usize, String, T)> = Vec::new();
         for (name, mut candidates) in self.by_name {
             let winner = match candidates.iter().rposition(|c| c.is_override) {
                 Some(at) => {
@@ -129,9 +151,13 @@ impl<T> Collector<T> {
                 }
                 None => candidates.swap_remove(0),
             };
-            picked.push((winner.owner, name, winner.value));
+            picked.push((winner.seq, winner.owner, name, winner.value));
         }
-        Ok(picked)
+        picked.sort_by_key(|(seq, ..)| *seq);
+        Ok(picked
+            .into_iter()
+            .map(|(_, owner, name, value)| (owner, name, value))
+            .collect())
     }
 }
 
@@ -148,73 +174,59 @@ pub fn resolve(definers: &[Definer]) -> Result<Resolved, DefinitionError> {
 
     let mut nodes = Collector::new("node");
     for kind in Kind::ALL {
-        nodes.add(
-            kind.name(),
-            Candidate {
-                owner: 0,
-                is_override: false,
-                value: (),
-            },
-        );
+        nodes.add(kind.name(), 0, false, ());
     }
     let mut directives: Collector<DirectiveSyntax> = Collector::new("directive");
     let mut roles: Collector<RoleSyntax> = Collector::new("role");
+    let mut unmatched = Vec::new();
 
     for (i, definer) in definers.iter().enumerate() {
         let owner = i + 1;
-        let named = |reference: fn(&DefinitionRef) -> Option<&str>, name: &str| {
-            definer.overrides.iter().any(|r| reference(r) == Some(name))
-        };
+        let marked = |wanted: &DefinitionRef| definer.overrides.contains(wanted);
         for node in &definer.defines.nodes {
-            nodes.add(
-                &node.name,
-                Candidate {
-                    owner,
-                    is_override: node.is_override
-                        || named(
-                            |r| match r {
-                                DefinitionRef::Node(n) => Some(n),
-                                _ => None,
-                            },
-                            &node.name,
-                        ),
-                    value: (),
-                },
-            );
+            let by_project = marked(&DefinitionRef::Node(node.name.clone()));
+            nodes.add(&node.name, owner, node.is_override || by_project, ());
         }
         for directive in &definer.defines.directives {
-            directives.add(
-                &directive.syntax.name,
-                Candidate {
-                    owner,
-                    is_override: directive.is_override
-                        || named(
-                            |r| match r {
-                                DefinitionRef::Directive(n) => Some(n),
-                                _ => None,
-                            },
-                            &directive.syntax.name,
-                        ),
-                    value: directive.syntax.clone(),
-                },
-            );
+            let name = &directive.syntax.name;
+            let by_project = marked(&DefinitionRef::Directive(name.clone()));
+            let value = directive.syntax.clone();
+            directives.add(name, owner, directive.is_override || by_project, value);
         }
         for role in &definer.defines.roles {
-            roles.add(
-                &role.syntax.name,
-                Candidate {
-                    owner,
-                    is_override: role.is_override
-                        || named(
-                            |r| match r {
-                                DefinitionRef::Role(n) => Some(n),
-                                _ => None,
-                            },
-                            &role.syntax.name,
-                        ),
-                    value: role.syntax.clone(),
-                },
-            );
+            let name = &role.syntax.name;
+            let by_project = marked(&DefinitionRef::Role(name.clone()));
+            let value = role.syntax.clone();
+            roles.add(name, owner, role.is_override || by_project, value);
+        }
+        for reference in definer.overrides {
+            let (kind, name, defined) = match reference {
+                DefinitionRef::Node(n) => (
+                    "node",
+                    n,
+                    definer.defines.nodes.iter().any(|d| d.name == *n),
+                ),
+                DefinitionRef::Directive(n) => (
+                    "directive",
+                    n,
+                    definer
+                        .defines
+                        .directives
+                        .iter()
+                        .any(|d| d.syntax.name == *n),
+                ),
+                DefinitionRef::Role(n) => (
+                    "role",
+                    n,
+                    definer.defines.roles.iter().any(|d| d.syntax.name == *n),
+                ),
+            };
+            if !defined {
+                unmatched.push(format!(
+                    "plugin `{}` overrides {kind} `{name}`, which it does not define",
+                    definer.config_name
+                ));
+            }
         }
     }
 
@@ -224,11 +236,8 @@ pub fn resolve(definers: &[Definer]) -> Result<Resolved, DefinitionError> {
         .into_iter()
         .map(|(owner, name, ())| (name, owners[owner].clone()))
         .collect();
-    let mut directives = directives.pick(&owners, &mut notes)?;
-    let mut roles = roles.pick(&owners, &mut notes)?;
-    // Config order of the owner; stable, so names stay sorted within one.
-    directives.sort_by_key(|(owner, _, _)| *owner);
-    roles.sort_by_key(|(owner, _, _)| *owner);
+    let directives = directives.pick(&owners, &mut notes)?;
+    let roles = roles.pick(&owners, &mut notes)?;
     Ok(Resolved {
         syntax: Syntax {
             directives: directives.into_iter().map(|(_, _, d)| d).collect(),
@@ -236,6 +245,7 @@ pub fn resolve(definers: &[Definer]) -> Result<Resolved, DefinitionError> {
         },
         node_owners,
         notes,
+        unmatched,
     })
 }
 
@@ -433,5 +443,44 @@ mod tests {
             err,
             DefinitionError::Duplicate { kind: "role", .. }
         ));
+    }
+
+    #[test]
+    fn declaration_order_is_kept_within_a_plugin() {
+        let a = Defines {
+            directives: vec![directive("zeta", false), directive("alpha", false)],
+            ..Defines::default()
+        };
+        let b = defines_directive("beta", false);
+        let resolved = resolve(&[definer("a", &a, &[]), definer("b", &b, &[])]).unwrap();
+        let names: Vec<_> = resolved
+            .syntax
+            .directives
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(names, ["zeta", "alpha", "beta"]);
+    }
+
+    #[test]
+    fn twice_by_one_plugin_says_so() {
+        let a = Defines {
+            directives: vec![directive("note", false), directive("note", false)],
+            ..Defines::default()
+        };
+        let message = resolve(&[definer("mine", &a, &[])])
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("twice by `mine`"), "{message}");
+        assert!(!message.contains("both"), "{message}");
+    }
+
+    #[test]
+    fn unmatched_project_override_is_reported() {
+        let a = defines_directive("note", false);
+        let mine = [DefinitionRef::Role("ref".into())];
+        let resolved = resolve(&[definer("mine", &a, &mine)]).unwrap();
+        assert_eq!(resolved.unmatched.len(), 1);
+        assert!(resolved.unmatched[0].contains("mine") && resolved.unmatched[0].contains("ref"));
     }
 }

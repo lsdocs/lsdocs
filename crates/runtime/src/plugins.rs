@@ -45,30 +45,47 @@ impl Plugins {
     ) -> Result<Self, PluginError> {
         let events = Events::default();
         let clients = start_all(&config.plugins, &init, root, builtins, &events).await?;
-        let syntax = match resolve_syntax(&config.plugins, &clients) {
-            Ok(syntax) => syntax,
-            Err(e) => {
-                stop_clients(clients).await;
-                return Err(e);
-            }
-        };
-        events.set_plugins(&clients);
-        Ok(Self {
+        let mut plugins = Self {
             clients,
-            syntax,
+            syntax: Syntax::default(),
             events,
             init,
             root: root.to_path_buf(),
             builtins: builtins.clone(),
             entries: config.plugins.clone(),
-        })
+        };
+        plugins.settle().await?;
+        Ok(plugins)
+    }
+
+    /// Resolves what the running clients define and hands the result to
+    /// `host/parse` and [`Plugins::syntax`]. If the definitions clash, every
+    /// plugin is stopped (none is left running) and the error is returned.
+    async fn settle(&mut self) -> Result<(), PluginError> {
+        match resolve_syntax(&self.entries, &self.clients) {
+            Ok(syntax) => {
+                self.events.set_plugins(&self.clients, syntax.clone());
+                self.syntax = syntax;
+                Ok(())
+            }
+            Err(e) => {
+                self.stop_all().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Stops every plugin and forgets what they defined.
+    async fn stop_all(&mut self) {
+        self.events.set_plugins(&[], Syntax::default());
+        self.syntax = Syntax::default();
+        stop_clients(std::mem::take(&mut self.clients)).await;
     }
 
     /// Stops every plugin and starts them again, telling them `init`. If
-    /// one fails to start, none is left running.
+    /// one fails to start, or their definitions clash, none is left running.
     pub async fn restart(&mut self, init: InitializeParams) -> Result<(), PluginError> {
-        stop_clients(std::mem::take(&mut self.clients)).await;
-        self.events.set_plugins(&[]);
+        self.stop_all().await;
         self.init = init;
         self.clients = start_all(
             &self.entries,
@@ -78,16 +95,7 @@ impl Plugins {
             &self.events,
         )
         .await?;
-        self.events.set_plugins(&self.clients);
-        self.syntax = match resolve_syntax(&self.entries, &self.clients) {
-            Ok(syntax) => syntax,
-            Err(e) => {
-                self.events.set_plugins(&[]);
-                stop_clients(std::mem::take(&mut self.clients)).await;
-                return Err(e);
-            }
-        };
-        Ok(())
+        self.settle().await
     }
 
     /// Starts again every plugin whose process exited, telling it the same
@@ -96,7 +104,9 @@ impl Plugins {
     /// [`Plugins::restart`], which leaves none running, every plugin is
     /// started. If one fails to start, that
     /// error is returned: those restarted before it keep running, and the
-    /// rest are tried again by the next call.
+    /// rest are tried again by the next call. If the definitions of the
+    /// running plugins clash afterwards, none is left running and that
+    /// error is returned; the next call starts them all again.
     pub async fn revive(&mut self) -> Result<Vec<String>, PluginError> {
         if self.clients.is_empty() && !self.entries.is_empty() {
             // A failed restart left none running: start them all.
@@ -109,15 +119,7 @@ impl Plugins {
                 &self.events,
             )
             .await?;
-            self.events.set_plugins(&self.clients);
-            self.syntax = match resolve_syntax(&self.entries, &self.clients) {
-                Ok(syntax) => syntax,
-                Err(e) => {
-                    self.events.set_plugins(&[]);
-                    stop_clients(std::mem::take(&mut self.clients)).await;
-                    return Err(e);
-                }
-            };
+            self.settle().await?;
             return Ok(self.entries.iter().map(|e| e.name.clone()).collect());
         }
         let mut revived = Vec::new();
@@ -142,12 +144,10 @@ impl Plugins {
                 }
             }
         }
-        self.events.set_plugins(&self.clients);
         // A revived plugin may define other things than it did before, so
-        // the stored syntax is resolved again from the running clients.
-        if !revived.is_empty() {
-            self.syntax = resolve_syntax(&self.entries, &self.clients)?;
-        }
+        // the definitions are resolved again from the running clients,
+        // before the error of a failed start (if any) is returned.
+        self.settle().await?;
         result.map(|()| revived)
     }
 
@@ -205,6 +205,9 @@ fn resolve_syntax(
         definitions::resolve(&definers).map_err(|e| PluginError::Config(e.to_string()))?;
     for note in &resolved.notes {
         tracing::info!("{note}");
+    }
+    for warning in &resolved.unmatched {
+        tracing::warn!("{warning}");
     }
     Ok(resolved.syntax)
 }

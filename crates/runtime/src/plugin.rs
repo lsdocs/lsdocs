@@ -117,12 +117,9 @@ impl Events {
         }
     }
 
-    /// Makes `plugins` the ones `host/parse` uses.
-    pub(crate) fn set_plugins(&self, plugins: &[Arc<PluginClient>]) {
-        let mut syntax = Syntax::default();
-        for plugin in plugins {
-            syntax.merge(&plugin.capabilities.syntax);
-        }
+    /// Makes `plugins` the ones `host/parse` uses, giving their parsers
+    /// `syntax`: the resolved definitions of every plugin.
+    pub(crate) fn set_plugins(&self, plugins: &[Arc<PluginClient>], syntax: Syntax) {
         let parsers = HostParsers {
             plugins: plugins
                 .iter()
@@ -851,7 +848,7 @@ mod tests {
                 .unwrap();
             plugins.push(Arc::new(client));
         }
-        events.set_plugins(&plugins);
+        events.set_plugins(&plugins, Syntax::default());
         (events, plugins)
     }
 
