@@ -717,3 +717,29 @@ fn warnings_fail_the_build_with_w() {
     assert!(site.join("site/index.html").exists());
     let _ = std::fs::remove_dir_all(&site);
 }
+
+#[test]
+fn graph_flag_prints_order() {
+    let site = temp_dir("graph");
+    let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/site/lsdocs.toml");
+    // Build into a scratch directory, so any write would show there.
+    let out = site.join("out");
+    let output = lsdocs(&[
+        "build",
+        "--graph",
+        "--config",
+        &config_path.to_string_lossy(),
+        "--output-dir",
+        &out.to_string_lossy(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!out.exists(), "--graph must not write the output directory");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let first = stdout.lines().next().unwrap();
+    assert!(first.starts_with("1. resolve document sphinx/"), "{first}");
+    assert!(
+        stdout.lines().any(|l| l.starts_with("  after: ")),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&site);
+}

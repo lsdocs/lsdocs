@@ -890,6 +890,16 @@ Moved to [lsdocs.github.io](https://github.com/lsdocs/lsdocs.github.io) (its REA
 and Known limitations sections), when the workspace was split.
 
 
+## Decision: the plugin graph
+
+Plugins declare their hooks (stage, scope, reads, writes, `before` /
+`after`) and the host builds one graph from them at startup. It orders
+the hooks, and schedules a build from that order instead of running the
+transformers one after another. The reasons, the rules and the
+alternatives are in lsdocs-protocol's
+[`spec/proposals/plugin-graph.md`](https://github.com/lsdocs/lsdocs-protocol/blob/main/spec/proposals/plugin-graph.md).
+`lsdocs build --graph` prints the order.
+
 ## Open decisions
 
 | Decision | Leaning | Decide by |

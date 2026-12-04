@@ -5,11 +5,19 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use lsdocs_config::{Command, Config, Launch, Transport};
-use lsdocs_plugin_sdk::{Context, Parser, Plugin, PluginResult};
-use lsdocs_protocol::doctree::Document;
-use lsdocs_protocol::{HostParseParams, InitializeParams, ParseParams, ParseResult};
+use lsdocs_plugin_sdk::protocol::Stage;
+use lsdocs_plugin_sdk::{
+    Context, DocumentOutput, Hook, InspectDocument, Kind, Parser, Plugin, PluginResult,
+    ProjectOutput, RunProject,
+};
+use lsdocs_protocol::doctree::{Document, Value};
+use lsdocs_protocol::{
+    HookDocumentParams, HookProjectParams, HostParseParams, InitializeParams, ParseParams,
+    ParseResult,
+};
 use lsdocs_runtime::{Builtins, PluginError, Plugins};
 
 /// Exits with status 3 when asked to parse text containing `EXIT`.
@@ -66,10 +74,69 @@ impl Parser for Quiet {
     }
 }
 
+/// Sets the metadata key `marked` on every document it is sent.
+struct Mark;
+
+impl InspectDocument for Mark {
+    async fn run(
+        &self,
+        _doc: &Document,
+        out: &mut DocumentOutput,
+        _ctx: &Context,
+    ) -> PluginResult<()> {
+        out.set_metadata("marked", true)
+    }
+}
+
+impl RunProject for Mark {
+    async fn run(&self, out: &mut ProjectOutput, _ctx: &Context) -> PluginResult<()> {
+        out.document(Document::new("generated.md"));
+        Ok(())
+    }
+}
+
+/// The hooks of the `marks` builtin.
+fn marks() -> Plugin {
+    Plugin::new("marks", "0")
+        .hook(
+            Hook::document("mark", Stage::Decorate)
+                .reads_metadata(&["title"])
+                .writes_metadata(&["marked"]),
+            Mark,
+        )
+        .hook(
+            Hook::document("headings", Stage::Decorate)
+                .reads_nodes([Kind::Heading])
+                .writes_metadata(&["headings"]),
+            Mark,
+        )
+        .hook(
+            Hook::project("generate", Stage::Structure).writes_documents(),
+            Mark,
+        )
+}
+
 fn builtins() -> Builtins {
     Builtins::new()
         .with("asks", || Plugin::new("asks", "0").parser(Asks))
         .with("quiet", || Plugin::new("quiet", "0").parser(Quiet))
+        .with("marks", marks)
+        .with("first", || {
+            Plugin::new("first", "0").hook(
+                Hook::document("a", Stage::Decorate)
+                    .writes_metadata(&["a"])
+                    .after("second/b"),
+                Mark,
+            )
+        })
+        .with("second", || {
+            Plugin::new("second", "0").hook(
+                Hook::document("b", Stage::Decorate)
+                    .writes_metadata(&["b"])
+                    .after("first/a"),
+                Mark,
+            )
+        })
 }
 
 fn builtin_entry(name: &str) -> lsdocs_config::Plugin {
@@ -77,6 +144,7 @@ fn builtin_entry(name: &str) -> lsdocs_config::Plugin {
         name: name.into(),
         launch: Launch::Builtin { name: name.into() },
         files: Vec::new(),
+        overrides: Vec::new(),
     }
 }
 
@@ -124,6 +192,7 @@ fn exits_entry() -> lsdocs_config::Plugin {
             transport: Transport::Pipe,
         },
         files: Vec::new(),
+        overrides: Vec::new(),
     }
 }
 
@@ -296,6 +365,7 @@ async fn a_broken_connection_to_a_live_plugin_is_a_request_error() {
             transport: Transport::Stdio,
         },
         files: Vec::new(),
+        overrides: Vec::new(),
     };
     let plugins = start(&root, vec![entry]).await;
     let err = plugins.clients()[0]
@@ -304,4 +374,144 @@ async fn a_broken_connection_to_a_live_plugin_is_a_request_error() {
         .unwrap_err();
     assert!(matches!(err, PluginError::Request { .. }), "{err}");
     assert!(!plugins.clients()[0].is_alive());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_document_in_process() {
+    let root = root("hook-in-process");
+    let plugins = start(&root, vec![builtin_entry("marks")]).await;
+    let client = &plugins.clients()[0];
+    let result = client
+        .hook_document(HookDocumentParams {
+            hook: "mark".into(),
+            document: Document::new("a.md"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        result.metadata.unwrap().get("marked"),
+        Some(&Value::Bool(true))
+    );
+    let project = client
+        .hook_project(HookProjectParams {
+            hook: "generate".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(project.documents.len(), 1);
+    let err = client
+        .hook_document(HookDocumentParams {
+            hook: "nope".into(),
+            document: Document::new("a.md"),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PluginError::Request { .. }), "{err}");
+    assert!(err.to_string().contains("nope"), "{err}");
+
+    // `mark` reads no node kind, so it wants every document; `headings`
+    // only documents with a heading.
+    let doc = Document::new("a.md");
+    assert!(client.hook_wants("mark", &doc));
+    assert!(!client.hook_wants("headings", &doc));
+    assert!(!client.hook_wants("nope", &doc));
+
+    let labels: Vec<_> = plugins
+        .graph()
+        .order
+        .iter()
+        .map(|&h| plugins.graph().label(h))
+        .collect();
+    assert_eq!(labels, ["marks/generate", "marks/mark", "marks/headings"]);
+    plugins.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn graph_error_fails_start() {
+    let root = root("graph-error");
+    let err = Plugins::start(
+        &config(vec![builtin_entry("first"), builtin_entry("second")]),
+        InitializeParams::default(),
+        &root,
+        &builtins(),
+    )
+    .await
+    .err()
+    .unwrap();
+    let message = err.to_string();
+    assert!(
+        message.contains("first/a") && message.contains("second/b"),
+        "{message}"
+    );
+}
+
+/// The config entry running `tests/plugins/hooks.py` with `args`.
+fn hooks_entry(python: String, args: &[&str]) -> lsdocs_config::Plugin {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/plugins/hooks.py");
+    let mut all = vec![script.to_string_lossy().into_owned()];
+    all.extend(args.iter().map(|a| (*a).to_owned()));
+    lsdocs_config::Plugin {
+        name: "hooks".into(),
+        launch: Launch::External {
+            command: Command::Program {
+                program: python,
+                args: all,
+            },
+            transport: Transport::Stdio,
+        },
+        files: Vec::new(),
+        overrides: Vec::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn export_then_hook_remote() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python found");
+        return;
+    };
+    let root = root("export-remote");
+    let plugins = start(&root, vec![hooks_entry(python, &[])]).await;
+    let client = &plugins.clients()[0];
+    client
+        .send_export("greeting", Arc::new(Value::from("hello")))
+        .await
+        .unwrap();
+    let result = client
+        .hook_document(HookDocumentParams {
+            hook: "echo".into(),
+            document: Document::new("a.md"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        result.metadata.unwrap().get("echo"),
+        Some(&Value::from("hello"))
+    );
+    assert_eq!(plugins.graph().order.len(), 1);
+    plugins.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_hook_ids_fail_start() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python found");
+        return;
+    };
+    let root = root("duplicate-hooks");
+    let err = Plugins::start(
+        &config(vec![hooks_entry(python, &["--duplicate"])]),
+        InitializeParams::default(),
+        &root,
+        &builtins(),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(matches!(err, PluginError::Handshake { .. }), "{err}");
+    let message = err.to_string();
+    assert!(
+        message.contains("`hooks`") && message.contains("`echo`"),
+        "{message}"
+    );
 }
