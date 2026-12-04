@@ -55,6 +55,9 @@ enum Commands {
         /// everything).
         #[arg(short = 'W', long)]
         fail_on_warning: bool,
+        /// Print the order the hooks run in and exit; builds nothing.
+        #[arg(long)]
+        graph: bool,
     },
     /// Build the project as a website, serve it, and rebuild and reload
     /// pages on changes.
@@ -165,7 +168,26 @@ fn main() -> ExitCode {
             output_dir,
             base_url,
             no_cache,
+            fail_on_warning: _,
+            graph,
+        } if graph => runtime.block_on(print_graph(
+            &config,
+            Overrides {
+                source_dir,
+                output_dir,
+                base_url,
+                ..Overrides::default()
+            },
+            &BuildOptions { cache: !no_cache },
+        )),
+        Commands::Build {
+            config,
+            source_dir,
+            output_dir,
+            base_url,
+            no_cache,
             fail_on_warning,
+            graph: _,
         } => runtime.block_on(build(
             &config,
             Overrides {
@@ -264,6 +286,22 @@ async fn build(
             ExitCode::SUCCESS
         },
     )
+}
+
+/// Starts the plugins, prints the hook graph, and stops them.
+async fn print_graph(
+    config_path: &Path,
+    cli: Overrides,
+    options: &BuildOptions,
+) -> Result<ExitCode, String> {
+    let config = load_config(config_path, cli)?;
+    let root = project_root(config_path);
+    let session = lsdocs_host::Session::start(config, &root, &builtins(), options)
+        .await
+        .map_err(|e| e.to_string())?;
+    print!("{}", session.graph().render());
+    session.stop().await;
+    Ok(ExitCode::SUCCESS)
 }
 
 const STARTER_CONFIG: &str = r#"[site]

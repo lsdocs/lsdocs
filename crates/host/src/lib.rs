@@ -416,6 +416,11 @@ impl Session {
         self.plugins.config_files()
     }
 
+    /// The hook graph the plugins' declarations gave.
+    pub fn graph(&self) -> &lsdocs_runtime::graph::BuildGraph {
+        self.plugins.graph()
+    }
+
     /// The configuration the session builds.
     pub fn config(&self) -> &Config {
         &self.config

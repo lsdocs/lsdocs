@@ -32,6 +32,9 @@ them (`--no-default-features`) lsdocs builds with none.
 - A plugin that fails to start, or exits during a build, fails that
   build (with its exit status). `lsdocs serve` starts it again before the
   next rebuild; a running build is never resumed with a restarted plugin.
+- Hooks on one document still run one at a time. The scheduler lets a
+  later, unrelated hook pass one that waits on a project-wide barrier,
+  but it never runs two hooks on the same document at once.
 - `lsdocs serve` reloads a theme directory or its overrides only after a
   restart: the `r` key, a change under `.config/`, or a new run.
 - `lsdocs serve` reads keys only when stdin and stderr are both a

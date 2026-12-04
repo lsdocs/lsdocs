@@ -148,7 +148,9 @@ impl BuildGraph {
         label(&self.plugins, h)
     }
 
-    /// The graph as text, one hook per line in order, for `--graph`.
+    /// The graph as text, for `--graph`: one hook per line in order,
+    /// `<n>. <stage> <scope> <config name>/<id>`, then, if it has direct
+    /// predecessors, a line `  after: <label>, <label>`.
     pub fn render(&self) -> String {
         let mut out = String::new();
         for (i, &h) in self.order.iter().enumerate() {
@@ -158,13 +160,11 @@ impl BuildGraph {
                 Scope::Project => "project",
             };
             out.push_str(&format!(
-                "{:>3}. {} [{}, {}] reads: {} writes: {}",
+                "{}. {} {} {}\n",
                 i + 1,
-                self.label(h),
                 stage_name(d.stage),
                 scope,
-                data_list(&d.reads()),
-                data_list(&d.writes()),
+                self.label(h),
             ));
             let me = self.flat(h);
             let after: Vec<String> = self
@@ -174,9 +174,8 @@ impl BuildGraph {
                 .map(|&o| self.label(o))
                 .collect();
             if !after.is_empty() {
-                out.push_str(&format!(" after: {}", after.join(", ")));
+                out.push_str(&format!("  after: {}\n", after.join(", ")));
             }
-            out.push('\n');
         }
         out
     }
@@ -189,20 +188,6 @@ fn stage_name(s: Stage) -> &'static str {
         Stage::Decorate => "decorate",
         Stage::Assemble => "assemble",
     }
-}
-
-fn data_list(items: &[Data]) -> String {
-    let parts: Vec<String> = items
-        .iter()
-        .map(|d| match d {
-            Data::Node(k) => format!("node:{k}"),
-            Data::Metadata(k) => format!("metadata:{k}"),
-            Data::Export(k) => format!("export:{k}"),
-            Data::Documents(_) => "documents".to_string(),
-            Data::Any(_) => "any".to_string(),
-        })
-        .collect();
-    format!("[{}]", parts.join(", "))
 }
 
 fn label(plugins: &[PluginHooks], h: HookRef) -> String {
