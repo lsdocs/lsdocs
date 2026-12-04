@@ -1,9 +1,13 @@
 //! The build cache: plugin results on disk, keyed by a hash of everything
 //! they depend on, so unchanged work is not done again. Cached are parse,
-//! collect and render results, and apply results keyed on the page plus a
-//! digest of everything collected in that pass (so an edit that changes no
-//! collected data, such as rewording a paragraph, leaves the other pages'
-//! results valid).
+//! hook and render results. A document hook's result is keyed on the
+//! document plus a digest of each export the hook reads and of each
+//! earlier project hook result of its own plugin (which the plugin may
+//! keep and use, as a legacy transformer's generated documents); so an
+//! edit that changes no exported data, such as rewording a paragraph,
+//! leaves the other pages' results valid. A project hook's result is
+//! keyed on the exports it reads; one that reads `any` is not cached, as
+//! no key covers what it reads.
 //!
 //! Only plugins that declare a cache key in their capabilities
 //! (`Capabilities::cache`) are cached. A result's key covers the cache
