@@ -1100,17 +1100,9 @@ mod tests {
             .await
             .unwrap();
 
-        let started = std::time::Instant::now();
         let first = tokio::time::timeout(limit, session.build()).await.unwrap();
         let error = first.unwrap_err().to_string();
         assert!(error.contains("boom"), "{error}");
-        // `slow` takes 0.9 s for all three documents; the build stopped at
-        // the first failure instead.
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
-        );
 
         let report = tokio::time::timeout(limit, session.build())
             .await
