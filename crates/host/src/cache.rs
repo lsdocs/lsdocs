@@ -11,7 +11,8 @@
 //!
 //! Only plugins that declare a cache key in their capabilities
 //! (`Capabilities::cache`) are cached. A result's key covers the cache
-//! format, the lsdocs version, the plugin's name, version, settings files and
+//! format, the lsdocs version, the plugin's name, its name in the config
+//! (results may depend on it), version, settings files and
 //! cache key, the project and `[site]` settings (but not the file list), the
 //! phase, and the request's input. Entries are MessagePack files named by
 //! their key in `.lsdocs-cache/` at the project root. After a build, entries it did not use
@@ -37,8 +38,8 @@ use serde::de::DeserializeOwned;
 
 use lsdocs_runtime::PluginClient;
 
-/// Bumped when the layout of cache entries changes.
-const FORMAT: &str = "lsdocs-cache-2";
+/// Bumped when the layout of cache entries or what keys cover changes.
+const FORMAT: &str = "lsdocs-cache-3";
 
 /// Where the cache lives, relative to the project root.
 pub const DIR: &str = ".lsdocs-cache";
@@ -80,10 +81,13 @@ impl Cache {
     pub fn key(&self, plugin: &PluginClient, phase: &str, parts: &[&[u8]]) -> Option<String> {
         let plugin_key = plugin.capabilities().cache.as_deref()?;
         let mut hasher = blake3::Hasher::new();
-        let fields: [&[u8]; 8] = [
+        let fields: [&[u8]; 9] = [
             FORMAT.as_bytes(),
             env!("CARGO_PKG_VERSION").as_bytes(),
             plugin.plugin_name().as_bytes(),
+            // The instance: results may depend on its config name (a legacy
+            // transformer names its export after it).
+            plugin.name().as_bytes(),
             plugin.version().as_bytes(),
             plugin.config_digest(),
             plugin_key.as_bytes(),
