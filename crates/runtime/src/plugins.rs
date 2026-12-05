@@ -249,7 +249,11 @@ fn hook_graph(
             hooks: client.capabilities().hooks.clone(),
         })
         .collect();
-    graph::build_graph(&plugins).map_err(|e| PluginError::Config(e.to_string()))
+    let graph = graph::build_graph(&plugins).map_err(|e| PluginError::Config(e.to_string()))?;
+    for warning in &graph.warnings {
+        tracing::warn!("{warning}");
+    }
+    Ok(graph)
 }
 
 /// Starts the plugins `entries` describe, in order; if one fails, stops

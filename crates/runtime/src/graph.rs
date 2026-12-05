@@ -148,6 +148,9 @@ pub struct BuildGraph {
     reach: Vec<Vec<bool>>,
     /// Direct edges, for display.
     direct: Vec<Vec<bool>>,
+    /// Warnings for the log: `before` / `after` references naming a hook
+    /// that a configured plugin does not have.
+    pub warnings: Vec<String>,
 }
 
 impl BuildGraph {
@@ -325,6 +328,7 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
 
     // Validation, and the explicit edges (from, to) in hook order.
     let mut explicit: Vec<(usize, usize)> = Vec::new();
+    let mut warnings = Vec::new();
     for i in 0..n {
         let d = decl(i);
         if d.stage == Stage::Assemble && d.scope != Scope::Project {
@@ -361,13 +365,26 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
                         reference: reference.clone(),
                     });
                 }
+                let mut matched = false;
                 for j in 0..n {
-                    if j == i || plugins[refs[j].plugin].name != plugin {
+                    if plugins[refs[j].plugin].name != plugin {
                         continue;
                     }
                     if id == "*" || decl(j).id == id {
-                        explicit.push(if is_before { (i, j) } else { (j, i) });
+                        matched = true;
+                        if j != i {
+                            explicit.push(if is_before { (i, j) } else { (j, i) });
+                        }
                     }
+                }
+                // An unconfigured plugin is ignored silently; a configured
+                // one without the hook likely renamed it.
+                if !matched && plugins.iter().any(|p| p.name == plugin) {
+                    warnings.push(format!(
+                        "hook {} names {reference} in `{}`, but plugin `{plugin}` has no hook `{id}`; the reference is ignored",
+                        name(i),
+                        if is_before { "before" } else { "after" },
+                    ));
                 }
             }
         }
@@ -519,6 +536,7 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
         offsets,
         reach: edges.reach,
         direct: edges.direct,
+        warnings,
     })
 }
 
@@ -740,6 +758,17 @@ mod tests {
         let mut x = doc("x", Stage::Decorate, &[], &[]);
         x.after = vec!["absent/*".into()];
         assert!(build_graph(&[p("a", vec![x])]).is_ok());
+    }
+
+    #[test]
+    fn unknown_hook_of_a_configured_plugin_warns() {
+        let mut x = doc("x", Stage::Decorate, &[], &[]);
+        x.after = vec!["b/gone".into(), "b/*".into(), "absent/y".into()];
+        let y = doc("y", Stage::Decorate, &[], &[]);
+        let g = build_graph(&[p("a", vec![x]), p("b", vec![y])]).unwrap();
+        assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
+        assert!(g.warnings[0].contains("a/x") && g.warnings[0].contains("b/gone"));
+        assert!(g.precedes(r(1, 0), r(0, 0)));
     }
 
     #[test]
