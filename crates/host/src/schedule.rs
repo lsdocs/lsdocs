@@ -1101,7 +1101,7 @@ impl<'a> Run<'a> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, deprecated)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1110,14 +1110,12 @@ mod tests {
 
     use lsdocs_plugin_sdk::doctree::{Custom, Document, Node, Value, text};
     use lsdocs_plugin_sdk::protocol::{
-        Diagnostic, ParseTransformAllResult, ParseTransformEachParams, ParseTransformEachResult,
-        RenderParams, RenderResult, RenderTransformAllParams, RenderTransformAllResult,
-        RenderTransformEachParams, RenderTransformEachResult, Severity, Stage,
+        Data, Diagnostic, Empty, HookDecl, OutputFile, RenderParams, RenderResult, RenderedPage,
+        Scope, Severity, Stage,
     };
     use lsdocs_plugin_sdk::{
-        Context, DocumentOutput, Hook, InspectDocument, OutputFiles, PerDocument, Plugin,
-        PluginError, PluginResult, ProjectOutput, Renderer, Rewrite, RewriteDocument, RunProject,
-        Transformer, Whole,
+        Context, DocumentOutput, Hook, InspectDocument, PerDocument, Plugin, PluginError,
+        PluginResult, ProjectOutput, Renderer, Rewrite, RewriteDocument, RunProject, Whole,
     };
     use lsdocs_runtime::{Builtins, Plugins, initialize_params};
     use tokio::sync::Notify;
@@ -1215,28 +1213,97 @@ mod tests {
     // legacy_order_is_preserved
     // ---------------------------------------------------------------
 
-    /// A legacy transformer appending its name to `metadata.trace`.
+    // The hooks below are declared as the SDK's former legacy transform
+    // API declared a transformer's passes (protocol 1.0-rc.1 plugins still
+    // run this way): in `resolve`, reading and writing `any`, so they are
+    // undeclared as far as ordering goes.
+
+    /// Appends its name to `metadata.trace`, as a transformer's `apply`.
     struct Trace(&'static str);
 
-    impl Transformer for Trace {
-        async fn apply(
+    impl RewriteDocument for Trace {
+        async fn run(
             &self,
-            params: RenderTransformEachParams,
+            doc: &mut Document,
+            _: &mut DocumentOutput<Rewrite>,
             _: &Context,
-        ) -> PluginResult<RenderTransformEachResult> {
-            let mut document = params.document;
-            let trace = document
+        ) -> PluginResult<()> {
+            let trace = doc
                 .metadata
                 .entry("trace".into())
                 .or_insert_with(|| Value::Array(Vec::new()));
             if let Value::Array(items) = trace {
                 items.push(Value::from(self.0));
             }
-            Ok(RenderTransformEachResult {
-                document,
-                ..RenderTransformEachResult::default()
-            })
+            Ok(())
         }
+    }
+
+    /// A transformer's `apply`: reads and writes `any`, and reads the
+    /// export of what it collected, `collected`, if any.
+    fn apply_hook(collected: Option<&PerDocument<Value>>) -> Hook<Rewrite> {
+        let hook = Hook::document("apply", Stage::Resolve).reads_any();
+        match collected {
+            Some(export) => hook.reads_export(export),
+            None => hook,
+        }
+        .writes_any()
+    }
+
+    /// A transformer's `read`: reads and writes `any` (the export it
+    /// writes is undeclared).
+    fn read_hook() -> Hook<Rewrite> {
+        Hook::document("read", Stage::Resolve)
+            .reads_any()
+            .writes_any()
+    }
+
+    /// A transformer's `conclude`: reads `any` and the export `read`
+    /// writes, writes `any` (which the hook builder only says by leaving
+    /// `writes` out, so it is declared by hand).
+    fn conclude_decl(collected: &PerDocument<Value>) -> HookDecl {
+        let any = || Data::Any(Empty {});
+        HookDecl {
+            id: "conclude".into(),
+            scope: Scope::Project,
+            stage: Stage::Resolve,
+            reads: Some(vec![any(), Data::Export(collected.name().into())]),
+            writes: Some(vec![any()]),
+            before: Vec::new(),
+            after: Vec::new(),
+        }
+    }
+
+    /// A project hook's handler as a [`Plugin::dynamic_hook`] takes it;
+    /// it is never run as a document hook.
+    struct ProjectOnly<H>(H);
+
+    impl<H: RunProject> RunProject for ProjectOnly<H> {
+        async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+            self.0.run(out, ctx).await
+        }
+    }
+
+    impl<H: Send + Sync + 'static> InspectDocument for ProjectOnly<H> {
+        async fn run(&self, _: &Document, _: &mut DocumentOutput, _: &Context) -> PluginResult<()> {
+            Err(PluginError::new("a project hook"))
+        }
+    }
+
+    impl<H: Send + Sync + 'static> RewriteDocument for ProjectOnly<H> {
+        async fn run(
+            &self,
+            _: &mut Document,
+            _: &mut DocumentOutput<Rewrite>,
+            _: &Context,
+        ) -> PluginResult<()> {
+            Err(PluginError::new("a project hook"))
+        }
+    }
+
+    /// A plugin `name` whose transformer only applies [`Trace`]`(name)`.
+    fn trace(name: &'static str) -> Plugin {
+        Plugin::new(name, "0").hook(apply_hook(None), Trace(name))
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1244,9 +1311,9 @@ mod tests {
         let plugins = start(
             "legacy",
             &[
-                ("a", || Plugin::new("a", "0").transformer(Trace("a"))),
-                ("b", || Plugin::new("b", "0").transformer(Trace("b"))),
-                ("c", || Plugin::new("c", "0").transformer(Trace("c"))),
+                ("a", || trace("a")),
+                ("b", || trace("b")),
+                ("c", || trace("c")),
             ],
             &SOURCES,
         )
@@ -1847,62 +1914,91 @@ mod tests {
     // two_instances_do_not_share_cached_results
     // ---------------------------------------------------------------
 
-    /// A legacy collecting transformer: collects each document's source,
-    /// and generates `<config name>.md` holding everything collected in
-    /// its metadata. `apply` leaves documents as they are, so a second
-    /// instance's `read` gets the very requests the first's did.
-    struct Collector;
+    /// A collecting transformer, as an instance `<name>` declares it:
+    /// `read` exports each document's source as `<name>.collected`,
+    /// `conclude` generates `<name>.md` holding everything collected in
+    /// its metadata, and `apply` leaves documents as they are, so a second
+    /// instance's `read` gets the very requests the first's did. Each
+    /// instance is the plugin `collector`; only the export it names
+    /// differs (a builtin cannot see its config name).
+    ///
+    /// `read`: exports the document's source.
+    struct CollectSource(PerDocument<Value>);
 
-    impl Transformer for Collector {
-        const READS: bool = true;
-
-        async fn read(
+    impl RewriteDocument for CollectSource {
+        async fn run(
             &self,
-            params: ParseTransformEachParams,
+            doc: &mut Document,
+            out: &mut DocumentOutput<Rewrite>,
             _: &Context,
-        ) -> PluginResult<ParseTransformEachResult> {
-            Ok(ParseTransformEachResult {
-                data: Value::from(params.document.source),
-                ..ParseTransformEachResult::default()
-            })
-        }
-
-        async fn conclude(
-            &self,
-            collected: &Value,
-            ctx: &Context,
-        ) -> PluginResult<ParseTransformAllResult> {
-            let mut doc = Document::new(format!("{}.md", ctx.config().name));
-            doc.metadata.insert("collected".into(), collected.clone());
-            Ok(ParseTransformAllResult {
-                documents: vec![doc],
-                ..ParseTransformAllResult::default()
-            })
-        }
-
-        async fn apply(
-            &self,
-            params: RenderTransformEachParams,
-            _: &Context,
-        ) -> PluginResult<RenderTransformEachResult> {
-            Ok(RenderTransformEachResult {
-                document: params.document,
-                ..RenderTransformEachResult::default()
-            })
+        ) -> PluginResult<()> {
+            out.export(&self.0, Value::from(doc.source.clone()))
         }
     }
 
-    fn collector() -> Plugin {
+    /// `conclude`: generates `<config name>.md` (or `name`, if given)
+    /// with what `read` collected as `metadata.collected`, and `text` as
+    /// its content if given.
+    struct Conclude {
+        collected: PerDocument<Value>,
+        name: Option<&'static str>,
+        text: Option<&'static str>,
+    }
+
+    impl RunProject for Conclude {
+        async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+            let source = match self.name {
+                Some(name) => name.to_owned(),
+                None => format!("{}.md", ctx.config().name),
+            };
+            let mut doc = Document::new(source);
+            if let Some(content) = self.text {
+                doc.children.push(text(content));
+            }
+            let collected = ctx.read_value(self.collected.name())?;
+            doc.metadata
+                .insert("collected".into(), (*collected).clone());
+            out.document(doc);
+            Ok(())
+        }
+    }
+
+    /// `apply`: leaves the document as it is.
+    struct Unchanged;
+
+    impl RewriteDocument for Unchanged {
+        async fn run(
+            &self,
+            _: &mut Document,
+            _: &mut DocumentOutput<Rewrite>,
+            _: &Context,
+        ) -> PluginResult<()> {
+            Ok(())
+        }
+    }
+
+    fn collector(export: &'static str) -> Plugin {
+        let collected = PerDocument::new(export);
+        let generate = Conclude {
+            collected,
+            name: None,
+            text: None,
+        };
         Plugin::new("collector", "0")
             .cacheable()
-            .transformer(Collector)
+            .hook(read_hook(), CollectSource(collected))
+            .dynamic_hook(conclude_decl(&collected), ProjectOnly(generate))
+            .hook(apply_hook(Some(&collected)), Unchanged)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn two_instances_do_not_share_cached_results() {
         let plugins = start(
             "instances",
-            &[("one", collector), ("two", collector)],
+            &[
+                ("one", || collector("one.collected")),
+                ("two", || collector("two.collected")),
+            ],
             &SOURCES,
         )
         .await;
@@ -2044,34 +2140,35 @@ mod tests {
     // legacy_conclude_generates_documents
     // ---------------------------------------------------------------
 
-    /// A legacy transformer generating `gen.md` in `conclude` and tracing
-    /// `gen` in `apply`.
-    struct GenTransformer;
+    /// What `gen` collects: nothing (null) per document.
+    const GEN_COLLECTED: PerDocument<Value> = PerDocument::new("gen.collected");
 
-    impl Transformer for GenTransformer {
-        const READS: bool = true;
+    /// `read` collecting nothing (null) per document.
+    struct CollectNull;
 
-        async fn conclude(
+    impl RewriteDocument for CollectNull {
+        async fn run(
             &self,
-            collected: &Value,
+            _: &mut Document,
+            out: &mut DocumentOutput<Rewrite>,
             _: &Context,
-        ) -> PluginResult<ParseTransformAllResult> {
-            let mut doc = Document::new("gen.md");
-            doc.children.push(text("generated"));
-            doc.metadata.insert("collected".into(), collected.clone());
-            Ok(ParseTransformAllResult {
-                documents: vec![doc],
-                ..ParseTransformAllResult::default()
-            })
+        ) -> PluginResult<()> {
+            out.export(&GEN_COLLECTED, Value::Null)
         }
+    }
 
-        async fn apply(
-            &self,
-            params: RenderTransformEachParams,
-            ctx: &Context,
-        ) -> PluginResult<RenderTransformEachResult> {
-            Trace("gen").apply(params, ctx).await
-        }
+    /// A transformer collecting null per document in `read`, generating
+    /// `gen.md` in `conclude` and tracing `gen` in `apply`.
+    fn gen_plugin() -> Plugin {
+        let generate = Conclude {
+            collected: GEN_COLLECTED,
+            name: Some("gen.md"),
+            text: Some("generated"),
+        };
+        Plugin::new("gen", "0")
+            .hook(read_hook(), CollectNull)
+            .dynamic_hook(conclude_decl(&GEN_COLLECTED), ProjectOnly(generate))
+            .hook(apply_hook(Some(&GEN_COLLECTED)), Trace("gen"))
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2079,11 +2176,9 @@ mod tests {
         let plugins = start(
             "conclude",
             &[
-                ("a", || Plugin::new("a", "0").transformer(Trace("a"))),
-                ("gen", || {
-                    Plugin::new("gen", "0").transformer(GenTransformer)
-                }),
-                ("b", || Plugin::new("b", "0").transformer(Trace("b"))),
+                ("a", || trace("a")),
+                ("gen", gen_plugin),
+                ("b", || trace("b")),
             ],
             &SOURCES,
         )
@@ -2113,49 +2208,45 @@ mod tests {
     // assemble_takes_the_renderers_files_first
     // ---------------------------------------------------------------
 
+    /// The pages rendered, which the `files` hook reads.
+    const PAGES: Whole<Vec<RenderedPage>> = Whole::new("pages");
+
     /// Output files: each `(path, content)`.
     struct Out(&'static [(&'static str, &'static str)]);
 
-    impl OutputFiles for Out {
-        async fn files(
-            &self,
-            _: RenderTransformAllParams,
-            _: &Context,
-        ) -> PluginResult<RenderTransformAllResult> {
-            Ok(RenderTransformAllResult {
-                files: self
-                    .0
-                    .iter()
-                    .map(|(path, text)| lsdocs_plugin_sdk::protocol::OutputFile {
-                        path: (*path).into(),
-                        output: text.as_bytes().to_vec(),
-                    })
-                    .collect(),
-                ..RenderTransformAllResult::default()
-            })
+    impl RunProject for Out {
+        async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            for (path, text) in self.0 {
+                out.file(OutputFile {
+                    path: (*path).into(),
+                    output: text.as_bytes().to_vec(),
+                });
+            }
+            Ok(())
         }
     }
 
-    /// A renderer whose render-all writes `x.txt`.
+    /// A plugin `name` writing `files` after rendering, as the hook
+    /// `files` (as the SDK's former `OutputFiles` declared it).
+    fn files(name: &str, files: &'static [(&'static str, &'static str)]) -> Plugin {
+        Plugin::new(name, "0").hook(
+            Hook::project("files", Stage::Assemble)
+                .reads_export(&PAGES)
+                .writes_nothing(),
+            Out(files),
+        )
+    }
+
+    /// A renderer whose `files` hook writes `x.txt`.
     struct Rend;
 
     impl Renderer for Rend {
-        const RENDERS_ALL: bool = true;
-
         fn formats(&self) -> Vec<String> {
             vec!["txt".into()]
         }
 
         async fn render(&self, _: RenderParams, _: &Context) -> PluginResult<RenderResult> {
             Ok(RenderResult::default())
-        }
-
-        async fn render_all(
-            &self,
-            params: RenderTransformAllParams,
-            ctx: &Context,
-        ) -> PluginResult<RenderTransformAllResult> {
-            OutputFiles::files(&Out(&[("x.txt", "rend")]), params, ctx).await
         }
     }
 
@@ -2165,12 +2256,13 @@ mod tests {
             "assemble",
             &[
                 ("one", || {
-                    Plugin::new("one", "0")
-                        .output_files(Out(&[("x.txt", "one"), ("page.html", "one")]))
+                    files("one", &[("x.txt", "one"), ("page.html", "one")])
                 }),
-                ("rend", || Plugin::new("rend", "0").renderer(Rend)),
+                ("rend", || {
+                    files("rend", &[("x.txt", "rend")]).renderer(Rend)
+                }),
                 ("two", || {
-                    Plugin::new("two", "0").output_files(Out(&[("y.txt", "two"), ("x.txt", "two")]))
+                    files("two", &[("y.txt", "two"), ("x.txt", "two")])
                 }),
             ],
             &[],
