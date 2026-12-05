@@ -10,6 +10,9 @@ use std::fmt;
 
 use lsdocs_protocol::{Data, HookDecl, Scope, Stage};
 
+/// The export of rendered pages the host provides to `assemble` hooks.
+pub const PAGES: &str = "pages";
+
 /// The hooks one configured plugin instance declared.
 #[derive(Debug, Clone)]
 pub struct PluginHooks {
@@ -68,6 +71,14 @@ pub enum GraphError {
         /// The hook.
         hook: String,
     },
+    /// A hook writes the export `pages`, which the host provides, or reads
+    /// it outside the `assemble` stage, where it does not exist yet.
+    ReservedExport {
+        /// The hook.
+        hook: String,
+        /// Whether the hook writes it (else it reads it too early).
+        writes: bool,
+    },
     /// An export written by a project hook and any other hook.
     ExportWriters {
         /// The export name.
@@ -102,6 +113,17 @@ impl fmt::Display for GraphError {
             Self::ProjectAssembleScope { hook } => write!(
                 f,
                 "hook {hook} runs in the assemble stage, so its scope must be project"
+            ),
+            Self::ReservedExport { hook, writes: true } => write!(
+                f,
+                "hook {hook} writes the export {PAGES}, which the host provides"
+            ),
+            Self::ReservedExport {
+                hook,
+                writes: false,
+            } => write!(
+                f,
+                "hook {hook} reads the export {PAGES}, which only assemble hooks are given"
             ),
             Self::ExportWriters { export, hooks } => write!(
                 f,
@@ -307,6 +329,23 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
         let d = decl(i);
         if d.stage == Stage::Assemble && d.scope != Scope::Project {
             return Err(GraphError::ProjectAssembleScope { hook: name(i) });
+        }
+        let is_pages = |data: &Option<Vec<Data>>| {
+            data.iter()
+                .flatten()
+                .any(|x| matches!(x, Data::Export(e) if e == PAGES))
+        };
+        if is_pages(&d.writes) {
+            return Err(GraphError::ReservedExport {
+                hook: name(i),
+                writes: true,
+            });
+        }
+        if d.stage != Stage::Assemble && is_pages(&d.reads) {
+            return Err(GraphError::ReservedExport {
+                hook: name(i),
+                writes: false,
+            });
         }
         for (list, is_before) in [(&d.before, true), (&d.after, false)] {
             for reference in list {
@@ -640,6 +679,31 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn pages_is_reserved() {
+        let writer = h("wr", Scope::Project, Stage::Decorate, &[], &[e(PAGES)]);
+        let err = build_graph(&[p("a", vec![writer])]).err().unwrap();
+        assert_eq!(
+            err,
+            GraphError::ReservedExport {
+                hook: "a/wr".into(),
+                writes: true
+            }
+        );
+        let early = doc("rd", Stage::Decorate, &[e(PAGES)], &[]);
+        let err = build_graph(&[p("a", vec![early])]).err().unwrap();
+        assert_eq!(
+            err,
+            GraphError::ReservedExport {
+                hook: "a/rd".into(),
+                writes: false
+            }
+        );
+        assert!(err.to_string().contains("only assemble hooks"));
+        let assemble = h("files", Scope::Project, Stage::Assemble, &[e(PAGES)], &[]);
+        assert!(build_graph(&[p("a", vec![assemble])]).is_ok());
     }
 
     #[test]

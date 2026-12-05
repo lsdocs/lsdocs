@@ -62,15 +62,12 @@ use lsdocs_protocol::{
     Data, Diagnostic, HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult,
     OutputFile, RenderedPage, Scope, Severity, Stage,
 };
-use lsdocs_runtime::graph::{BuildGraph, HookRef};
+use lsdocs_runtime::graph::{BuildGraph, HookRef, PAGES};
 use lsdocs_runtime::{PluginClient, Plugins, default_concurrency};
 use tokio::task::JoinSet;
 
 use crate::cache::{self, Cache};
 use crate::{BuildReport, HostError, add_dependencies, is_safe_output_path, normalize};
-
-/// The export of rendered pages the host provides to `assemble` hooks.
-const PAGES: &str = "pages";
 
 /// What the pre-render hooks exported, for [`run_assemble`].
 #[derive(Debug, Default)]
