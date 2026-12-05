@@ -229,6 +229,9 @@ fn resolve_definitions(
     for note in &resolved.notes {
         tracing::info!("{note}");
     }
+    for note in &resolved.quiet_notes {
+        tracing::debug!("{note}");
+    }
     for warning in &resolved.unmatched {
         tracing::warn!("{warning}");
     }
@@ -249,7 +252,11 @@ fn hook_graph(
             hooks: client.capabilities().hooks.clone(),
         })
         .collect();
-    graph::build_graph(&plugins).map_err(|e| PluginError::Config(e.to_string()))
+    let graph = graph::build_graph(&plugins).map_err(|e| PluginError::Config(e.to_string()))?;
+    for warning in &graph.warnings {
+        tracing::warn!("{warning}");
+    }
+    Ok(graph)
 }
 
 /// Starts the plugins `entries` describe, in order; if one fails, stops

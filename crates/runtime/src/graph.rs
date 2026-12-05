@@ -10,6 +10,9 @@ use std::fmt;
 
 use lsdocs_protocol::{Data, HookDecl, Scope, Stage};
 
+/// The export of rendered pages the host provides to `assemble` hooks.
+pub const PAGES: &str = "pages";
+
 /// The hooks one configured plugin instance declared.
 #[derive(Debug, Clone)]
 pub struct PluginHooks {
@@ -68,6 +71,14 @@ pub enum GraphError {
         /// The hook.
         hook: String,
     },
+    /// A hook writes the export `pages`, which the host provides, or reads
+    /// it outside the `assemble` stage, where it does not exist yet.
+    ReservedExport {
+        /// The hook.
+        hook: String,
+        /// Whether the hook writes it (else it reads it too early).
+        writes: bool,
+    },
     /// An export written by a project hook and any other hook.
     ExportWriters {
         /// The export name.
@@ -103,6 +114,17 @@ impl fmt::Display for GraphError {
                 f,
                 "hook {hook} runs in the assemble stage, so its scope must be project"
             ),
+            Self::ReservedExport { hook, writes: true } => write!(
+                f,
+                "hook {hook} writes the export {PAGES}, which the host provides"
+            ),
+            Self::ReservedExport {
+                hook,
+                writes: false,
+            } => write!(
+                f,
+                "hook {hook} reads the export {PAGES}, which only assemble hooks are given"
+            ),
             Self::ExportWriters { export, hooks } => write!(
                 f,
                 "export {export} must have one project writer or only document writers; written by {}",
@@ -126,6 +148,9 @@ pub struct BuildGraph {
     reach: Vec<Vec<bool>>,
     /// Direct edges, for display.
     direct: Vec<Vec<bool>>,
+    /// Warnings for the log: `before` / `after` references naming a hook
+    /// that a configured plugin does not have.
+    pub warnings: Vec<String>,
 }
 
 impl BuildGraph {
@@ -303,10 +328,28 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
 
     // Validation, and the explicit edges (from, to) in hook order.
     let mut explicit: Vec<(usize, usize)> = Vec::new();
+    let mut warnings = Vec::new();
     for i in 0..n {
         let d = decl(i);
         if d.stage == Stage::Assemble && d.scope != Scope::Project {
             return Err(GraphError::ProjectAssembleScope { hook: name(i) });
+        }
+        let is_pages = |data: &Option<Vec<Data>>| {
+            data.iter()
+                .flatten()
+                .any(|x| matches!(x, Data::Export(e) if e == PAGES))
+        };
+        if is_pages(&d.writes) {
+            return Err(GraphError::ReservedExport {
+                hook: name(i),
+                writes: true,
+            });
+        }
+        if d.stage != Stage::Assemble && is_pages(&d.reads) {
+            return Err(GraphError::ReservedExport {
+                hook: name(i),
+                writes: false,
+            });
         }
         for (list, is_before) in [(&d.before, true), (&d.after, false)] {
             for reference in list {
@@ -322,13 +365,26 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
                         reference: reference.clone(),
                     });
                 }
+                let mut matched = false;
                 for j in 0..n {
-                    if j == i || plugins[refs[j].plugin].name != plugin {
+                    if plugins[refs[j].plugin].name != plugin {
                         continue;
                     }
                     if id == "*" || decl(j).id == id {
-                        explicit.push(if is_before { (i, j) } else { (j, i) });
+                        matched = true;
+                        if j != i {
+                            explicit.push(if is_before { (i, j) } else { (j, i) });
+                        }
                     }
+                }
+                // An unconfigured plugin is ignored silently; a configured
+                // one without the hook likely renamed it.
+                if !matched && plugins.iter().any(|p| p.name == plugin) {
+                    warnings.push(format!(
+                        "hook {} names {reference} in `{}`, but plugin `{plugin}` has no hook `{id}`; the reference is ignored",
+                        name(i),
+                        if is_before { "before" } else { "after" },
+                    ));
                 }
             }
         }
@@ -480,6 +536,7 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
         offsets,
         reach: edges.reach,
         direct: edges.direct,
+        warnings,
     })
 }
 
@@ -643,6 +700,31 @@ mod tests {
     }
 
     #[test]
+    fn pages_is_reserved() {
+        let writer = h("wr", Scope::Project, Stage::Decorate, &[], &[e(PAGES)]);
+        let err = build_graph(&[p("a", vec![writer])]).err().unwrap();
+        assert_eq!(
+            err,
+            GraphError::ReservedExport {
+                hook: "a/wr".into(),
+                writes: true
+            }
+        );
+        let early = doc("rd", Stage::Decorate, &[e(PAGES)], &[]);
+        let err = build_graph(&[p("a", vec![early])]).err().unwrap();
+        assert_eq!(
+            err,
+            GraphError::ReservedExport {
+                hook: "a/rd".into(),
+                writes: false
+            }
+        );
+        assert!(err.to_string().contains("only assemble hooks"));
+        let assemble = h("files", Scope::Project, Stage::Assemble, &[e(PAGES)], &[]);
+        assert!(build_graph(&[p("a", vec![assemble])]).is_ok());
+    }
+
+    #[test]
     fn render_lists_only_the_closest_predecessors() {
         let g = build_graph(&[
             p("a", vec![undeclared("x")]),
@@ -676,6 +758,17 @@ mod tests {
         let mut x = doc("x", Stage::Decorate, &[], &[]);
         x.after = vec!["absent/*".into()];
         assert!(build_graph(&[p("a", vec![x])]).is_ok());
+    }
+
+    #[test]
+    fn unknown_hook_of_a_configured_plugin_warns() {
+        let mut x = doc("x", Stage::Decorate, &[], &[]);
+        x.after = vec!["b/gone".into(), "b/*".into(), "absent/y".into()];
+        let y = doc("y", Stage::Decorate, &[], &[]);
+        let g = build_graph(&[p("a", vec![x]), p("b", vec![y])]).unwrap();
+        assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
+        assert!(g.warnings[0].contains("a/x") && g.warnings[0].contains("b/gone"));
+        assert!(g.precedes(r(1, 0), r(0, 0)));
     }
 
     #[test]

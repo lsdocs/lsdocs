@@ -35,6 +35,11 @@ pub struct Resolved {
     pub node_owners: BTreeMap<String, String>,
     /// Info lines: which override won.
     pub notes: Vec<String>,
+    /// Debug lines: which override won where every definition is an
+    /// override of a node kind. Node kinds carry no attributes, so such
+    /// overrides (shared kinds like apidoc's `custom:api-item`) are by
+    /// design and change nothing.
+    pub quiet_notes: Vec<String>,
     /// Warnings: project `overrides` entries naming something the plugin
     /// does not define.
     pub unmatched: Vec<String>,
@@ -128,13 +133,20 @@ impl<T> Collector<T> {
         self,
         owners: &[String],
         notes: &mut Vec<String>,
+        quiet_notes: &mut Vec<String>,
     ) -> Result<Vec<(usize, String, T)>, DefinitionError> {
         let mut picked: Vec<(usize, usize, String, T)> = Vec::new();
         for (name, mut candidates) in self.by_name {
             let winner = match candidates.iter().rposition(|c| c.is_override) {
                 Some(at) => {
                     if candidates.len() > 1 {
-                        notes.push(format!(
+                        let quiet = self.kind == "node" && candidates.iter().all(|c| c.is_override);
+                        let to = if quiet {
+                            &mut *quiet_notes
+                        } else {
+                            &mut *notes
+                        };
+                        to.push(format!(
                             "{} `{name}`: the override from `{}` wins",
                             self.kind, owners[candidates[at].owner]
                         ));
@@ -231,13 +243,14 @@ pub fn resolve(definers: &[Definer]) -> Result<Resolved, DefinitionError> {
     }
 
     let mut notes = Vec::new();
+    let mut quiet_notes = Vec::new();
     let node_owners = nodes
-        .pick(&owners, &mut notes)?
+        .pick(&owners, &mut notes, &mut quiet_notes)?
         .into_iter()
         .map(|(owner, name, ())| (name, owners[owner].clone()))
         .collect();
-    let directives = directives.pick(&owners, &mut notes)?;
-    let roles = roles.pick(&owners, &mut notes)?;
+    let directives = directives.pick(&owners, &mut notes, &mut quiet_notes)?;
+    let roles = roles.pick(&owners, &mut notes, &mut quiet_notes)?;
     Ok(Resolved {
         syntax: Syntax {
             directives: directives.into_iter().map(|(_, _, d)| d).collect(),
@@ -245,6 +258,7 @@ pub fn resolve(definers: &[Definer]) -> Result<Resolved, DefinitionError> {
         },
         node_owners,
         notes,
+        quiet_notes,
         unmatched,
     })
 }
@@ -375,6 +389,20 @@ mod tests {
             "{:?}",
             resolved.notes
         );
+    }
+
+    #[test]
+    fn shared_node_overrides_are_noted_quietly() {
+        let a = defines_node("custom:api-item", true);
+        let b = defines_node("custom:api-item", true);
+        let resolved = resolve(&[definer("py", &a, &[]), definer("ts", &b, &[])]).unwrap();
+        assert!(resolved.notes.is_empty(), "{:?}", resolved.notes);
+        assert_eq!(resolved.quiet_notes.len(), 1);
+        assert!(resolved.quiet_notes[0].contains("ts"));
+        // Overriding a core kind is still worth an info line.
+        let core = defines_node("admonition", true);
+        let resolved = resolve(&[definer("mine", &core, &[])]).unwrap();
+        assert_eq!(resolved.notes.len(), 1, "{:?}", resolved.notes);
     }
 
     #[test]

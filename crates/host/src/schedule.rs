@@ -62,15 +62,12 @@ use lsdocs_protocol::{
     Data, Diagnostic, HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult,
     OutputFile, RenderedPage, Scope, Severity, Stage,
 };
-use lsdocs_runtime::graph::{BuildGraph, HookRef};
+use lsdocs_runtime::graph::{BuildGraph, HookRef, PAGES};
 use lsdocs_runtime::{PluginClient, Plugins, default_concurrency};
 use tokio::task::JoinSet;
 
 use crate::cache::{self, Cache};
 use crate::{BuildReport, HostError, add_dependencies, is_safe_output_path, normalize};
-
-/// The export of rendered pages the host provides to `assemble` hooks.
-const PAGES: &str = "pages";
 
 /// What the pre-render hooks exported, for [`run_assemble`].
 #[derive(Debug, Default)]
@@ -223,8 +220,15 @@ struct NodeState {
     state: Fire,
     /// An export's writers.
     writers: HashSet<HookRef>,
-    /// An export's project-hook writer, which gives its whole value.
-    project_writer: Option<HookRef>,
+    /// An export's project-hook writers, which give its whole value: the
+    /// one that declares it, else (when no hook declares it) the project
+    /// hooks that write `any` and precede its readers. Among those, the
+    /// last to return it wins; if none does, the document hooks' values
+    /// make it.
+    project_writers: Vec<HookRef>,
+    /// Whether a project hook declares the export (its value is then
+    /// `null` if that hook does not return it).
+    declared_whole: bool,
     /// An export's values from document hooks, by source.
     values: BTreeMap<String, Value>,
     /// An export's value from its project-hook writer.
@@ -245,7 +249,8 @@ impl NodeState {
             remaining: 0,
             state: Fire::Waiting,
             writers: HashSet::new(),
-            project_writer: None,
+            project_writers: Vec::new(),
+            declared_whole: false,
             values: BTreeMap::new(),
             whole: None,
             provided: None,
@@ -411,21 +416,32 @@ impl<'a> Run<'a> {
                 if explicit.is_empty() && readers.is_empty() {
                     continue;
                 }
-                let any_writers = hooks.iter().copied().filter(|&h| {
-                    !readers.is_empty()
-                        && !readers.contains(&h)
-                        && graph
-                            .decl(h)
-                            .writes()
-                            .iter()
-                            .any(|d| matches!(d, Data::Any(_)))
-                        && readers.iter().all(|&r| graph.precedes(h, r))
-                });
-                node.writers = explicit.iter().copied().chain(any_writers).collect();
-                node.project_writer = explicit
+                let any_writers: Vec<HookRef> = hooks
                     .iter()
                     .copied()
-                    .find(|&h| graph.decl(h).scope == Scope::Project);
+                    .filter(|&h| {
+                        !readers.is_empty()
+                            && !readers.contains(&h)
+                            && graph
+                                .decl(h)
+                                .writes()
+                                .iter()
+                                .any(|d| matches!(d, Data::Any(_)))
+                            && readers.iter().all(|&r| graph.precedes(h, r))
+                    })
+                    .collect();
+                let is_project = |h: &HookRef| graph.decl(*h).scope == Scope::Project;
+                // A declared writer decides the export's shape; else a
+                // project hook writing `any` (an undeclared `conclude`)
+                // gives the whole value if it returns one, and document
+                // hooks writing `any` one per document.
+                node.declared_whole = explicit.iter().any(is_project);
+                node.project_writers = if explicit.is_empty() {
+                    any_writers.iter().copied().filter(is_project).collect()
+                } else {
+                    explicit.iter().copied().filter(is_project).collect()
+                };
+                node.writers = explicit.iter().copied().chain(any_writers).collect();
                 for (i, h) in doc_hooks.iter().enumerate() {
                     node.latch[i] = node.writers.contains(h);
                 }
@@ -958,7 +974,7 @@ impl<'a> Run<'a> {
         }
         for (name, value) in std::mem::take(&mut result.exports) {
             match self.exports.get(&name) {
-                Some(&x) if self.nodes[x].project_writer == Some(q) => {
+                Some(&x) if self.nodes[x].project_writers.contains(&q) => {
                     self.nodes[x].whole = Some(value);
                 }
                 _ => tracing::debug!(
@@ -1056,8 +1072,9 @@ impl<'a> Run<'a> {
                 return self.fired(n);
             }
             Some(Provided::Send(value)) => value,
-            None => Arc::new(match node.project_writer {
-                Some(_) => node.whole.take().unwrap_or(Value::Null),
+            None => Arc::new(match node.whole.take() {
+                Some(whole) => whole,
+                None if node.declared_whole => Value::Null,
                 None => Value::Object(std::mem::take(&mut node.values).into_iter().collect()),
             }),
         };
@@ -2396,6 +2413,181 @@ mod tests {
         assert_eq!(hit_counts, [0, 7, 2]);
         assert_eq!(outputs[1], serde_json::json!(["A", "b.md", "c.md"]));
         assert_eq!(outputs[2], serde_json::json!(["Z", "b.md", "c.md"]));
+        plugins.stop().await;
+    }
+
+    // ---------------------------------------------------------------
+    // Undeclared hooks (wire-only plugins, as 1.0-rc.1 ones are)
+    // ---------------------------------------------------------------
+
+    /// A hook declared with no `reads` / `writes`: it reads and writes
+    /// `any`.
+    fn undeclared(id: &str, scope: Scope) -> lsdocs_protocol::HookDecl {
+        lsdocs_protocol::HookDecl {
+            id: id.into(),
+            scope,
+            stage: Stage::Structure,
+            reads: None,
+            writes: None,
+            before: Vec::new(),
+            after: Vec::new(),
+        }
+    }
+
+    const TOTALS: Whole<Value> = Whole::new("totals");
+    const WORDS: PerDocument<String> = PerDocument::new("words");
+    static WORDS_READ: Mutex<Option<Value>> = Mutex::new(None);
+
+    /// Undeclared hooks: `conclude` exports `totals` whole; the document
+    /// hook exports each document's source as `words`, and (for the host
+    /// to ignore) marks the tree.
+    struct Wire;
+
+    impl InspectDocument for Wire {
+        async fn run(&self, _: &Document, _: &mut DocumentOutput, _: &Context) -> PluginResult<()> {
+            Ok(())
+        }
+    }
+
+    impl RewriteDocument for Wire {
+        async fn run(
+            &self,
+            doc: &mut Document,
+            out: &mut DocumentOutput<Rewrite>,
+            _: &Context,
+        ) -> PluginResult<()> {
+            out.export_value("words", Value::from(doc.source.clone()))?;
+            doc.children.push(text("changed"));
+            Ok(())
+        }
+    }
+
+    impl RunProject for Wire {
+        async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            out.export_value("totals", serde_json::json!({"documents": 3}))
+        }
+    }
+
+    fn wire_conclude() -> Plugin {
+        Plugin::new("wire", "0").dynamic_hook(undeclared("conclude", Scope::Project), Wire)
+    }
+
+    fn wire_read() -> Plugin {
+        Plugin::new("wire", "0").dynamic_hook(undeclared("read", Scope::Document), Wire)
+    }
+
+    /// Reads `totals` per document and `words` once.
+    struct Uses;
+
+    impl InspectDocument for Uses {
+        async fn run(
+            &self,
+            _: &Document,
+            out: &mut DocumentOutput,
+            ctx: &Context,
+        ) -> PluginResult<()> {
+            out.set_metadata("totals", &*ctx.read(&TOTALS)?)
+        }
+    }
+
+    impl RunProject for Uses {
+        async fn run(&self, _: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+            *WORDS_READ.lock().unwrap() = Some((*ctx.read_value("words")?).clone());
+            Ok(())
+        }
+    }
+
+    fn uses() -> Plugin {
+        Plugin::new("uses", "0")
+            .hook(
+                Hook::document("totals", Stage::Resolve)
+                    .reads_export(&TOTALS)
+                    .writes_metadata(&["totals"]),
+                Uses,
+            )
+            .hook(
+                Hook::project("words", Stage::Resolve)
+                    .reads_export(&WORDS)
+                    .writes_nothing(),
+                Uses,
+            )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_undeclared_project_hook_writes_a_whole_export() {
+        let plugins = start(
+            "undeclared-project",
+            &[("wire", wire_conclude), ("uses", uses)],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, report) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        for d in &docs {
+            assert_eq!(
+                d.metadata["totals"],
+                serde_json::json!({"documents": 3}),
+                "{}",
+                d.source
+            );
+        }
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_undeclared_hook_answering_without_a_document_keeps_it() {
+        let plugins = start(
+            "undeclared-absent",
+            &[("wire", wire_read), ("uses", uses)],
+            &SOURCES,
+        )
+        .await;
+        let mut run = Run::new(&plugins, &None, false, BTreeMap::new());
+        for (i, document) in documents().into_iter().enumerate() {
+            run.parsed_sources.insert(document.source.clone());
+            run.add_document(document, None, (0, i)).unwrap();
+        }
+        run.all_sources = run.parsed_sources.clone();
+        for d in 0..run.docs.len() {
+            run.advance(d).unwrap();
+        }
+        run.fire_ready().unwrap();
+        // Answer as a 1.0-rc.1 `read` hook does: exports, no `document`.
+        for _ in &SOURCES {
+            let joined = tokio::time::timeout(LIMIT, run.tasks.join_next())
+                .await
+                .unwrap()
+                .unwrap();
+            let Done::Document {
+                doc,
+                document,
+                mut result,
+            } = joined.unwrap().unwrap()
+            else {
+                panic!("expected a document hook's answer");
+            };
+            assert!(result.document.take().is_some());
+            run.running -= 1;
+            run.document_done(doc, document, result).unwrap();
+            run.fire_ready().unwrap();
+            run.start_queued();
+        }
+        tokio::time::timeout(LIMIT, run.drive())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut docs: Vec<DocState> = std::mem::take(&mut run.docs);
+        docs.sort_by_key(|d| d.key);
+        for (d, source) in docs.iter().zip(SOURCES) {
+            let document = d.document.as_ref().unwrap();
+            assert_eq!(document.children, [text(source)], "{source}");
+        }
+        assert_eq!(
+            *WORDS_READ.lock().unwrap(),
+            Some(serde_json::json!({"a.md": "a.md", "b.md": "b.md", "c.md": "c.md"}))
+        );
         plugins.stop().await;
     }
 }
