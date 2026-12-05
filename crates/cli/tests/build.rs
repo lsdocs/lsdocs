@@ -154,7 +154,7 @@ fn read_tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn generated_pages_have_no_edit_link() {
-    // genindex.html is generated (sphinx-addons' `parse/transform/all`):
+    // genindex.html is generated (sphinx-addons' `site` hook):
     // the host marks it `generated`, so the default theme links no source
     // file to edit.
     let site = temp_dir("generated");
@@ -224,7 +224,7 @@ fn in_process_and_out_of_process_builds_match() {
         index.contains("<a href=\"guide/intro.html\">Intro</a>"),
         "{index}"
     );
-    // Navigation, and the sitemap from `render/transform/all`.
+    // Navigation, and the sitemap from render-html's `files` hook.
     assert!(
         index.contains("<a href=\"index.html\" aria-current=\"page\">Home</a>"),
         "{index}"

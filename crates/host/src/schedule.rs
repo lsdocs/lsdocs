@@ -1921,6 +1921,7 @@ mod tests {
     /// instance's `read` gets the very requests the first's did. Each
     /// instance is the plugin `collector`; only the export it names
     /// differs (a builtin cannot see its config name).
+    ///
     /// `read`: exports the document's source.
     struct CollectSource(PerDocument<Value>);
 
