@@ -229,6 +229,9 @@ fn resolve_definitions(
     for note in &resolved.notes {
         tracing::info!("{note}");
     }
+    for note in &resolved.quiet_notes {
+        tracing::debug!("{note}");
+    }
     for warning in &resolved.unmatched {
         tracing::warn!("{warning}");
     }
