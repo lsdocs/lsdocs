@@ -785,7 +785,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), HostError> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, deprecated)]
+    #![allow(clippy::unwrap_used)]
 
     use super::*;
 
@@ -835,10 +835,11 @@ mod tests {
     /// A parser and renderer for `.txt` files, and output-files plugins.
     mod files {
         use lsdocs_plugin_sdk::protocol::{
-            OutputFile, ParseParams, ParseResult, RenderParams, RenderResult,
-            RenderTransformAllParams, RenderTransformAllResult,
+            OutputFile, ParseParams, ParseResult, RenderParams, RenderResult, RenderedPage, Stage,
         };
-        use lsdocs_plugin_sdk::{Context, OutputFiles, Parser, Plugin, PluginResult, Renderer};
+        use lsdocs_plugin_sdk::{
+            Context, Hook, Parser, Plugin, PluginResult, ProjectOutput, Renderer, RunProject, Whole,
+        };
 
         pub struct Txt;
 
@@ -867,61 +868,41 @@ mod tests {
             }
         }
 
-        /// [`Txt`], also writing `sitemap.xml` ("renderer") after
+        /// [`Txt`], also writing `sitemap.xml` ("1 renderer") after
         /// rendering.
-        pub struct TxtSitemap;
-
-        impl Renderer for TxtSitemap {
-            const RENDERS_ALL: bool = true;
-            fn formats(&self) -> Vec<String> {
-                vec!["txt".into()]
-            }
-            async fn render(
-                &self,
-                params: RenderParams,
-                ctx: &Context,
-            ) -> PluginResult<RenderResult> {
-                Renderer::render(&Txt, params, ctx).await
-            }
-            async fn render_all(
-                &self,
-                _: RenderTransformAllParams,
-                _: &Context,
-            ) -> PluginResult<RenderTransformAllResult> {
-                Ok(RenderTransformAllResult {
-                    files: vec![OutputFile {
-                        path: "sitemap.xml".into(),
-                        output: b"renderer".to_vec(),
-                    }],
-                    ..RenderTransformAllResult::default()
-                })
-            }
-        }
-
         pub fn txt_sitemap() -> Plugin {
-            Plugin::new("txt-sitemap", "0")
+            files("txt-sitemap", "sitemap.xml", "renderer")
                 .parser(Txt)
-                .renderer(TxtSitemap)
+                .renderer(Txt)
         }
+
+        /// The pages rendered, which the `files` hook reads.
+        const PAGES: Whole<Vec<RenderedPage>> = Whole::new("pages");
 
         /// Writes `path` with the number of pages as its content, plus
         /// `tag`.
         pub struct Files(pub &'static str, pub &'static str);
 
-        impl OutputFiles for Files {
-            async fn files(
-                &self,
-                params: RenderTransformAllParams,
-                _: &Context,
-            ) -> PluginResult<RenderTransformAllResult> {
-                Ok(RenderTransformAllResult {
-                    files: vec![OutputFile {
-                        path: self.0.into(),
-                        output: format!("{} {}", params.pages.len(), self.1).into_bytes(),
-                    }],
-                    ..RenderTransformAllResult::default()
-                })
+        impl RunProject for Files {
+            async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+                let pages = ctx.read(&PAGES)?;
+                out.file(OutputFile {
+                    path: self.0.into(),
+                    output: format!("{} {}", pages.len(), self.1).into_bytes(),
+                });
+                Ok(())
             }
+        }
+
+        /// A plugin `name` writing [`Files`]`(path, tag)` after rendering,
+        /// as the hook `files`.
+        pub fn files(name: &str, path: &'static str, tag: &'static str) -> Plugin {
+            Plugin::new(name, "0").hook(
+                Hook::project("files", Stage::Assemble)
+                    .reads_export(&PAGES)
+                    .writes_nothing(),
+                Files(path, tag),
+            )
         }
 
         pub fn txt() -> Plugin {
@@ -966,10 +947,9 @@ mod tests {
 
     #[tokio::test]
     async fn output_files_from_a_plugin_that_does_not_render() {
-        let builtins = Builtins::new().with("txt", files::txt).with("inv", || {
-            lsdocs_plugin_sdk::Plugin::new("inv", "0")
-                .output_files(files::Files("objects.inv", "inv"))
-        });
+        let builtins = Builtins::new()
+            .with("txt", files::txt)
+            .with("inv", || files::files("inv", "objects.inv", "inv"));
         let (root, report) = build_txt("output-files", builtins, &["txt", "inv"]).await;
         let written = std::fs::read_to_string(root.join("out/objects.inv")).unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -981,14 +961,8 @@ mod tests {
     async fn two_plugins_writing_one_output_file_is_an_error() {
         let builtins = Builtins::new()
             .with("txt", files::txt)
-            .with("one", || {
-                lsdocs_plugin_sdk::Plugin::new("one", "0")
-                    .output_files(files::Files("sitemap.xml", "one"))
-            })
-            .with("two", || {
-                lsdocs_plugin_sdk::Plugin::new("two", "0")
-                    .output_files(files::Files("sitemap.xml", "two"))
-            });
+            .with("one", || files::files("one", "sitemap.xml", "one"))
+            .with("two", || files::files("two", "sitemap.xml", "two"));
         let (root, report) = build_txt("output-clash", builtins, &["txt", "one", "two"]).await;
         let written = std::fs::read_to_string(root.join("out/sitemap.xml")).unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -1013,15 +987,12 @@ mod tests {
         // renderer still goes first (as the protocol says); the other
         // plugin's file is the one refused.
         let builtins = Builtins::new()
-            .with("one", || {
-                lsdocs_plugin_sdk::Plugin::new("one", "0")
-                    .output_files(files::Files("sitemap.xml", "one"))
-            })
+            .with("one", || files::files("one", "sitemap.xml", "one"))
             .with("txt", files::txt_sitemap);
         let (root, report) = build_txt("renderer-first", builtins, &["one", "txt"]).await;
         let written = std::fs::read_to_string(root.join("out/sitemap.xml")).unwrap();
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(written, "renderer");
+        assert_eq!(written, "1 renderer");
         let errors: Vec<_> = report
             .diagnostics
             .iter()
