@@ -64,12 +64,6 @@ fn project() -> PathBuf {
         config.push_str(&format!(
             "\n[[plugins]]\nname = \"{name}\"\nbuiltin = \"{builtin}\"\n"
         ));
-        // `sphinx` and `refs` both define these roles; `refs` settles it.
-        if name == "refs" {
-            config.push_str(
-                "overrides = [{ role = \"std:doc\" }, { role = \"std:ref\" }, { role = \"std:term\" }]\n",
-            );
-        }
     }
     write(&root.join("lsdocs.toml"), config);
     write(
