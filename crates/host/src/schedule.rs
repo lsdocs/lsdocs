@@ -38,10 +38,8 @@
 //! - **Errors.** The first error a task returns stops the loop; dropping
 //!   the [`JoinSet`] aborts every task still running.
 //!
-//! An export's writers are the hooks that name it in `writes`, plus hooks
-//! writing `any` (legacy transformers export what they collect that way)
-//! that precede every hook reading it and do not read it themselves.
-//! Document hooks' values are merged into a map from document source to
+//! An export's writers are the hooks that name it in `writes`; a hook
+//! writing `any` writes no export. Document hooks' values are merged into a map from document source to
 //! value; a project hook writing the export gives the whole value.
 //!
 //! The order of the output does not depend on timing: each document only
@@ -220,15 +218,9 @@ struct NodeState {
     state: Fire,
     /// An export's writers.
     writers: HashSet<HookRef>,
-    /// An export's project-hook writers, which give its whole value: the
-    /// one that declares it, else (when no hook declares it) the project
-    /// hooks that write `any` and precede its readers. Among those, the
-    /// last to return it wins; if none does, the document hooks' values
-    /// make it.
-    project_writers: Vec<HookRef>,
-    /// Whether a project hook declares the export (its value is then
-    /// `null` if that hook does not return it).
-    declared_whole: bool,
+    /// The project hook that declares writing the export, if any: it
+    /// gives the whole value (`null` if it does not return it).
+    project_writer: Option<HookRef>,
     /// An export's values from document hooks, by source.
     values: BTreeMap<String, Value>,
     /// An export's value from its project-hook writer.
@@ -249,8 +241,7 @@ impl NodeState {
             remaining: 0,
             state: Fire::Waiting,
             writers: HashSet::new(),
-            project_writers: Vec::new(),
-            declared_whole: false,
+            project_writer: None,
             values: BTreeMap::new(),
             whole: None,
             provided: None,
@@ -408,40 +399,22 @@ impl<'a> Run<'a> {
                     .copied()
                     .filter(|&h| names_export(graph.decl(h).reads.as_ref(), &name))
                     .collect();
-                let explicit: Vec<HookRef> = hooks
+                // Only a hook that names the export in `writes` writes
+                // it; a hook writing `any` does not. The graph has already
+                // refused mixed or several project writers.
+                let writers: Vec<HookRef> = hooks
                     .iter()
                     .copied()
                     .filter(|&h| names_export(graph.decl(h).writes.as_ref(), &name))
                     .collect();
-                if explicit.is_empty() && readers.is_empty() {
+                if writers.is_empty() && readers.is_empty() {
                     continue;
                 }
-                let any_writers: Vec<HookRef> = hooks
+                node.project_writer = writers
                     .iter()
                     .copied()
-                    .filter(|&h| {
-                        !readers.is_empty()
-                            && !readers.contains(&h)
-                            && graph
-                                .decl(h)
-                                .writes()
-                                .iter()
-                                .any(|d| matches!(d, Data::Any(_)))
-                            && readers.iter().all(|&r| graph.precedes(h, r))
-                    })
-                    .collect();
-                let is_project = |h: &HookRef| graph.decl(*h).scope == Scope::Project;
-                // A declared writer decides the export's shape; else a
-                // project hook writing `any` (an undeclared `conclude`)
-                // gives the whole value if it returns one, and document
-                // hooks writing `any` one per document.
-                node.declared_whole = explicit.iter().any(is_project);
-                node.project_writers = if explicit.is_empty() {
-                    any_writers.iter().copied().filter(is_project).collect()
-                } else {
-                    explicit.iter().copied().filter(is_project).collect()
-                };
-                node.writers = explicit.iter().copied().chain(any_writers).collect();
+                    .find(|h| graph.decl(*h).scope == Scope::Project);
+                node.writers = writers.into_iter().collect();
                 for (i, h) in doc_hooks.iter().enumerate() {
                     node.latch[i] = node.writers.contains(h);
                 }
@@ -736,8 +709,8 @@ impl<'a> Run<'a> {
 
     /// The digests a document hook's cache key covers besides the
     /// document: each export it reads, and each earlier project hook of
-    /// its own plugin (whose result the plugin may keep and use, as a
-    /// legacy transformer's generated documents).
+    /// its own plugin (whose result the plugin may keep and use, such as
+    /// the documents it generated).
     fn key_extra(&self, h: HookRef, hi: usize) -> Vec<u8> {
         if self.cache.is_none() {
             return Vec::new();
@@ -815,7 +788,7 @@ impl<'a> Run<'a> {
         let h = self.doc_hooks[hi];
         let source = document.source.clone();
         // No `document` means the tree is unchanged (a hook that only
-        // inspects, or a legacy `read`).
+        // inspects).
         if let Some(mut changed) = result.document {
             changed.source = source.clone();
             document = changed;
@@ -974,7 +947,7 @@ impl<'a> Run<'a> {
         }
         for (name, value) in std::mem::take(&mut result.exports) {
             match self.exports.get(&name) {
-                Some(&x) if self.nodes[x].project_writers.contains(&q) => {
+                Some(&x) if self.nodes[x].project_writer == Some(q) => {
                     self.nodes[x].whole = Some(value);
                 }
                 _ => tracing::debug!(
@@ -1074,7 +1047,7 @@ impl<'a> Run<'a> {
             Some(Provided::Send(value)) => value,
             None => Arc::new(match node.whole.take() {
                 Some(whole) => whole,
-                None if node.declared_whole => Value::Null,
+                None if node.project_writer.is_some() => Value::Null,
                 None => Value::Object(std::mem::take(&mut node.values).into_iter().collect()),
             }),
         };
@@ -1267,12 +1240,13 @@ mod tests {
         .writes_any()
     }
 
-    /// A transformer's `read`: reads and writes `any` (the export it
-    /// writes is undeclared).
-    fn read_hook() -> Hook<Rewrite> {
+    /// A transformer's `read`: reads and writes `any`, and writes the
+    /// export it collects into (`any` does not cover exports).
+    fn read_hook(collected: &PerDocument<Value>) -> Hook<Rewrite> {
         Hook::document("read", Stage::Resolve)
             .reads_any()
             .writes_any()
+            .writes_export(collected)
     }
 
     /// A transformer's `conclude`: reads `any` and the export `read`
@@ -2003,7 +1977,7 @@ mod tests {
         };
         Plugin::new("collector", "0")
             .cacheable()
-            .hook(read_hook(), CollectSource(collected))
+            .hook(read_hook(&collected), CollectSource(collected))
             .dynamic_hook(conclude_decl(&collected), ProjectOnly(generate))
             .hook(apply_hook(Some(&collected)), Unchanged)
     }
@@ -2183,7 +2157,7 @@ mod tests {
             text: Some("generated"),
         };
         Plugin::new("gen", "0")
-            .hook(read_hook(), CollectNull)
+            .hook(read_hook(&GEN_COLLECTED), CollectNull)
             .dynamic_hook(conclude_decl(&GEN_COLLECTED), ProjectOnly(generate))
             .hook(apply_hook(Some(&GEN_COLLECTED)), Trace("gen"))
     }
@@ -2438,9 +2412,9 @@ mod tests {
     const WORDS: PerDocument<String> = PerDocument::new("words");
     static WORDS_READ: Mutex<Option<Value>> = Mutex::new(None);
 
-    /// Undeclared hooks: `conclude` exports `totals` whole; the document
-    /// hook exports each document's source as `words`, and (for the host
-    /// to ignore) marks the tree.
+    /// Undeclared hooks: they write no export (`any` does not cover
+    /// exports); the document hook marks the tree (for the host to ignore
+    /// when it answers without a `document`).
     struct Wire;
 
     impl InspectDocument for Wire {
@@ -2453,18 +2427,17 @@ mod tests {
         async fn run(
             &self,
             doc: &mut Document,
-            out: &mut DocumentOutput<Rewrite>,
+            _: &mut DocumentOutput<Rewrite>,
             _: &Context,
         ) -> PluginResult<()> {
-            out.export_value("words", Value::from(doc.source.clone()))?;
             doc.children.push(text("changed"));
             Ok(())
         }
     }
 
     impl RunProject for Wire {
-        async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
-            out.export_value("totals", serde_json::json!({"documents": 3}))
+        async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            Ok(())
         }
     }
 
@@ -2514,24 +2487,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_undeclared_project_hook_writes_a_whole_export() {
+    async fn an_undeclared_hook_writes_no_export() {
         let plugins = start(
-            "undeclared-project",
-            &[("wire", wire_conclude), ("uses", uses)],
+            "undeclared-exports",
+            &[
+                ("conclude", wire_conclude),
+                ("read", wire_read),
+                ("uses", uses),
+            ],
             &SOURCES,
         )
         .await;
+        // The undeclared hooks precede the readers, but are no writers.
+        {
+            let state = Run::new(&plugins, &None, false, BTreeMap::new());
+            for name in ["totals", "words"] {
+                let node = &state.nodes[state.exports[name]];
+                assert!(node.writers.is_empty(), "{name}");
+                assert_eq!(node.project_writer, None, "{name}");
+            }
+        }
         let mut docs = documents();
         let (result, report) = run(&plugins, &mut docs).await;
         result.unwrap();
         assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
         for d in &docs {
-            assert_eq!(
-                d.metadata["totals"],
-                serde_json::json!({"documents": 3}),
-                "{}",
-                d.source
-            );
+            assert_eq!(d.metadata["totals"], serde_json::json!({}), "{}", d.source);
         }
         plugins.stop().await;
     }
@@ -2554,7 +2535,7 @@ mod tests {
             run.advance(d).unwrap();
         }
         run.fire_ready().unwrap();
-        // Answer as a 1.0-rc.1 `read` hook does: exports, no `document`.
+        // Answer as a hook that only inspects may: no `document`.
         for _ in &SOURCES {
             let joined = tokio::time::timeout(LIMIT, run.tasks.join_next())
                 .await
@@ -2584,10 +2565,7 @@ mod tests {
             let document = d.document.as_ref().unwrap();
             assert_eq!(document.children, [text(source)], "{source}");
         }
-        assert_eq!(
-            *WORDS_READ.lock().unwrap(),
-            Some(serde_json::json!({"a.md": "a.md", "b.md": "b.md", "c.md": "c.md"}))
-        );
+        assert_eq!(*WORDS_READ.lock().unwrap(), Some(serde_json::json!({})));
         plugins.stop().await;
     }
 }
