@@ -2535,23 +2535,37 @@ mod tests {
             run.advance(d).unwrap();
         }
         run.fire_ready().unwrap();
-        // Answer as a hook that only inspects may: no `document`.
-        for _ in &SOURCES {
+        // Answer as a hook that only inspects may: no `document`. Nothing
+        // orders `uses`' hooks after `wire`'s (they write no export), so
+        // their answers may arrive in between: handle those as `drive` does.
+        let mut stripped = 0;
+        while stripped < SOURCES.len() {
             let joined = tokio::time::timeout(LIMIT, run.tasks.join_next())
                 .await
                 .unwrap()
                 .unwrap();
-            let Done::Document {
-                doc,
-                document,
-                mut result,
-            } = joined.unwrap().unwrap()
-            else {
-                panic!("expected a document hook's answer");
-            };
-            assert!(result.document.take().is_some());
-            run.running -= 1;
-            run.document_done(doc, document, result).unwrap();
+            match joined.unwrap().unwrap() {
+                Done::Document {
+                    doc,
+                    document,
+                    mut result,
+                } => {
+                    // `wire` echoes the document; `uses` only inspects.
+                    if result.document.take().is_some() {
+                        stripped += 1;
+                    }
+                    run.running -= 1;
+                    run.document_done(doc, document, result).unwrap();
+                }
+                Done::Project { node, result } => run.project_done(node, result).unwrap(),
+                Done::Delivered { node, to } => {
+                    if let NodeKind::Export(name) = &run.nodes[node].kind {
+                        run.delivered
+                            .extend(to.into_iter().map(|p| (p, name.clone())));
+                    }
+                    run.fired(node).unwrap();
+                }
+            }
             run.fire_ready().unwrap();
             run.start_queued();
         }
