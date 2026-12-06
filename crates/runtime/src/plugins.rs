@@ -7,6 +7,8 @@ use std::sync::Arc;
 use lsdocs_config::Config;
 use lsdocs_protocol::{Diagnostic, InitializeParams, Syntax};
 
+use crate::definitions::{self, Definer, Resolved};
+use crate::graph::{self, BuildGraph, PluginHooks};
 use crate::plugin::{Events, PluginClient};
 use crate::{Builtins, PluginError};
 
@@ -20,6 +22,11 @@ pub struct Plugins {
     builtins: Builtins,
     /// The config's plugin entries, to start them again.
     entries: Vec<lsdocs_config::Plugin>,
+    /// What the running clients define, merged; replaced whenever clients
+    /// are started again.
+    resolved: Resolved,
+    /// The running clients' hooks, ordered; replaced with `resolved`.
+    graph: BuildGraph,
 }
 
 impl std::fmt::Debug for Plugins {
@@ -41,22 +48,54 @@ impl Plugins {
     ) -> Result<Self, PluginError> {
         let events = Events::default();
         let clients = start_all(&config.plugins, &init, root, builtins, &events).await?;
-        events.set_plugins(&clients);
-        Ok(Self {
+        let mut plugins = Self {
             clients,
+            resolved: Resolved::default(),
+            graph: BuildGraph::default(),
             events,
             init,
             root: root.to_path_buf(),
             builtins: builtins.clone(),
             entries: config.plugins.clone(),
-        })
+        };
+        plugins.settle().await?;
+        Ok(plugins)
+    }
+
+    /// Resolves what the running clients define, handing the result to
+    /// `host/parse` and [`Plugins::syntax`], and builds the graph of their
+    /// hooks. If the definitions clash or the graph cannot be built, every
+    /// plugin is stopped (none is left running) and the error is returned.
+    async fn settle(&mut self) -> Result<(), PluginError> {
+        let settled = resolve_definitions(&self.entries, &self.clients)
+            .and_then(|resolved| Ok((resolved, hook_graph(&self.entries, &self.clients)?)));
+        match settled {
+            Ok((resolved, graph)) => {
+                self.events
+                    .set_plugins(&self.clients, resolved.syntax.clone());
+                self.resolved = resolved;
+                self.graph = graph;
+                Ok(())
+            }
+            Err(e) => {
+                self.stop_all().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Stops every plugin and forgets what they defined and their hooks.
+    async fn stop_all(&mut self) {
+        self.events.set_plugins(&[], Syntax::default());
+        self.resolved = Resolved::default();
+        self.graph = BuildGraph::default();
+        stop_clients(std::mem::take(&mut self.clients)).await;
     }
 
     /// Stops every plugin and starts them again, telling them `init`. If
-    /// one fails to start, none is left running.
+    /// one fails to start, or their definitions clash, none is left running.
     pub async fn restart(&mut self, init: InitializeParams) -> Result<(), PluginError> {
-        stop_clients(std::mem::take(&mut self.clients)).await;
-        self.events.set_plugins(&[]);
+        self.stop_all().await;
         self.init = init;
         self.clients = start_all(
             &self.entries,
@@ -66,8 +105,7 @@ impl Plugins {
             &self.events,
         )
         .await?;
-        self.events.set_plugins(&self.clients);
-        Ok(())
+        self.settle().await
     }
 
     /// Starts again every plugin whose process exited, telling it the same
@@ -76,7 +114,9 @@ impl Plugins {
     /// [`Plugins::restart`], which leaves none running, every plugin is
     /// started. If one fails to start, that
     /// error is returned: those restarted before it keep running, and the
-    /// rest are tried again by the next call.
+    /// rest are tried again by the next call. If the definitions of the
+    /// running plugins clash afterwards, none is left running and that
+    /// error is returned; the next call starts them all again.
     pub async fn revive(&mut self) -> Result<Vec<String>, PluginError> {
         if self.clients.is_empty() && !self.entries.is_empty() {
             // A failed restart left none running: start them all.
@@ -89,7 +129,7 @@ impl Plugins {
                 &self.events,
             )
             .await?;
-            self.events.set_plugins(&self.clients);
+            self.settle().await?;
             return Ok(self.entries.iter().map(|e| e.name.clone()).collect());
         }
         let mut revived = Vec::new();
@@ -114,7 +154,11 @@ impl Plugins {
                 }
             }
         }
-        self.events.set_plugins(&self.clients);
+        // A revived plugin may define other things (or declare other hooks)
+        // than it did before, so the definitions are resolved and the graph
+        // built again from the running clients, before the error of a
+        // failed start (if any) is returned.
+        self.settle().await?;
         result.map(|()| revived)
     }
 
@@ -123,13 +167,22 @@ impl Plugins {
         &self.clients
     }
 
-    /// Every plugin's directives and roles, merged in config order.
+    /// Every plugin's directives and roles, resolved when the plugins were
+    /// started (see [`definitions::resolve`]).
     pub fn syntax(&self) -> Syntax {
-        let mut syntax = Syntax::default();
-        for client in &self.clients {
-            syntax.merge(&client.capabilities().syntax);
-        }
-        syntax
+        self.resolved.syntax.clone()
+    }
+
+    /// The running plugins' definitions, resolved when they were started.
+    pub fn resolved(&self) -> &Resolved {
+        &self.resolved
+    }
+
+    /// The running plugins' hooks, ordered when they were started (see
+    /// [`graph::build_graph`]). A [`graph::HookRef`]'s `plugin` is an index
+    /// into [`Plugins::clients`].
+    pub fn graph(&self) -> &BuildGraph {
+        &self.graph
     }
 
     /// What the plugins were told in `initialize`.
@@ -154,6 +207,56 @@ impl Plugins {
     pub async fn stop(self) {
         stop_clients(self.clients).await;
     }
+}
+
+/// Resolves what `clients` define (one per entry, in config order) and logs
+/// which overrides won.
+fn resolve_definitions(
+    entries: &[lsdocs_config::Plugin],
+    clients: &[Arc<PluginClient>],
+) -> Result<Resolved, PluginError> {
+    let definers: Vec<_> = entries
+        .iter()
+        .zip(clients)
+        .map(|(entry, client)| Definer {
+            config_name: &entry.name,
+            defines: &client.capabilities().defines,
+            overrides: &entry.overrides,
+        })
+        .collect();
+    let resolved =
+        definitions::resolve(&definers).map_err(|e| PluginError::Config(e.to_string()))?;
+    for note in &resolved.notes {
+        tracing::info!("{note}");
+    }
+    for note in &resolved.quiet_notes {
+        tracing::debug!("{note}");
+    }
+    for warning in &resolved.unmatched {
+        tracing::warn!("{warning}");
+    }
+    Ok(resolved)
+}
+
+/// Orders the hooks `clients` declared (one per entry, in config order).
+fn hook_graph(
+    entries: &[lsdocs_config::Plugin],
+    clients: &[Arc<PluginClient>],
+) -> Result<BuildGraph, PluginError> {
+    let plugins: Vec<_> = entries
+        .iter()
+        .zip(clients)
+        .map(|(entry, client)| PluginHooks {
+            name: client.plugin_name().to_owned(),
+            config_name: entry.name.clone(),
+            hooks: client.capabilities().hooks.clone(),
+        })
+        .collect();
+    let graph = graph::build_graph(&plugins).map_err(|e| PluginError::Config(e.to_string()))?;
+    for warning in &graph.warnings {
+        tracing::warn!("{warning}");
+    }
+    Ok(graph)
 }
 
 /// Starts the plugins `entries` describe, in order; if one fails, stops
@@ -200,25 +303,28 @@ mod tests {
 
     use lsdocs_config::{Config, Launch};
     use lsdocs_plugin_sdk::Plugin;
-    use lsdocs_protocol::{DirectiveSyntax, InitializeParams, Syntax};
+    use lsdocs_protocol::{Defines, Definition, DirectiveSyntax, InitializeParams};
 
     use super::*;
     use crate::{Builtins, PluginError};
 
-    fn declares(directive: &'static str) -> impl Fn(&lsdocs_plugin_sdk::Setup) -> Syntax {
-        move |_| Syntax {
-            directives: vec![DirectiveSyntax {
-                name: directive.into(),
-                ..DirectiveSyntax::default()
+    fn declares(directive: &'static str) -> impl Fn(&lsdocs_plugin_sdk::Setup) -> Defines {
+        move |_| Defines {
+            directives: vec![Definition {
+                syntax: DirectiveSyntax {
+                    name: directive.into(),
+                    ..DirectiveSyntax::default()
+                },
+                is_override: false,
             }],
-            ..Syntax::default()
+            ..Defines::default()
         }
     }
 
     fn builtins() -> Builtins {
         Builtins::new()
-            .with("a", || Plugin::new("a", "0").syntax(declares("one")))
-            .with("b", || Plugin::new("b", "0").syntax(declares("two")))
+            .with("a", || Plugin::new("a", "0").defines(declares("one")))
+            .with("b", || Plugin::new("b", "0").defines(declares("two")))
     }
 
     fn config<const N: usize>(builtins: [&str; N]) -> Config {
@@ -237,6 +343,7 @@ mod tests {
                         name: (*b).to_owned(),
                     },
                     files: Vec::new(),
+                    overrides: Vec::new(),
                 })
                 .collect(),
         }

@@ -10,7 +10,9 @@
 //! `lsdocs-host`; this crate is what a front end needs to load a project's
 //! plugins without building.
 
+pub mod definitions;
 mod error;
+pub mod graph;
 mod plugin;
 mod plugins;
 mod project;

@@ -154,7 +154,7 @@ fn read_tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn generated_pages_have_no_edit_link() {
-    // genindex.html is generated (sphinx-addons' `parse/transform/all`):
+    // genindex.html is generated (sphinx-addons' `site` hook):
     // the host marks it `generated`, so the default theme links no source
     // file to edit.
     let site = temp_dir("generated");
@@ -224,7 +224,7 @@ fn in_process_and_out_of_process_builds_match() {
         index.contains("<a href=\"guide/intro.html\">Intro</a>"),
         "{index}"
     );
-    // Navigation, and the sitemap from `render/transform/all`.
+    // Navigation, and the sitemap from render-html's `files` hook.
     assert!(
         index.contains("<a href=\"index.html\" aria-current=\"page\">Home</a>"),
         "{index}"
@@ -715,5 +715,31 @@ fn warnings_fail_the_build_with_w() {
     assert_eq!(output.status.code(), Some(1), "{log}");
     assert!(log.contains("missing-reference"), "{log}");
     assert!(site.join("site/index.html").exists());
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+#[test]
+fn graph_flag_prints_order() {
+    let site = temp_dir("graph");
+    let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/site/lsdocs.toml");
+    // Build into a scratch directory, so any write would show there.
+    let out = site.join("out");
+    let output = lsdocs(&[
+        "build",
+        "--graph",
+        "--config",
+        &config_path.to_string_lossy(),
+        "--output-dir",
+        &out.to_string_lossy(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!out.exists(), "--graph must not write the output directory");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let first = stdout.lines().next().unwrap();
+    assert!(first.starts_with("1. resolve document sphinx/"), "{first}");
+    assert!(
+        stdout.lines().any(|l| l.starts_with("  after: ")),
+        "{stdout}"
+    );
     let _ = std::fs::remove_dir_all(&site);
 }

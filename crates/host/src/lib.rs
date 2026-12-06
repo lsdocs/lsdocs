@@ -12,24 +12,31 @@
 //!    takes are copied to the output as static assets.
 //! 4. **Normalize** the parsed documents (see the `normalize` module):
 //!    generated ids for sections and headings, and link targets.
-//! 5. **Transform**, one transformer at a time in config order: the collect
-//!    pass over every document (if the transformer collects), then the apply
-//!    pass. A transformer only sees documents containing a node kind it
-//!    selects.
+//! 5. **Run the hooks** of the stages before render (`structure`,
+//!    `resolve`, `decorate`) as the build graph orders them (see the
+//!    `schedule` module): each document walks the document hooks on its
+//!    own, a hook skipping documents without a node kind it reads; project
+//!    hooks and exports wait only for what they depend on, and documents
+//!    project hooks generate join the walk after them. Link targets are set
+//!    again after a hook that writes links. Then references no plugin
+//!    resolved are replaced by their text, with a warning.
 //! 6. **Render** each document with the first renderer, in its first format.
-//! 7. **Write** rendered files and assets to the output directory, and
+//! 7. **Assemble**: the `assemble` hooks read the `pages` export (every
+//!    rendered page) and return files no single page makes; the
+//!    renderer's are taken first, then the other plugins' in config order.
+//! 8. **Write** rendered files and assets to the output directory, and
 //!    delete what the last build wrote and this one did not (see the
 //!    `manifest` module).
-//! 8. **Stop** every plugin.
+//! 9. **Stop** every plugin.
 //!
 //! Problems with the project's content are returned as diagnostics in the
 //! [`BuildReport`]; problems that stop the build are a [`HostError`].
 //!
-//! Within each phase, documents are processed in parallel on the runtime's
-//! worker threads, each plugin handling at most its `max_concurrency`
-//! requests at once (by default, one per CPU). Results are gathered in
-//! source order, so the output and the order of diagnostics do not depend
-//! on timing.
+//! Documents are processed in parallel on the runtime's worker threads,
+//! each plugin handling at most its `max_concurrency` requests at once (by
+//! default, one per CPU). Results are gathered in graph order, then source
+//! order, so the output and the order of diagnostics do not depend on
+//! timing.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -40,13 +47,13 @@ use std::sync::Arc;
 use lsdocs_config::Config;
 use lsdocs_protocol::doctree::{Document, Value};
 use lsdocs_protocol::{
-    Diagnostic, ParseParams, ParseResult, ParseTransformEachParams, ProgramInfo, RenderParams,
-    RenderTransformAllParams, RenderedPage, Severity, Syntax,
+    Diagnostic, ParseParams, ParseResult, ProgramInfo, RenderParams, RenderedPage, Severity, Syntax,
 };
 
 mod cache;
 mod manifest;
 mod normalize;
+mod schedule;
 
 pub use cache::DIR as CACHE_DIR;
 pub use normalize::slug;
@@ -71,6 +78,9 @@ pub enum HostError {
     Plugin(PluginError),
     /// There are documents to render but no plugin can render.
     NoRenderer,
+    /// The host itself failed (a bug): the hook graph could not be run to
+    /// the end, say.
+    Internal(String),
 }
 
 impl HostError {
@@ -95,6 +105,7 @@ impl fmt::Display for HostError {
             HostError::Io { path, error } => write!(f, "{}: {error}", path.display()),
             HostError::Plugin(error) => error.fmt(f),
             HostError::NoRenderer => f.write_str("no configured plugin can render documents"),
+            HostError::Internal(msg) => write!(f, "internal error: {msg}"),
         }
     }
 }
@@ -405,6 +416,11 @@ impl Session {
         self.plugins.config_files()
     }
 
+    /// The hook graph the plugins' declarations gave.
+    pub fn graph(&self) -> &lsdocs_runtime::graph::BuildGraph {
+        self.plugins.graph()
+    }
+
     /// The configuration the session builds.
     pub fn config(&self) -> &Config {
         &self.config
@@ -534,150 +550,18 @@ async fn run_pipeline(
     report.diagnostics.extend(problems);
     drop(phase);
 
-    // Transform, one transformer at a time; within a pass, documents in
-    // parallel.
-    let transformers: Vec<_> = plugins
-        .iter()
-        .filter(|p| p.capabilities().transform.is_some())
-        .collect();
+    // The hooks before render, as the build graph allows: each document
+    // walks the document hooks on its own; project hooks and exports wait
+    // only for what they depend on.
     let phase = Phase::start(
         "transform",
         format_args!(
-            "{} document(s) with {} plugin(s)",
+            "{} document(s), {} hook(s)",
             documents.len(),
-            transformers.len()
+            set.graph().order.len()
         ),
     );
-    for plugin in transformers {
-        tracing::debug!("transform: plugin `{}`", plugin.name());
-        let collects = plugin
-            .capabilities()
-            .transform
-            .as_ref()
-            .is_some_and(|t| t.each);
-        let mut selected: Vec<usize> = (0..documents.len())
-            .filter(|&i| plugin.wants_document(&documents[i]))
-            .collect();
-        // Apply results depend on everything collected, so their cache keys
-        // include a digest of it.
-        let mut collected_digest = Vec::new();
-        if collects {
-            let inputs = selected.iter().map(|&i| documents[i].clone()).collect();
-            let results = in_parallel(inputs, {
-                let plugin = Arc::clone(plugin);
-                let cache = cache.clone();
-                move |document: Document| {
-                    let plugin = Arc::clone(&plugin);
-                    let cache = cache.clone();
-                    async move {
-                        let source = document.source.clone();
-                        let key = cache::document_key(&cache, &plugin, "collect", &document, &[]);
-                        if let Some(result) = cache::get(&cache, &key) {
-                            return Ok::<_, HostError>((source, result));
-                        }
-                        let result = plugin.read(ParseTransformEachParams { document }).await?;
-                        cache::put(&cache, &key, &result, &result.dependencies);
-                        Ok((source, result))
-                    }
-                }
-            })
-            .await;
-            let mut data = serde_json::Map::new();
-            for result in results {
-                let (source, result) = result?;
-                add_diagnostics(&mut report, &source, result.diagnostics);
-                add_dependencies(&mut report, root, &result.dependencies);
-                data.insert(source, result.data);
-            }
-            let collected = Value::Object(data);
-            if cache.is_some() {
-                collected_digest = cache::digest(&collected);
-            }
-            let generated = plugin.set_collected(collected).await?;
-            // Applies may use what the plugin generated (an index of API
-            // items, say), so their keys cover it too.
-            if cache.is_some() && !generated.documents.is_empty() {
-                collected_digest = cache::digest(&(&collected_digest, &generated.documents));
-            }
-            report.diagnostics.extend(generated.diagnostics);
-            add_dependencies(&mut report, root, &generated.dependencies);
-            // Generated documents join the project, after a check that their
-            // paths are free.
-            let mut sources: std::collections::BTreeSet<String> =
-                documents.iter().map(|d| d.source.clone()).collect();
-            let mut new = Vec::new();
-            for document in generated.documents {
-                if !is_safe_output_path(&document.source)
-                    || !sources.insert(document.source.clone())
-                {
-                    report.diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        message: format!(
-                            "plugin `{}` generated a document at `{}`, which is taken or not a valid path",
-                            plugin.name(), document.source
-                        ),
-                        ..Diagnostic::default()
-                    });
-                    continue;
-                }
-                // Marked, so themes can tell it has no source file (no
-                // edit link, say).
-                let mut document = document;
-                document
-                    .metadata
-                    .insert("generated".into(), serde_json::Value::Bool(true));
-                new.push(document);
-            }
-            report
-                .diagnostics
-                .extend(normalize::normalize_among(&mut new, &sources));
-            for document in new {
-                selected.push(documents.len());
-                documents.push(document);
-            }
-        }
-        let collected_digest = Arc::new(collected_digest);
-        let inputs: Vec<(usize, Document)> = selected
-            .iter()
-            .map(|&i| {
-                let placeholder = Document::new(documents[i].source.clone());
-                (i, std::mem::replace(&mut documents[i], placeholder))
-            })
-            .collect();
-        let results = in_parallel(inputs, {
-            let plugin = Arc::clone(plugin);
-            let cache = cache.clone();
-            move |(i, document): (usize, Document)| {
-                let plugin = Arc::clone(&plugin);
-                let cache = cache.clone();
-                let digest = Arc::clone(&collected_digest);
-                async move {
-                    let key = cache::document_key(&cache, &plugin, "apply", &document, &digest);
-                    if let Some(result) = cache::get(&cache, &key) {
-                        return Ok::<_, HostError>((i, result));
-                    }
-                    let result = plugin.apply(document).await?;
-                    cache::put(&cache, &key, &result, &result.dependencies);
-                    Ok((i, result))
-                }
-            }
-        })
-        .await;
-        // Links the transformer added (a button's, say) get targets, as
-        // parsed ones did.
-        let sources: std::collections::BTreeSet<String> =
-            documents.iter().map(|d| d.source.clone()).collect();
-        for result in results {
-            let (i, result) = result?;
-            let source = std::mem::take(&mut documents[i].source);
-            add_diagnostics(&mut report, &source, result.diagnostics);
-            add_dependencies(&mut report, root, &result.dependencies);
-            documents[i] = result.document;
-            documents[i].source = source;
-            normalize::link_targets(&mut documents[i], &sources);
-        }
-    }
-
+    let exported = schedule::run_pre_render(set, &mut documents, &cache, &mut report, root).await?;
     drop(phase);
 
     // References no plugin resolved show their text, with a warning (on
@@ -691,30 +575,29 @@ async fn run_pipeline(
     // Render, documents in parallel.
     let mut outputs: Vec<(String, Vec<u8>)> = Vec::new();
     let phase = Phase::start("render", format_args!("{} document(s)", documents.len()));
-    if !documents.is_empty() {
-        let (renderer, render) = plugins
+    let graph = set.graph();
+    // Metadata and render `data` are only kept if a hook reads `pages`.
+    let wants_pages = graph.order.iter().any(|&h| {
+        graph
+            .decl(h)
+            .reads
             .iter()
-            .find_map(|p| {
+            .flatten()
+            .any(|d| matches!(d, lsdocs_protocol::Data::Export(x) if x == "pages"))
+    });
+    let mut renderer_index = None;
+    let mut pages = Vec::new();
+    if !documents.is_empty() {
+        let (index, renderer, render) = plugins
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| {
                 let render = p.capabilities().render.as_ref()?;
-                (!render.formats.is_empty()).then_some((p, render))
+                (!render.formats.is_empty()).then_some((i, p, render))
             })
             .ok_or(HostError::NoRenderer)?;
+        renderer_index = Some(index);
         let format = render.formats[0].clone();
-        // Every plugin that asked for `render/transform/all`: the renderer
-        // first (its files win a clash), then the others in config order.
-        let asks_all = |p: &&Arc<lsdocs_runtime::PluginClient>| {
-            p.capabilities().render.as_ref().is_some_and(|r| r.all)
-        };
-        let all_plugins: Vec<_> = std::iter::once(renderer)
-            .filter(asks_all)
-            .chain(
-                plugins
-                    .iter()
-                    .filter(|p| !Arc::ptr_eq(p, renderer))
-                    .filter(asks_all),
-            )
-            .collect();
-        let wants_all = !all_plugins.is_empty();
         let results = in_parallel(documents, {
             let renderer = Arc::clone(renderer);
             let format = format.clone();
@@ -725,7 +608,7 @@ async fn run_pipeline(
                 let cache = cache.clone();
                 async move {
                     let source = document.source.clone();
-                    let metadata = if wants_all {
+                    let metadata = if wants_pages {
                         document.metadata.clone()
                     } else {
                         Default::default()
@@ -749,7 +632,6 @@ async fn run_pipeline(
             }
         })
         .await;
-        let mut pages = Vec::new();
         for result in results {
             let (source, metadata, result) = result?;
             add_diagnostics(&mut report, &source, result.diagnostics);
@@ -763,39 +645,38 @@ async fn run_pipeline(
                 source,
                 path,
                 metadata,
-                // Kept only for `render/transform/all`, like the metadata.
-                data: if wants_all { result.data } else { Value::Null },
+                // Kept only for `pages`, like the metadata.
+                data: if wants_pages {
+                    result.data
+                } else {
+                    Value::Null
+                },
             });
             report.documents += 1;
         }
-        for plugin in all_plugins {
-            let result = plugin
-                .render_all(RenderTransformAllParams {
-                    format: format.clone(),
-                    pages: pages.clone(),
-                })
-                .await?;
-            report.diagnostics.extend(result.diagnostics);
-            for file in result.files {
-                // Taken by a page, an asset, or an earlier plugin's file.
-                let taken =
-                    outputs.iter().any(|(p, _)| *p == file.path) || assets.contains(&file.path);
-                if !is_safe_output_path(&file.path) || taken {
-                    report.diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        message: format!(
-                            "plugin `{}` returned an output file with an invalid or taken path `{}`",
-                            plugin.name(),
-                            file.path
-                        ),
-                        ..Diagnostic::default()
-                    });
-                    continue;
-                }
-                outputs.push((file.path, file.output));
-            }
-        }
     }
+    drop(phase);
+
+    // The assemble hooks: files made from every rendered page. A path is
+    // taken by a page, an asset, or an earlier plugin's file.
+    let phase = Phase::start("assemble", format_args!("{} page(s)", pages.len()));
+    let mut taken: std::collections::HashSet<String> = outputs
+        .iter()
+        .map(|(path, _)| path.clone())
+        .chain(assets.iter().cloned())
+        .collect();
+    let files = schedule::run_assemble(
+        set,
+        pages,
+        &exported,
+        renderer_index,
+        &mut taken,
+        &cache,
+        &mut report,
+        root,
+    )
+    .await?;
+    outputs.extend(files.into_iter().map(|f| (f.path, f.output)));
 
     drop(phase);
 
@@ -932,6 +813,7 @@ mod tests {
                     name: "quiet".into(),
                 },
                 files: Vec::new(),
+                overrides: Vec::new(),
             }],
         };
         let options = BuildOptions { cache: false };
@@ -953,10 +835,11 @@ mod tests {
     /// A parser and renderer for `.txt` files, and output-files plugins.
     mod files {
         use lsdocs_plugin_sdk::protocol::{
-            OutputFile, ParseParams, ParseResult, RenderParams, RenderResult,
-            RenderTransformAllParams, RenderTransformAllResult,
+            OutputFile, ParseParams, ParseResult, RenderParams, RenderResult, RenderedPage, Stage,
         };
-        use lsdocs_plugin_sdk::{Context, OutputFiles, Parser, Plugin, PluginResult, Renderer};
+        use lsdocs_plugin_sdk::{
+            Context, Hook, Parser, Plugin, PluginResult, ProjectOutput, Renderer, RunProject, Whole,
+        };
 
         pub struct Txt;
 
@@ -985,61 +868,41 @@ mod tests {
             }
         }
 
-        /// [`Txt`], also writing `sitemap.xml` ("renderer") after
+        /// [`Txt`], also writing `sitemap.xml` ("1 renderer") after
         /// rendering.
-        pub struct TxtSitemap;
-
-        impl Renderer for TxtSitemap {
-            const RENDERS_ALL: bool = true;
-            fn formats(&self) -> Vec<String> {
-                vec!["txt".into()]
-            }
-            async fn render(
-                &self,
-                params: RenderParams,
-                ctx: &Context,
-            ) -> PluginResult<RenderResult> {
-                Renderer::render(&Txt, params, ctx).await
-            }
-            async fn render_all(
-                &self,
-                _: RenderTransformAllParams,
-                _: &Context,
-            ) -> PluginResult<RenderTransformAllResult> {
-                Ok(RenderTransformAllResult {
-                    files: vec![OutputFile {
-                        path: "sitemap.xml".into(),
-                        output: b"renderer".to_vec(),
-                    }],
-                    ..RenderTransformAllResult::default()
-                })
-            }
-        }
-
         pub fn txt_sitemap() -> Plugin {
-            Plugin::new("txt-sitemap", "0")
+            files("txt-sitemap", "sitemap.xml", "renderer")
                 .parser(Txt)
-                .renderer(TxtSitemap)
+                .renderer(Txt)
         }
+
+        /// The pages rendered, which the `files` hook reads.
+        const PAGES: Whole<Vec<RenderedPage>> = Whole::new("pages");
 
         /// Writes `path` with the number of pages as its content, plus
         /// `tag`.
         pub struct Files(pub &'static str, pub &'static str);
 
-        impl OutputFiles for Files {
-            async fn files(
-                &self,
-                params: RenderTransformAllParams,
-                _: &Context,
-            ) -> PluginResult<RenderTransformAllResult> {
-                Ok(RenderTransformAllResult {
-                    files: vec![OutputFile {
-                        path: self.0.into(),
-                        output: format!("{} {}", params.pages.len(), self.1).into_bytes(),
-                    }],
-                    ..RenderTransformAllResult::default()
-                })
+        impl RunProject for Files {
+            async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+                let pages = ctx.read(&PAGES)?;
+                out.file(OutputFile {
+                    path: self.0.into(),
+                    output: format!("{} {}", pages.len(), self.1).into_bytes(),
+                });
+                Ok(())
             }
+        }
+
+        /// A plugin `name` writing [`Files`]`(path, tag)` after rendering,
+        /// as the hook `files`.
+        pub fn files(name: &str, path: &'static str, tag: &'static str) -> Plugin {
+            Plugin::new(name, "0").hook(
+                Hook::project("files", Stage::Assemble)
+                    .reads_export(&PAGES)
+                    .writes_nothing(),
+                Files(path, tag),
+            )
         }
 
         pub fn txt() -> Plugin {
@@ -1072,6 +935,7 @@ mod tests {
                         name: (*name).into(),
                     },
                     files: Vec::new(),
+                    overrides: Vec::new(),
                 })
                 .collect(),
         };
@@ -1083,10 +947,9 @@ mod tests {
 
     #[tokio::test]
     async fn output_files_from_a_plugin_that_does_not_render() {
-        let builtins = Builtins::new().with("txt", files::txt).with("inv", || {
-            lsdocs_plugin_sdk::Plugin::new("inv", "0")
-                .output_files(files::Files("objects.inv", "inv"))
-        });
+        let builtins = Builtins::new()
+            .with("txt", files::txt)
+            .with("inv", || files::files("inv", "objects.inv", "inv"));
         let (root, report) = build_txt("output-files", builtins, &["txt", "inv"]).await;
         let written = std::fs::read_to_string(root.join("out/objects.inv")).unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -1098,14 +961,8 @@ mod tests {
     async fn two_plugins_writing_one_output_file_is_an_error() {
         let builtins = Builtins::new()
             .with("txt", files::txt)
-            .with("one", || {
-                lsdocs_plugin_sdk::Plugin::new("one", "0")
-                    .output_files(files::Files("sitemap.xml", "one"))
-            })
-            .with("two", || {
-                lsdocs_plugin_sdk::Plugin::new("two", "0")
-                    .output_files(files::Files("sitemap.xml", "two"))
-            });
+            .with("one", || files::files("one", "sitemap.xml", "one"))
+            .with("two", || files::files("two", "sitemap.xml", "two"));
         let (root, report) = build_txt("output-clash", builtins, &["txt", "one", "two"]).await;
         let written = std::fs::read_to_string(root.join("out/sitemap.xml")).unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -1130,15 +987,12 @@ mod tests {
         // renderer still goes first (as the protocol says); the other
         // plugin's file is the one refused.
         let builtins = Builtins::new()
-            .with("one", || {
-                lsdocs_plugin_sdk::Plugin::new("one", "0")
-                    .output_files(files::Files("sitemap.xml", "one"))
-            })
+            .with("one", || files::files("one", "sitemap.xml", "one"))
             .with("txt", files::txt_sitemap);
         let (root, report) = build_txt("renderer-first", builtins, &["one", "txt"]).await;
         let written = std::fs::read_to_string(root.join("out/sitemap.xml")).unwrap();
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(written, "renderer");
+        assert_eq!(written, "1 renderer");
         let errors: Vec<_> = report
             .diagnostics
             .iter()
@@ -1146,6 +1000,106 @@ mod tests {
             .collect();
         assert_eq!(errors.len(), 1, "{:?}", report.diagnostics);
         assert!(errors[0].message.contains("`one`"), "{}", errors[0].message);
+    }
+
+    /// A Python interpreter: `LSDOCS_PYTHON`, else `python3` or `python`.
+    fn python() -> Option<String> {
+        std::env::var("LSDOCS_PYTHON")
+            .into_iter()
+            .chain(["python3".to_owned(), "python".to_owned()])
+            .find(|p| {
+                std::process::Command::new(p)
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_failed_hook_leaves_remote_plugins_usable() {
+        // `slow` (a child process) has requests in flight when `fail`
+        // fails the build: they are dropped (and cancelled), and the late
+        // answers it still sends must not be taken for the next build's.
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python found");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("lsdocs-host-{}-abort", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(root.join(format!("docs/{name}.txt")), name).unwrap();
+        }
+        let marker = root.join("fail-once");
+        std::fs::write(&marker, "").unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugins/hook_plugin.py");
+        let external = |name: &str, args: &[&str]| lsdocs_config::Plugin {
+            name: name.into(),
+            launch: lsdocs_config::Launch::External {
+                command: lsdocs_config::Command::Program {
+                    program: python.clone(),
+                    args: std::iter::once(script.to_string_lossy().into_owned())
+                        .chain(args.iter().map(|a| (*a).to_owned()))
+                        .collect(),
+                },
+                transport: lsdocs_config::Transport::Stdio,
+            },
+            files: Vec::new(),
+            overrides: Vec::new(),
+        };
+        let config = Config {
+            name: None,
+            version: None,
+            title: None,
+            base_url: None,
+            source_dir: "docs".into(),
+            output_dir: "out".into(),
+            plugins: vec![
+                lsdocs_config::Plugin {
+                    name: "txt".into(),
+                    launch: lsdocs_config::Launch::Builtin { name: "txt".into() },
+                    files: Vec::new(),
+                    overrides: Vec::new(),
+                },
+                external("slow", &["slow", "slow"]),
+                external("fail", &["fail", "fail", &marker.to_string_lossy()]),
+            ],
+        };
+        let builtins = Builtins::new().with("txt", files::txt);
+        let limit = std::time::Duration::from_secs(20);
+        let mut session = Session::start(config, &root, &builtins, &BuildOptions { cache: false })
+            .await
+            .unwrap();
+
+        let first = tokio::time::timeout(limit, session.build()).await.unwrap();
+        let error = first.unwrap_err().to_string();
+        assert!(error.contains("boom"), "{error}");
+
+        let report = tokio::time::timeout(limit, session.build())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut seen = Vec::new();
+        for d in &report.diagnostics {
+            let (hook, source) = d.message.split_once(' ').unwrap();
+            // An answer meant for another request would name another
+            // document than the one it was taken for.
+            assert_eq!(d.source.as_deref(), Some(source), "{d:?}");
+            seen.push(format!("{hook} {source}"));
+        }
+        assert_eq!(
+            seen,
+            [
+                "slow a.txt",
+                "slow b.txt",
+                "slow c.txt",
+                "fail a.txt",
+                "fail b.txt",
+                "fail c.txt"
+            ]
+        );
+        tokio::time::timeout(limit, session.stop()).await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

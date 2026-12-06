@@ -54,9 +54,9 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 
 | Path | What |
 |---|---|
-| `crates/runtime` | Starting, supervising and talking to plugins (`Plugins`, `PluginClient`, `PluginError`); the project's file discovery and `initialize` params. |
-| `crates/host` | The build pipeline, the cache (`.lsdocs-cache/`, `src/cache.rs`), id and link normalization (`src/normalize.rs`); runs plugins through `lsdocs-runtime`. |
-| `crates/cli` | The `lsdocs` binary (`build`, `serve`, `init`, hidden `plugin <name>`). End-to-end tests live here. |
+| `crates/runtime` | Starting, supervising and talking to plugins (`Plugins`, `PluginClient`, `PluginError`); the project's file discovery and `initialize` params; resolving what plugins define (`src/definitions.rs`); the hook graph built from plugins' declarations, printed by `lsdocs build --graph` (`src/graph.rs`). |
+| `crates/host` | The build pipeline, the cache (`.lsdocs-cache/`, `src/cache.rs`), id and link normalization (`src/normalize.rs`), the scheduler that runs hooks in the graph's order (`src/schedule.rs`); runs plugins through `lsdocs-runtime`. |
+| `crates/cli` | The `lsdocs` binary (`build` (`--graph` prints the hook order), `serve`, `init`, hidden `plugin <name>`). End-to-end tests live here. |
 | `tests/site` | The sample site the end-to-end snapshot test builds (`nur sample`, `nur snapshots`). |
 | `examples/plugins/txt-parser` | A plugin written from `spec/wire.md` alone (standard-library Python, no SDK); `crates/cli/tests/no_sdk_plugin.rs` builds a site with it. |
 | `ROADMAP.md`, `HISTORY.md` | The plan, open decisions, the core's and the organization's TODO list; the record of phases 0-9. |
