@@ -7,22 +7,22 @@
 //! tasks in a [`JoinSet`] and report back to it. Nothing waits inside a
 //! task for another task, so nothing can be left waiting on a barrier.
 //!
-//! - **Nodes.** Every project hook is a node, and so is every export some
-//!   hook reads (an export barrier). A node *fires* once: a project hook
-//!   by running, an export by being sent (`export`) to every plugin with a
-//!   hook that reads it.
+//! - **Nodes.** Every project hook is a node, and so is every collection
+//!   someone reads (a collection barrier). A node *fires* once: a project
+//!   hook by running, a collection by being sent (`collection`) to every
+//!   plugin that reads it, each reader's entries reduced to its shape.
 //! - **Walk.** Each document runs one hook at a time. Next it runs the
 //!   first of its hooks, in graph order, that is not done, whose
 //!   preceding hooks (those of the document's hooks that precede it in the
 //!   graph) are done, and whose gates have fired: every project hook that
-//!   precedes it and every export it reads. So a hook waiting for a gate
+//!   precedes it and every collection it reads. So a hook waiting for a gate
 //!   holds up only the hooks it precedes, not unrelated later ones. The
 //!   chosen hook runs if [`PluginClient::hook_wants`] the document as it
 //!   is now, and is skipped (done) if not. A document with nothing it can
 //!   run is parked until a node fires.
 //! - **Latches.** A node fires once every node it comes after has fired
 //!   and every document is done with the document hooks it waits for (for
-//!   a project hook, those preceding it; for an export, its writers). Each
+//!   a project hook, those preceding it; for a collection, its writers). Each
 //!   document keeps a count per node of those still to do and is counted
 //!   off the node when it reaches zero; the node counts the documents not
 //!   yet counted off.
@@ -38,14 +38,16 @@
 //! - **Errors.** The first error a task returns stops the loop; dropping
 //!   the [`JoinSet`] aborts every task still running.
 //!
-//! An export's writers are the hooks that name it in `writes`; a hook
-//! writing `any` writes no export. Document hooks' values are merged into a map from document source to
-//! value; a project hook writing the export gives the whole value.
+//! A collection's writers are the hooks that name it in `writes`. Their
+//! entries are stamped and checked as they arrive ([`entries::stamp`]) and
+//! ordered by the writing hook's graph position, then document order, then
+//! result order. Collections a renderer writes, and `files`, are not sent
+//! in the run before render: their entries go back to the caller.
 //!
 //! The order of the output does not depend on timing: each document only
 //! changes on its own walk, related hooks in graph order (unrelated ones
-//! touch different data, so their order does not show); export maps are
-//! keyed by source; diagnostics are gathered by (graph position, document) and
+//! touch different data, so their order does not show); entries are
+//! ordered by keys that do not depend on timing; diagnostics are gathered by (graph position, document) and
 //! sorted; generated documents follow the parsed ones in the order of the
 //! hooks that made them; and link targets and generated documents'
 //! normalization only see the documents of generating hooks that precede
@@ -57,24 +59,29 @@ use std::sync::Arc;
 
 use lsdocs_protocol::doctree::{Document, Value};
 use lsdocs_protocol::{
-    Data, Diagnostic, HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult,
-    OutputFile, RenderedPage, Scope, Severity, Stage,
+    Data, Diagnostic, Entries, Entry, FILES, HookDocumentParams, HookDocumentResult,
+    HookProjectParams, HookProjectResult, PAGES, Scope, Severity, Stage,
 };
-use lsdocs_runtime::graph::{BuildGraph, HookRef, PAGES};
+use lsdocs_runtime::collections::{CollectionPlan, HookOrRender};
+use lsdocs_runtime::graph::{BuildGraph, HookRef};
 use lsdocs_runtime::{PluginClient, Plugins, default_concurrency};
 use tokio::task::JoinSet;
 
 use crate::cache::{self, Cache};
+use crate::entries::{self, Writer};
 use crate::{BuildReport, HostError, add_dependencies, is_safe_output_path, normalize};
 
-/// What the pre-render hooks exported, for [`run_assemble`].
+/// What the pre-render hooks wrote, for render and [`run_assemble`].
 #[derive(Debug, Default)]
 pub(crate) struct Exported {
-    /// Every export sent, by name, with a digest of its value (empty
-    /// without a cache).
-    exports: BTreeMap<String, Vec<u8>>,
-    /// Every `export` request sent: the plugin's index and the export's
-    /// name.
+    /// Every collection sent, by name, with a digest of its entries
+    /// (empty without a cache).
+    pub(crate) sent: BTreeMap<String, Vec<u8>>,
+    /// The entries of collections not sent before render (`files`, and
+    /// those a renderer writes), in order.
+    pub(crate) held: BTreeMap<String, Vec<Entry>>,
+    /// Every `collection` request sent: the plugin's index and the
+    /// collection's name.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) delivered: Vec<(usize, String)>,
 }
@@ -100,91 +107,46 @@ pub(crate) async fn run_pre_render(
     let mut docs: Vec<DocState> = std::mem::take(&mut run.docs);
     docs.sort_by_key(|d| d.key);
     documents.extend(docs.into_iter().filter_map(|d| d.document));
-    run.diagnostics.sort_by_key(|(key, _)| *key);
-    for (_, diagnostics) in std::mem::take(&mut run.diagnostics) {
-        report.diagnostics.extend(diagnostics);
-    }
-    add_dependencies(report, root, &run.dependencies);
-    let exports = run
-        .nodes
-        .iter()
-        .filter_map(|n| match &n.kind {
-            NodeKind::Export(name) => Some((name.clone(), n.digest.clone())),
-            NodeKind::Project(_) => None,
-        })
-        .collect();
+    run.finish(report, root);
+    let (sent, held) = run.collections();
     Ok(Exported {
-        exports,
+        sent,
+        held,
         delivered: run.delivered,
     })
 }
 
-/// Runs the `assemble` hooks with the `pages` export, after render, and
-/// returns the files they made. Files are taken from the renderer's
-/// hooks first (plugin index `renderer`), then in config order; a file
-/// whose path is not safe or is in `taken` is dropped with an error.
-/// `taken` gets every path kept.
-#[allow(clippy::too_many_arguments)]
+/// Runs the `assemble` hooks after render with the collections the host
+/// provides (`pages`, and those a renderer wrote), and returns the
+/// entries of the collections the host reads (`files`).
 pub(crate) async fn run_assemble(
     plugins: &Plugins,
-    pages: Vec<RenderedPage>,
+    provide: BTreeMap<String, Vec<Entry>>,
     exported: &Exported,
-    renderer: Option<usize>,
-    taken: &mut HashSet<String>,
     cache: &Option<Arc<Cache>>,
     report: &mut BuildReport,
     root: &Path,
-) -> Result<Vec<OutputFile>, HostError> {
-    let pages = serde_json::to_value(&pages)
-        .map_err(|e| HostError::Internal(format!("cannot encode the pages: {e}")))?;
+) -> Result<BTreeMap<String, Vec<Entry>>, HostError> {
     let mut provided: BTreeMap<String, Provided> = exported
-        .exports
+        .sent
         .iter()
         .map(|(name, digest)| (name.clone(), Provided::Sent(digest.clone())))
         .collect();
-    provided.insert(PAGES.into(), Provided::Send(Arc::new(pages)));
+    for (name, entries) in provide {
+        provided.insert(name, Provided::Send(entries));
+    }
     let mut run = Run::new(plugins, cache, true, provided);
     run.drive().await?;
-    add_dependencies(report, root, &run.dependencies);
-
-    let clients = plugins.clients();
-    let mut results = std::mem::take(&mut run.project_results);
-    results.sort_by_key(|(h, _)| run.rank[h]);
-    let order = renderer
-        .into_iter()
-        .chain((0..clients.len()).filter(|&p| Some(p) != renderer));
-    let mut files = Vec::new();
-    for plugin in order {
-        for (_, result) in results.iter_mut().filter(|(h, _)| h.plugin == plugin) {
-            report
-                .diagnostics
-                .extend(std::mem::take(&mut result.diagnostics));
-            for file in std::mem::take(&mut result.files) {
-                if !is_safe_output_path(&file.path) || !taken.insert(file.path.clone()) {
-                    report.diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        message: format!(
-                            "plugin `{}` returned an output file with an invalid or taken path `{}`",
-                            clients[plugin].name(),
-                            file.path
-                        ),
-                        ..Diagnostic::default()
-                    });
-                    continue;
-                }
-                files.push(file);
-            }
-        }
-    }
-    Ok(files)
+    run.finish(report, root);
+    Ok(run.collections().1)
 }
 
-/// An export the host already has when a run starts.
+/// A collection the host already has when a run starts.
 enum Provided {
     /// Sent in an earlier run; its digest.
     Sent(Vec<u8>),
     /// To send at the start of this run.
-    Send(Arc<Value>),
+    Send(Vec<Entry>),
 }
 
 /// Where a diagnostic sorts: the hook's graph position, then the
@@ -203,7 +165,7 @@ enum Fire {
 #[derive(Debug)]
 enum NodeKind {
     Project(HookRef),
-    Export(String),
+    Collection(String),
 }
 
 struct NodeState {
@@ -216,18 +178,16 @@ struct NodeState {
     /// Documents not yet past them.
     remaining: usize,
     state: Fire,
-    /// An export's writers.
+    /// A collection's writers.
     writers: HashSet<HookRef>,
-    /// The project hook that declares writing the export, if any: it
-    /// gives the whole value (`null` if it does not return it).
-    project_writer: Option<HookRef>,
-    /// An export's values from document hooks, by source.
-    values: BTreeMap<String, Value>,
-    /// An export's value from its project-hook writer.
-    whole: Option<Value>,
-    /// An export the host provides.
+    /// A collection's entries so far, with their sort keys.
+    entries: Vec<(Key, Entry)>,
+    /// A collection that is not sent in this run: its entries go back to
+    /// the caller.
+    held: bool,
+    /// A collection the host provides.
     provided: Option<Provided>,
-    /// With a cache: an export's value digest, or a project hook's result
+    /// With a cache: a collection's digest, or a project hook's result
     /// digest.
     digest: Vec<u8>,
 }
@@ -241,9 +201,8 @@ impl NodeState {
             remaining: 0,
             state: Fire::Waiting,
             writers: HashSet::new(),
-            project_writer: None,
-            values: BTreeMap::new(),
-            whole: None,
+            entries: Vec::new(),
+            held: false,
             provided: None,
             digest: Vec::new(),
         }
@@ -300,6 +259,7 @@ enum Done {
 struct Run<'a> {
     clients: &'a [Arc<PluginClient>],
     graph: &'a BuildGraph,
+    plan: &'a CollectionPlan,
     cache: Option<Arc<Cache>>,
     /// Whether this is the `assemble` run (no documents; project results
     /// are kept for the caller).
@@ -309,7 +269,7 @@ struct Run<'a> {
     /// This run's document hooks, in graph order.
     doc_hooks: Vec<HookRef>,
     nodes: Vec<NodeState>,
-    exports: HashMap<String, usize>,
+    collections: HashMap<String, usize>,
     /// For each document hook, the nodes that must fire before it runs.
     gates: Vec<Vec<usize>>,
     templates: Vec<Template>,
@@ -332,16 +292,14 @@ struct Run<'a> {
     link_sources: HashMap<usize, Arc<BTreeSet<String>>>,
     diagnostics: Vec<(Key, Vec<Diagnostic>)>,
     dependencies: Vec<String>,
-    project_results: Vec<(HookRef, HookProjectResult)>,
     delivered: Vec<(usize, String)>,
     tasks: JoinSet<Result<Done, HostError>>,
 }
 
-/// Whether `list` names the export `name`.
-fn names_export(list: Option<&Vec<Data>>, name: &str) -> bool {
-    list.into_iter()
-        .flatten()
-        .any(|d| matches!(d, Data::Export(x) if x == name))
+/// Whether `list` names the collection `name`.
+fn names_collection(list: &[Data], name: &str) -> bool {
+    list.iter()
+        .any(|d| matches!(d, Data::Collection(c) if c.name == name))
 }
 
 impl<'a> Run<'a> {
@@ -374,47 +332,35 @@ impl<'a> Run<'a> {
             }
         }
 
-        // Exports: every name some hook (of any stage) reads.
-        let read_anywhere: BTreeSet<String> = graph
-            .order
-            .iter()
-            .flat_map(|&h| graph.decl(h).reads.iter().flatten())
-            .filter_map(|d| match d {
-                Data::Export(x) => Some(x.clone()),
-                _ => None,
-            })
+        // Collections: every one someone reads. Those a renderer writes
+        // (complete only after render) and `files` are held before render.
+        let plan = plugins.collections();
+        let names: BTreeSet<String> = plan
+            .collections
+            .keys()
+            .filter(|name| plan.is_read(name))
+            .cloned()
             .chain(provided.keys().cloned())
             .collect();
-        let mut exports = HashMap::new();
-        for name in read_anywhere {
-            let mut node = NodeState::new(NodeKind::Export(name.clone()), doc_hooks.len());
+        let mut collections = HashMap::new();
+        for name in names {
+            let mut node = NodeState::new(NodeKind::Collection(name.clone()), doc_hooks.len());
             if let Some(p) = provided.remove(&name) {
                 node.provided = Some(p);
             } else {
-                if name == PAGES && !assemble {
+                let rendered = plan.collections[&name]
+                    .writers
+                    .iter()
+                    .any(|(w, _)| matches!(w, HookOrRender::Render(_)));
+                if name == PAGES || (assemble && rendered) {
                     continue;
                 }
-                let readers: Vec<HookRef> = hooks
+                node.held = name == FILES || rendered;
+                node.writers = hooks
                     .iter()
                     .copied()
-                    .filter(|&h| names_export(graph.decl(h).reads.as_ref(), &name))
+                    .filter(|&h| names_collection(&graph.decl(h).writes, &name))
                     .collect();
-                // Only a hook that names the export in `writes` writes
-                // it; a hook writing `any` does not. The graph has already
-                // refused mixed or several project writers.
-                let writers: Vec<HookRef> = hooks
-                    .iter()
-                    .copied()
-                    .filter(|&h| names_export(graph.decl(h).writes.as_ref(), &name))
-                    .collect();
-                if writers.is_empty() && readers.is_empty() {
-                    continue;
-                }
-                node.project_writer = writers
-                    .iter()
-                    .copied()
-                    .find(|h| graph.decl(*h).scope == Scope::Project);
-                node.writers = writers.into_iter().collect();
                 for (i, h) in doc_hooks.iter().enumerate() {
                     node.latch[i] = node.writers.contains(h);
                 }
@@ -424,11 +370,11 @@ impl<'a> Run<'a> {
                     }
                 }
             }
-            exports.insert(name, nodes.len());
+            collections.insert(name, nodes.len());
             nodes.push(node);
         }
 
-        // Project hooks wait for the project hooks before them, the exports
+        // Project hooks wait for the project hooks before them, the collections
         // they read and every document past the document hooks before them.
         for &(n, q) in &projects {
             let mut preds: Vec<usize> = projects
@@ -437,9 +383,9 @@ impl<'a> Run<'a> {
                 .map(|&(m, _)| m)
                 .collect();
             preds.extend(
-                exports
+                collections
                     .iter()
-                    .filter(|(name, _)| names_export(graph.decl(q).reads.as_ref(), name))
+                    .filter(|(name, _)| names_collection(&graph.decl(q).reads, name))
                     .map(|(_, &m)| m),
             );
             preds.sort_unstable();
@@ -458,9 +404,9 @@ impl<'a> Run<'a> {
                     .map(|&(n, _)| n)
                     .collect();
                 gates.extend(
-                    exports
+                    collections
                         .iter()
-                        .filter(|(name, _)| names_export(graph.decl(h).reads.as_ref(), name))
+                        .filter(|(name, _)| names_collection(&graph.decl(h).reads, name))
                         .map(|(_, &n)| n),
                 );
                 gates.sort_unstable();
@@ -471,12 +417,13 @@ impl<'a> Run<'a> {
         Self {
             clients: plugins.clients(),
             graph,
+            plan,
             cache: cache.clone(),
             assemble,
             rank,
             doc_hooks,
             nodes,
-            exports,
+            collections,
             gates,
             templates: Vec::new(),
             template_of: HashMap::new(),
@@ -491,7 +438,6 @@ impl<'a> Run<'a> {
             link_sources: HashMap::new(),
             diagnostics: Vec::new(),
             dependencies: Vec::new(),
-            project_results: Vec::new(),
             delivered: Vec::new(),
             tasks: JoinSet::new(),
         }
@@ -596,7 +542,7 @@ impl<'a> Run<'a> {
                 }
                 Done::Project { node, result } => self.project_done(node, result)?,
                 Done::Delivered { node, to } => {
-                    if let NodeKind::Export(name) = &self.nodes[node].kind {
+                    if let NodeKind::Collection(name) = &self.nodes[node].kind {
                         self.delivered
                             .extend(to.into_iter().map(|p| (p, name.clone())));
                     }
@@ -612,7 +558,7 @@ impl<'a> Run<'a> {
             .filter(|n| n.state != Fire::Fired)
             .map(|n| match &n.kind {
                 NodeKind::Project(h) => self.graph.label(*h),
-                NodeKind::Export(x) => format!("export `{x}`"),
+                NodeKind::Collection(x) => format!("collection `{x}`"),
             })
             .collect();
         let waiting = self.docs.iter().filter(|d| !d.finished).count();
@@ -708,7 +654,7 @@ impl<'a> Run<'a> {
     }
 
     /// The digests a document hook's cache key covers besides the
-    /// document: each export it reads, and each earlier project hook of
+    /// document: each collection it reads, and each earlier project hook of
     /// its own plugin (whose result the plugin may keep and use, such as
     /// the documents it generated).
     fn key_extra(&self, h: HookRef, hi: usize) -> Vec<u8> {
@@ -719,7 +665,7 @@ impl<'a> Run<'a> {
         for &n in &self.gates[hi] {
             let node = &self.nodes[n];
             let counts = match node.kind {
-                NodeKind::Export(_) => true,
+                NodeKind::Collection(_) => true,
                 NodeKind::Project(q) => q.plugin == h.plugin,
             };
             if counts {
@@ -802,23 +748,14 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        for (name, value) in result.exports {
-            match self.exports.get(&name) {
-                Some(&n) if self.nodes[n].writers.contains(&h) => {
-                    self.nodes[n].values.insert(source.clone(), value);
-                }
-                _ => tracing::debug!(
-                    "hook {} exported `{name}`, which it does not write or no hook reads",
-                    self.graph.label(h)
-                ),
-            }
-        }
+        let key = (self.rank[&h], self.docs[d].key);
+        self.gather(h, Some(&source), key, result.entries);
         let writes_links = self
             .graph
             .decl(h)
-            .writes()
+            .writes
             .iter()
-            .any(|d| matches!(d, Data::Any(_)) || matches!(d, Data::Node(k) if k == "link"));
+            .any(|d| matches!(d, Data::Node(k) if k == "link" || k == "*"));
         if writes_links {
             let sources = self.link_sources(hi);
             normalize::link_targets(&mut document, &sources);
@@ -892,9 +829,9 @@ impl<'a> Run<'a> {
                 self.spawn_project(n, q);
                 Ok(())
             }
-            NodeKind::Export(name) => {
+            NodeKind::Collection(name) => {
                 let name = name.clone();
-                self.send_export(n, name)
+                self.send_collection(n, name)
             }
         }
     }
@@ -902,20 +839,18 @@ impl<'a> Run<'a> {
     fn spawn_project(&mut self, n: usize, q: HookRef) {
         let decl = self.graph.decl(q);
         let id = decl.id.clone();
-        // A hook reading `any` may read what no key covers.
-        let cacheable = !decl.reads().iter().any(|d| matches!(d, Data::Any(_)));
         let parts: Vec<&[u8]> = self.nodes[n]
             .preds
             .iter()
             .filter(|&&p| {
-                matches!(&self.nodes[p].kind, NodeKind::Export(x) if names_export(decl.reads.as_ref(), x))
+                matches!(&self.nodes[p].kind, NodeKind::Collection(x) if names_collection(&decl.reads, x))
             })
             .map(|&p| self.nodes[p].digest.as_slice())
             .collect();
         let phase = format!("hook/project {id}");
         let client = Arc::clone(&self.clients[q.plugin]);
         let key = match &self.cache {
-            Some(cache) if cacheable => {
+            Some(cache) => {
                 let mut all: Vec<&[u8]> = vec![phase.as_bytes()];
                 all.extend(parts);
                 cache.key(&client, "hook/project", &all)
@@ -938,28 +873,23 @@ impl<'a> Run<'a> {
     fn project_done(&mut self, n: usize, mut result: HookProjectResult) -> Result<(), HostError> {
         let NodeKind::Project(q) = self.nodes[n].kind else {
             return Err(HostError::Internal(
-                "an export answered as a project hook".into(),
+                "a collection answered as a project hook".into(),
             ));
         };
         let rank = self.rank[&q];
         if self.cache.is_some() {
-            self.nodes[n].digest = cache::digest(&(&result.exports, &result.documents));
+            self.nodes[n].digest = cache::digest(&(&result.entries, &result.documents));
         }
-        for (name, value) in std::mem::take(&mut result.exports) {
-            match self.exports.get(&name) {
-                Some(&x) if self.nodes[x].project_writer == Some(q) => {
-                    self.nodes[x].whole = Some(value);
-                }
-                _ => tracing::debug!(
-                    "hook {} exported `{name}`, which it does not write or no hook reads",
-                    self.graph.label(q)
-                ),
-            }
-        }
+        let entries = std::mem::take(&mut result.entries);
+        self.gather(q, None, (rank, (0, 0)), entries);
         self.dependencies
             .extend(std::mem::take(&mut result.dependencies));
         let documents = std::mem::take(&mut result.documents);
         let first_new = self.docs.len();
+        if !result.diagnostics.is_empty() {
+            self.diagnostics
+                .push(((rank, (usize::MAX, 0), 0), result.diagnostics));
+        }
         if self.assemble {
             if !documents.is_empty() {
                 tracing::warn!(
@@ -967,18 +897,7 @@ impl<'a> Run<'a> {
                     self.graph.label(q)
                 );
             }
-            self.project_results.push((q, result));
         } else {
-            if !result.files.is_empty() {
-                tracing::warn!(
-                    "hook {} returned output files before render; they are ignored",
-                    self.graph.label(q)
-                );
-            }
-            if !result.diagnostics.is_empty() {
-                self.diagnostics
-                    .push(((rank, (usize::MAX, 0), 0), result.diagnostics));
-            }
             self.add_generated(q, documents)?;
         }
         self.fired(n)?;
@@ -1035,48 +954,128 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Sends the export of node `n` to every plugin with a hook that
-    /// reads it and has not been sent it.
-    fn send_export(&mut self, n: usize, name: String) -> Result<(), HostError> {
+    /// Stamps the entries hook `h` wrote (on the document `source`, for a
+    /// document hook) and adds them to their collections, sorting by
+    /// `key` and then result order.
+    fn gather(
+        &mut self,
+        h: HookRef,
+        source: Option<&str>,
+        key: (usize, (usize, usize)),
+        written: Entries,
+    ) {
+        if written.is_empty() {
+            return;
+        }
+        let client = &self.clients[h.plugin];
+        let label = self.graph.label(h);
+        let writer = Writer {
+            who: HookOrRender::Hook(h),
+            label: &label,
+            from: client.plugin_name(),
+            stash: client.stash(),
+            source,
+        };
+        let mut problems = Vec::new();
+        let stamped = entries::stamp(self.plan, &writer, written, &mut problems);
+        if !problems.is_empty() {
+            self.diagnostics.push(((key.0, key.1, 1), problems));
+        }
+        for (i, (name, entry)) in stamped.into_iter().enumerate() {
+            if let Some(&n) = self.collections.get(&name)
+                && self.nodes[n].writers.contains(&h)
+            {
+                self.nodes[n].entries.push(((key.0, key.1, i), entry));
+            }
+        }
+    }
+
+    /// Sends the collection of node `n` to every plugin that reads it and
+    /// has not been sent it, each reduced to the shape its plugin's first
+    /// reader declared. A held collection is not sent.
+    fn send_collection(&mut self, n: usize, name: String) -> Result<(), HostError> {
         let node = &mut self.nodes[n];
-        let value = match node.provided.take() {
+        let entries = match node.provided.take() {
             Some(Provided::Sent(digest)) => {
                 node.digest = digest;
                 return self.fired(n);
             }
-            Some(Provided::Send(value)) => value,
-            None => Arc::new(match node.whole.take() {
-                Some(whole) => whole,
-                None if node.project_writer.is_some() => Value::Null,
-                None => Value::Object(std::mem::take(&mut node.values).into_iter().collect()),
-            }),
+            Some(Provided::Send(entries)) => entries,
+            None => {
+                node.entries.sort_by_key(|(key, _)| *key);
+                node.entries.iter().map(|(_, e)| e.clone()).collect()
+            }
         };
         if self.cache.is_some() {
-            node.digest = cache::digest(&*value);
+            node.digest = entries::digest(&entries);
         }
-        let to: Vec<usize> = (0..self.clients.len())
-            .filter(|&p| {
-                self.graph.order.iter().any(|h| {
-                    h.plugin == p && names_export(self.graph.decl(*h).reads.as_ref(), &name)
-                })
-            })
-            .collect();
+        if node.held {
+            return self.fired(n);
+        }
+        let mut to: Vec<(usize, &lsdocs_protocol::Shape)> = Vec::new();
+        if let Some(info) = self.plan.collections.get(&name) {
+            for (who, shape) in &info.readers {
+                let p = match who {
+                    HookOrRender::Hook(h) => h.plugin,
+                    HookOrRender::Render(p) => *p,
+                };
+                if !to.iter().any(|(q, _)| *q == p) {
+                    to.push((p, shape));
+                }
+            }
+        }
         if to.is_empty() {
             return self.fired(n);
         }
-        let clients: Vec<Arc<PluginClient>> =
-            to.iter().map(|&p| Arc::clone(&self.clients[p])).collect();
-        tracing::debug!("export `{name}` to {} plugin(s)", to.len());
+        let sends: Vec<(Arc<PluginClient>, Vec<Entry>)> = to
+            .iter()
+            .map(|&(p, shape)| {
+                (
+                    Arc::clone(&self.clients[p]),
+                    entries::project(&entries, shape),
+                )
+            })
+            .collect();
+        let to: Vec<usize> = to.into_iter().map(|(p, _)| p).collect();
+        tracing::debug!("collection `{name}` to {} plugin(s)", to.len());
         self.tasks.spawn(async move {
-            futures_util::future::try_join_all(
-                clients
-                    .iter()
-                    .map(|client| client.send_export(&name, Arc::clone(&value))),
-            )
+            futures_util::future::try_join_all(sends.into_iter().map(|(client, entries)| {
+                let name = name.clone();
+                async move { client.send_collection(&name, entries).await }
+            }))
             .await?;
             Ok(Done::Delivered { node: n, to })
         });
         Ok(())
+    }
+
+    /// Reports the run's diagnostics (sorted) and dependencies.
+    fn finish(&mut self, report: &mut BuildReport, root: &Path) {
+        self.diagnostics.sort_by_key(|(key, _)| *key);
+        for (_, diagnostics) in std::mem::take(&mut self.diagnostics) {
+            report.diagnostics.extend(diagnostics);
+        }
+        add_dependencies(report, root, &self.dependencies);
+    }
+
+    /// The digests of the collections sent in this run, and the entries
+    /// of those held, in order.
+    fn collections(&mut self) -> (BTreeMap<String, Vec<u8>>, BTreeMap<String, Vec<Entry>>) {
+        let mut sent = BTreeMap::new();
+        let mut held = BTreeMap::new();
+        for node in &mut self.nodes {
+            let NodeKind::Collection(name) = &node.kind else {
+                continue;
+            };
+            if node.held {
+                node.entries.sort_by_key(|(key, _)| *key);
+                let entries = std::mem::take(&mut node.entries);
+                held.insert(name.clone(), entries.into_iter().map(|(_, e)| e).collect());
+            } else {
+                sent.insert(name.clone(), node.digest.clone());
+            }
+        }
+        (sent, held)
     }
 
     /// Marks node `n` fired and moves on the documents waiting for it.

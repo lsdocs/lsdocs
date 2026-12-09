@@ -38,19 +38,21 @@
 //! order, so the output and the order of diagnostics do not depend on
 //! timing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lsdocs_config::Config;
-use lsdocs_protocol::doctree::{Document, Value};
+use lsdocs_protocol::doctree::Document;
 use lsdocs_protocol::{
-    Diagnostic, ParseParams, ParseResult, ProgramInfo, RenderParams, RenderedPage, Severity, Syntax,
+    Diagnostic, Entry, FILES, FileContent, FileEntry, PAGES, ParseParams, ParseResult, ProgramInfo,
+    RenderParams, RenderedPage, Severity, Syntax,
 };
 
 mod cache;
+mod entries;
 mod manifest;
 mod normalize;
 mod schedule;
@@ -330,7 +332,7 @@ impl Session {
         options: &BuildOptions,
     ) -> Result<Self, HostError> {
         let files = discover(&root.join(&config.source_dir))?;
-        let init = initialize_params(&config, root, files, host_info());
+        let init = init_params(&config, root, files);
         let plugins = {
             let _phase = Phase::start("start", format_args!("{} plugin(s)", config.plugins.len()));
             Plugins::start(&config, init, root, builtins).await?
@@ -356,7 +358,7 @@ impl Session {
         let files = discover(&self.root.join(&self.config.source_dir))?;
         if files != self.plugins.init().project.files {
             tracing::info!("source files added or removed; restarting plugins");
-            let init = initialize_params(&self.config, &self.root, files, host_info());
+            let init = init_params(&self.config, &self.root, files);
             let _phase = Phase::start(
                 "start",
                 format_args!("{} plugin(s)", self.config.plugins.len()),
@@ -438,6 +440,22 @@ fn host_info() -> ProgramInfo {
         name: "lsdocs".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     }
+}
+
+/// The `initialize` params for the project, with the stash root under the
+/// cache directory (each plugin gets a directory in it).
+fn init_params(
+    config: &Config,
+    root: &Path,
+    files: Vec<String>,
+) -> lsdocs_protocol::InitializeParams {
+    let mut init = initialize_params(config, root, files, host_info());
+    let stash = cache::dir(root).join("stash");
+    init.stash = std::path::absolute(&stash)
+        .unwrap_or(stash)
+        .to_string_lossy()
+        .into_owned();
+    init
 }
 
 async fn run_pipeline(
@@ -567,7 +585,8 @@ async fn run_pipeline(
     // References no plugin resolved show their text, with a warning (on
     // cached results too: this runs on the documents as they are now).
     for document in &mut documents {
-        let missing = normalize::pending_references(document);
+        let mut missing = normalize::pending_references(document);
+        missing.extend(normalize::unhandled_syntax(document));
         let source = document.source.clone();
         add_diagnostics(&mut report, &source, missing);
     }
@@ -575,18 +594,14 @@ async fn run_pipeline(
     // Render, documents in parallel.
     let mut outputs: Vec<(String, Vec<u8>)> = Vec::new();
     let phase = Phase::start("render", format_args!("{} document(s)", documents.len()));
-    let graph = set.graph();
-    // Metadata and render `data` are only kept if a hook reads `pages`.
-    let wants_pages = graph.order.iter().any(|&h| {
-        graph
-            .decl(h)
-            .reads
-            .iter()
-            .flatten()
-            .any(|d| matches!(d, lsdocs_protocol::Data::Export(x) if x == "pages"))
-    });
-    let mut renderer_index = None;
+    let plan = set.collections();
+    // Metadata is only kept if a hook reads `pages`.
+    let wants_pages = plan.is_read(PAGES);
     let mut pages = Vec::new();
+    // What renders wrote, by collection, in document order.
+    let mut rendered: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+    // Who takes each output path, for clashes.
+    let mut owners: HashMap<String, String> = HashMap::new();
     if !documents.is_empty() {
         let (index, renderer, render) = plugins
             .iter()
@@ -596,16 +611,26 @@ async fn run_pipeline(
                 (!render.formats.is_empty()).then_some((i, p, render))
             })
             .ok_or(HostError::NoRenderer)?;
-        renderer_index = Some(index);
         let format = render.formats[0].clone();
+        // A render's cache key covers the collections the renderer reads.
+        let mut extra = format.clone().into_bytes();
+        for item in &render.reads {
+            if let lsdocs_protocol::Data::Collection(c) = item
+                && let Some(digest) = exported.sent.get(&c.name)
+            {
+                extra.extend_from_slice(digest);
+            }
+        }
         let results = in_parallel(documents, {
             let renderer = Arc::clone(renderer);
             let format = format.clone();
             let cache = cache.clone();
+            let extra = Arc::new(extra);
             move |document: Document| {
                 let renderer = Arc::clone(&renderer);
                 let format = format.clone();
                 let cache = cache.clone();
+                let extra = Arc::clone(&extra);
                 async move {
                     let source = document.source.clone();
                     let metadata = if wants_pages {
@@ -613,13 +638,7 @@ async fn run_pipeline(
                     } else {
                         Default::default()
                     };
-                    let key = cache::document_key(
-                        &cache,
-                        &renderer,
-                        "render",
-                        &document,
-                        format.as_bytes(),
-                    );
+                    let key = cache::document_key(&cache, &renderer, "render", &document, &extra);
                     if let Some(result) = cache::get(&cache, &key) {
                         tracing::trace!("render: {source} (cached)");
                         return Ok::<_, HostError>((source, metadata, result));
@@ -632,53 +651,117 @@ async fn run_pipeline(
             }
         })
         .await;
+        let label = format!("{}/render", renderer.name());
         for result in results {
-            let (source, metadata, result) = result?;
+            let (source, metadata, mut result) = result?;
             add_diagnostics(&mut report, &source, result.diagnostics);
+            let writer = entries::Writer {
+                who: lsdocs_runtime::collections::HookOrRender::Render(index),
+                label: &label,
+                from: renderer.plugin_name(),
+                stash: renderer.stash(),
+                source: Some(&source),
+            };
+            let mut problems = Vec::new();
+            let written = std::mem::take(&mut result.entries);
+            for (name, entry) in entries::stamp(plan, &writer, written, &mut problems) {
+                rendered.entry(name).or_default().push(entry);
+            }
+            report.diagnostics.extend(problems);
             let stem = match source.rsplit_once('.') {
                 Some((stem, _)) if !stem.is_empty() && !stem.ends_with('/') => stem,
                 _ => &source,
             };
             let path = format!("{stem}.{}", result.extension);
+            owners.insert(
+                path.clone(),
+                format!("{} (the page of `{source}`)", renderer.name()),
+            );
             outputs.push((path.clone(), result.output));
-            pages.push(RenderedPage {
-                source,
-                path,
-                metadata,
-                // Kept only for `pages`, like the metadata.
-                data: if wants_pages {
-                    result.data
-                } else {
-                    Value::Null
-                },
-            });
+            if wants_pages {
+                pages.push(RenderedPage {
+                    source,
+                    path,
+                    metadata,
+                });
+            }
             report.documents += 1;
         }
     }
     drop(phase);
 
-    // The assemble hooks: files made from every rendered page. A path is
-    // taken by a page, an asset, or an earlier plugin's file.
+    // The assemble hooks: given `pages` and the collections renderers
+    // wrote, after the entries hooks wrote to them before render.
     let phase = Phase::start("assemble", format_args!("{} page(s)", pages.len()));
-    let mut taken: std::collections::HashSet<String> = outputs
-        .iter()
-        .map(|(path, _)| path.clone())
-        .chain(assets.iter().cloned())
-        .collect();
-    let files = schedule::run_assemble(
-        set,
-        pages,
-        &exported,
-        renderer_index,
-        &mut taken,
-        &cache,
-        &mut report,
-        root,
-    )
-    .await?;
-    outputs.extend(files.into_iter().map(|f| (f.path, f.output)));
-
+    let mut held = exported.held.clone();
+    for (name, entries) in rendered {
+        held.entry(name).or_default().extend(entries);
+    }
+    let mut files = held.remove(FILES).unwrap_or_default();
+    if wants_pages {
+        let mut entries = Vec::with_capacity(pages.len());
+        for page in &pages {
+            let value = serde_json::to_value(page)
+                .map_err(|e| HostError::Internal(format!("cannot encode the pages: {e}")))?;
+            entries.push(Entry {
+                from: "lsdocs".into(),
+                source: Some(page.source.clone()),
+                value,
+            });
+        }
+        held.insert(PAGES.into(), entries);
+    }
+    let mut assembled =
+        schedule::run_assemble(set, held, &exported, &cache, &mut report, root).await?;
+    files.extend(assembled.remove(FILES).unwrap_or_default());
     drop(phase);
+
+    // `files`: every entry, after the pages and copied files. A path taken
+    // twice is an error.
+    for rel in &assets {
+        owners.insert(rel.clone(), format!("the copied file `{rel}`"));
+    }
+    for entry in files {
+        let file: FileEntry = match serde_json::from_value(entry.value) {
+            Ok(file) => file,
+            Err(e) => {
+                return Err(HostError::Internal(format!(
+                    "a `files` entry from `{}` passed its shape check but is not a file: {e}",
+                    entry.from
+                )));
+            }
+        };
+        let writer = format!("`{}`", entry.from);
+        if let Some(earlier) = owners.get(&file.path) {
+            report.diagnostics.push(Diagnostic {
+                severity: Severity::Error,
+                message: format!("`{}` is written by both {earlier} and {writer}", file.path),
+                code: Some("output-path-clash".into()),
+                ..Diagnostic::default()
+            });
+            continue;
+        }
+        let bytes = match file.content {
+            FileContent::Bytes(bytes) => bytes,
+            FileContent::Stash(path) => match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    report.diagnostics.push(Diagnostic {
+                        severity: Severity::Error,
+                        message: format!(
+                            "cannot read `{path}`, which {writer} wrote for `{}`: {e}",
+                            file.path
+                        ),
+                        code: Some("file-unreadable".into()),
+                        ..Diagnostic::default()
+                    });
+                    continue;
+                }
+            },
+        };
+        owners.insert(file.path.clone(), writer);
+        outputs.push((file.path, bytes));
+    }
 
     // Write what changed, then delete what the last build (of this session,
     // or the one the output manifest records) wrote but this one did not.
