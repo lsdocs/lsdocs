@@ -171,4 +171,91 @@ mod tests {
         );
         assert_eq!(value["b"]["stash"], "y");
     }
+
+    /// A plan with one hook `p/w` writing `c` as `writes`, read by `p/r`.
+    fn plan(writes: Value) -> CollectionPlan {
+        use lsdocs_protocol::{CollectionItem, Data, HookDecl, Scope, Stage};
+        use lsdocs_runtime::graph::PluginHooks;
+        let item = |shape: Value| {
+            vec![Data::Collection(CollectionItem {
+                name: "c".into(),
+                shape: serde_json::from_value(shape).unwrap(),
+            })]
+        };
+        let hook = |id: &str, reads, writes| HookDecl {
+            id: id.into(),
+            scope: Scope::Project,
+            stage: Stage::Decorate,
+            reads,
+            writes,
+            before: vec![],
+            after: vec![],
+        };
+        let plugins = [PluginHooks {
+            name: "p".into(),
+            config_name: "p".into(),
+            hooks: vec![
+                hook("w", vec![], item(writes)),
+                hook("r", item(json!("any")), vec![]),
+            ],
+            render: None,
+        }];
+        lsdocs_runtime::collections::plan_collections(&plugins).unwrap()
+    }
+
+    fn writer() -> Writer<'static> {
+        Writer {
+            who: HookOrRender::Hook(lsdocs_runtime::graph::HookRef { plugin: 0, hook: 0 }),
+            label: "p/w",
+            from: "p",
+            stash: Path::new("/s"),
+            source: Some("a.md"),
+        }
+    }
+
+    #[test]
+    fn undeclared_entries_are_dropped_with_a_warning() {
+        let mut diagnostics = Vec::new();
+        let entries = Entries::from([("other".to_owned(), vec![json!(1)])]);
+        let stamped = stamp(
+            &plan(json!("integer")),
+            &writer(),
+            entries,
+            &mut diagnostics,
+        );
+        assert!(stamped.is_empty());
+        assert_eq!(diagnostics[0].code.as_deref(), Some("undeclared-entry"));
+        assert_eq!(
+            diagnostics[0].message,
+            "p/w wrote to `other` without declaring it"
+        );
+    }
+
+    #[test]
+    fn misshapen_entries_are_dropped_with_a_warning() {
+        let mut diagnostics = Vec::new();
+        let entries = Entries::from([("c".to_owned(), vec![json!("x"), json!(2)])]);
+        let stamped = stamp(
+            &plan(json!("integer")),
+            &writer(),
+            entries,
+            &mut diagnostics,
+        );
+        assert_eq!(stamped.len(), 1);
+        let (name, entry) = &stamped[0];
+        assert_eq!((name.as_str(), &entry.value), ("c", &json!(2)));
+        assert_eq!(
+            (entry.from.as_str(), entry.source.as_deref()),
+            ("p", Some("a.md"))
+        );
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code.as_deref(), Some("entry-shape"));
+        assert!(
+            diagnostics[0]
+                .message
+                .starts_with("p/w wrote an entry to `c` that does not fit its shape: "),
+            "{}",
+            diagnostics[0].message
+        );
+    }
 }

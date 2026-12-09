@@ -442,7 +442,7 @@ mod tests {
             Some(LinkTarget {
                 document: document.map(Into::into),
                 anchor: anchor.map(Into::into),
-                label: None,
+                ..LinkTarget::default()
             })
         };
         assert_eq!(
@@ -493,7 +493,7 @@ mod tests {
         let resolved = Some(LinkTarget {
             document: Some("b.rst".into()),
             anchor: Some("x".into()),
-            label: None,
+            ..LinkTarget::default()
         });
         assert_eq!(targets, [resolved, label]);
     }

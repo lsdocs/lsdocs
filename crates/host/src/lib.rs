@@ -918,10 +918,12 @@ mod tests {
     /// A parser and renderer for `.txt` files, and output-files plugins.
     mod files {
         use lsdocs_plugin_sdk::protocol::{
-            OutputFile, ParseParams, ParseResult, RenderParams, RenderResult, RenderedPage, Stage,
+            Builtins, Data, FileContent, FileEntry, ParseParams, ParseResult, RenderParams,
+            RenderResult, RenderedPage, Stage,
         };
         use lsdocs_plugin_sdk::{
-            Context, Hook, Parser, Plugin, PluginResult, ProjectOutput, Renderer, RunProject, Whole,
+            Collection, Context, Hook, Parser, Plugin, PluginResult, ProjectOutput, Renderer,
+            RunProject,
         };
 
         pub struct Txt;
@@ -929,6 +931,9 @@ mod tests {
         impl Parser for Txt {
             fn extensions(&self) -> Vec<String> {
                 vec!["txt".into()]
+            }
+            fn builtins(&self) -> Builtins {
+                Builtins::default()
             }
             async fn parse(&self, params: ParseParams, _: &Context) -> PluginResult<ParseResult> {
                 Ok(ParseResult {
@@ -951,16 +956,73 @@ mod tests {
             }
         }
 
-        /// [`Txt`], also writing `sitemap.xml` ("1 renderer") after
-        /// rendering.
-        pub fn txt_sitemap() -> Plugin {
-            files("txt-sitemap", "sitemap.xml", "renderer")
-                .parser(Txt)
-                .renderer(Txt)
+        /// The collection a decorate hook writes and [`AssetsTxt`] reads.
+        pub const ASSETS: Collection<String> = Collection::new("html-assets");
+
+        /// [`Txt`], rendering the `html-assets` entries as each page.
+        pub struct AssetsTxt;
+
+        impl Renderer for AssetsTxt {
+            fn formats(&self) -> Vec<String> {
+                vec!["txt".into()]
+            }
+            fn reads(&self) -> Vec<Data> {
+                vec![ASSETS.data()]
+            }
+            async fn render(&self, _: RenderParams, ctx: &Context) -> PluginResult<RenderResult> {
+                let assets = ctx.entries(&ASSETS)?;
+                let list: Vec<&str> = assets.iter().map(|e| e.value.as_str()).collect();
+                Ok(RenderResult {
+                    output: list.join(",").into_bytes(),
+                    extension: "txt".into(),
+                    ..RenderResult::default()
+                })
+            }
+        }
+
+        /// Writes `style.css` to `html-assets` before render.
+        pub struct Css;
+
+        impl RunProject for Css {
+            async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+                out.add(&ASSETS, "style.css".to_owned())
+            }
+        }
+
+        pub fn txt_assets() -> Plugin {
+            Plugin::new("txt", "0").parser(Txt).renderer(AssetsTxt)
+        }
+
+        pub fn css() -> Plugin {
+            Plugin::new("css", "0").hook(Hook::project("css", Stage::Decorate).writes(&ASSETS), Css)
+        }
+
+        /// Writes `early.txt` from a decorate hook.
+        pub struct Early;
+
+        impl RunProject for Early {
+            async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+                out.add(
+                    &FILES,
+                    FileEntry {
+                        path: "early.txt".into(),
+                        content: FileContent::Bytes(b"early".to_vec()),
+                    },
+                )
+            }
+        }
+
+        pub fn early() -> Plugin {
+            Plugin::new("early", "0").hook(
+                Hook::project("early", Stage::Decorate).writes(&FILES),
+                Early,
+            )
         }
 
         /// The pages rendered, which the `files` hook reads.
-        const PAGES: Whole<Vec<RenderedPage>> = Whole::new("pages");
+        const PAGES: Collection<RenderedPage> = Collection::new("pages");
+        /// The files the host writes.
+        const FILES: Collection<FileEntry> = Collection::new("files");
 
         /// Writes `path` with the number of pages as its content, plus
         /// `tag`.
@@ -968,12 +1030,16 @@ mod tests {
 
         impl RunProject for Files {
             async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-                let pages = ctx.read(&PAGES)?;
-                out.file(OutputFile {
-                    path: self.0.into(),
-                    output: format!("{} {}", pages.len(), self.1).into_bytes(),
-                });
-                Ok(())
+                let pages = ctx.entries(&PAGES)?;
+                out.add(
+                    &FILES,
+                    FileEntry {
+                        path: self.0.into(),
+                        content: FileContent::Bytes(
+                            format!("{} {}", pages.len(), self.1).into_bytes(),
+                        ),
+                    },
+                )
             }
         }
 
@@ -982,8 +1048,8 @@ mod tests {
         pub fn files(name: &str, path: &'static str, tag: &'static str) -> Plugin {
             Plugin::new(name, "0").hook(
                 Hook::project("files", Stage::Assemble)
-                    .reads_export(&PAGES)
-                    .writes_nothing(),
+                    .reads(&PAGES)
+                    .writes(&FILES),
                 Files(path, tag),
             )
         }
@@ -1041,7 +1107,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_plugins_writing_one_output_file_is_an_error() {
+    async fn files_path_clash_names_both_writers() {
         let builtins = Builtins::new()
             .with("txt", files::txt)
             .with("one", || files::files("one", "sitemap.xml", "one"))
@@ -1056,26 +1122,24 @@ mod tests {
             .filter(|d| d.severity == Severity::Error)
             .collect();
         assert_eq!(errors.len(), 1, "{:?}", report.diagnostics);
-        assert!(errors[0].message.contains("`two`"), "{}", errors[0].message);
-        assert!(
-            errors[0].message.contains("sitemap.xml"),
-            "{}",
-            errors[0].message
+        assert_eq!(
+            errors[0].message,
+            "`sitemap.xml` is written by both `one` and `two`"
         );
+        assert_eq!(errors[0].code.as_deref(), Some("output-path-clash"));
     }
 
     #[tokio::test]
-    async fn the_renderer_writes_its_files_first() {
-        // Listed after an output-files plugin returning the same path, the
-        // renderer still goes first (as the protocol says); the other
-        // plugin's file is the one refused.
+    async fn a_files_entry_on_a_page_path_is_a_clash() {
+        // The renderer's pages are placed first: a `files` entry on a
+        // page's path is the one refused.
         let builtins = Builtins::new()
-            .with("one", || files::files("one", "sitemap.xml", "one"))
-            .with("txt", files::txt_sitemap);
+            .with("one", || files::files("one", "a.txt", "one"))
+            .with("txt", files::txt);
         let (root, report) = build_txt("renderer-first", builtins, &["one", "txt"]).await;
-        let written = std::fs::read_to_string(root.join("out/sitemap.xml")).unwrap();
+        let written = std::fs::read_to_string(root.join("out/a.txt")).unwrap();
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(written, "1 renderer");
+        assert_eq!(written, "page");
         let errors: Vec<_> = report
             .diagnostics
             .iter()
@@ -1083,6 +1147,31 @@ mod tests {
             .collect();
         assert_eq!(errors.len(), 1, "{:?}", report.diagnostics);
         assert!(errors[0].message.contains("`one`"), "{}", errors[0].message);
+        assert!(errors[0].message.contains("page"), "{}", errors[0].message);
+    }
+
+    #[tokio::test]
+    async fn files_from_a_decorate_hook_are_written() {
+        let builtins = Builtins::new()
+            .with("txt", files::txt)
+            .with("early", files::early);
+        let (root, report) = build_txt("early-files", builtins, &["txt", "early"]).await;
+        let written = std::fs::read_to_string(root.join("out/early.txt")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(written, "early");
+    }
+
+    #[tokio::test]
+    async fn renderer_reads_a_collection() {
+        let builtins = Builtins::new()
+            .with("txt", files::txt_assets)
+            .with("css", files::css);
+        let (root, report) = build_txt("render-reads", builtins, &["txt", "css"]).await;
+        let written = std::fs::read_to_string(root.join("out/a.txt")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(written, "style.css");
     }
 
     /// A Python interpreter: `LSDOCS_PYTHON`, else `python3` or `python`.
