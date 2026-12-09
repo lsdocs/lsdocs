@@ -1,0 +1,361 @@
+//! Planning collections: who reads and writes each one, with which shape.
+//!
+//! [`plan_collections`] checks at startup that every writer's shape
+//! provides every reader's (see "Shapes" in the wire spec), that no hook
+//! misuses the host's collections, and warns of collections nobody reads.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use lsdocs_protocol::shape::{self, Mismatch};
+use lsdocs_protocol::{Data, FILES, PAGES, Shape, Stage, files_shape, pages_shape};
+
+use crate::graph::{HookRef, PluginHooks};
+
+/// A hook, or a plugin's renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HookOrRender {
+    /// A hook.
+    Hook(HookRef),
+    /// The renderer of the plugin at this config index.
+    Render(usize),
+}
+
+/// The readers and writers of one collection, each with its shape.
+#[derive(Debug, Clone, Default)]
+pub struct CollectionInfo {
+    /// Who reads it, in config order.
+    pub readers: Vec<(HookOrRender, Shape)>,
+    /// Who writes it, in config order.
+    pub writers: Vec<(HookOrRender, Shape)>,
+}
+
+/// Every collection a configured plugin reads or writes.
+#[derive(Debug, Clone, Default)]
+pub struct CollectionPlan {
+    /// By name. The host's `pages` and `files` appear only if a plugin
+    /// names them; the host's own side is not listed.
+    pub collections: BTreeMap<String, CollectionInfo>,
+    /// Warnings for the log: collections with writers and no reader.
+    pub warnings: Vec<String>,
+}
+
+impl CollectionPlan {
+    /// Whether anyone reads `name` (`files` always counts as read).
+    pub fn is_read(&self, name: &str) -> bool {
+        name == FILES
+            || self
+                .collections
+                .get(name)
+                .is_some_and(|c| !c.readers.is_empty())
+    }
+
+    /// The shape `who` declared for writing `name`, if it did.
+    pub fn writer_shape(&self, name: &str, who: HookOrRender) -> Option<&Shape> {
+        let info = self.collections.get(name)?;
+        info.writers.iter().find(|(w, _)| *w == who).map(|(_, s)| s)
+    }
+}
+
+/// Why the collections cannot be planned. Every one is a startup error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CollectionError {
+    /// A writer's shape does not provide a reader's.
+    Mismatch {
+        /// The collection.
+        name: String,
+        /// The writing hook or renderer.
+        writer: String,
+        /// The reading hook or renderer.
+        reader: String,
+        /// Where and why.
+        mismatch: Mismatch,
+    },
+    /// A hook or renderer writes `pages`, reads it outside `assemble`, or
+    /// reads `files`.
+    Reserved {
+        /// The collection.
+        name: String,
+        /// The hook or renderer.
+        hook: String,
+    },
+}
+
+impl fmt::Display for CollectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mismatch {
+                name,
+                writer,
+                reader,
+                mismatch,
+            } => write!(
+                f,
+                "{writer} writes collection `{name}` in a shape that does not provide what \
+                 {reader} reads: {mismatch}"
+            ),
+            Self::Reserved { name, hook } if name == PAGES => write!(
+                f,
+                "{hook} uses collection `{PAGES}` wrongly: the host writes it after render, \
+                 and only assemble hooks read it"
+            ),
+            Self::Reserved { name, hook } => write!(
+                f,
+                "{hook} reads collection `{name}`, which only the host reads"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CollectionError {}
+
+/// `"<config name>/<hook id>"` or `"<config name>/render"`.
+pub fn label(plugins: &[PluginHooks], who: HookOrRender) -> String {
+    match who {
+        HookOrRender::Hook(h) => format!(
+            "{}/{}",
+            plugins[h.plugin].config_name, plugins[h.plugin].hooks[h.hook].id
+        ),
+        HookOrRender::Render(p) => format!("{}/render", plugins[p].config_name),
+    }
+}
+
+/// Plans the collections of every configured plugin (in config order).
+///
+/// # Errors
+///
+/// [`CollectionError`] for a shape mismatch or a misuse of `pages` or
+/// `files`.
+pub fn plan_collections(plugins: &[PluginHooks]) -> Result<CollectionPlan, CollectionError> {
+    let mut plan = CollectionPlan::default();
+    let mut add = |name: &str, who: HookOrRender, shape: &Shape, writes: bool| {
+        let info = plan.collections.entry(name.to_owned()).or_default();
+        let list = if writes {
+            &mut info.writers
+        } else {
+            &mut info.readers
+        };
+        list.push((who, shape.clone()));
+    };
+    for (pi, pl) in plugins.iter().enumerate() {
+        for (hi, decl) in pl.hooks.iter().enumerate() {
+            let who = HookOrRender::Hook(HookRef {
+                plugin: pi,
+                hook: hi,
+            });
+            for (list, writes) in [(&decl.reads, false), (&decl.writes, true)] {
+                for item in list {
+                    if let Data::Collection(c) = item {
+                        let misuse = if c.name == PAGES {
+                            writes || decl.stage != Stage::Assemble
+                        } else {
+                            c.name == FILES && !writes
+                        };
+                        if misuse {
+                            return Err(CollectionError::Reserved {
+                                name: c.name.clone(),
+                                hook: label(plugins, who),
+                            });
+                        }
+                        add(&c.name, who, &c.shape, writes);
+                    }
+                }
+            }
+        }
+        if let Some((reads, writes)) = &pl.render {
+            let who = HookOrRender::Render(pi);
+            for (list, is_write) in [(reads, false), (writes, true)] {
+                for item in list {
+                    if let Data::Collection(c) = item {
+                        if c.name == PAGES || (c.name == FILES && !is_write) {
+                            return Err(CollectionError::Reserved {
+                                name: c.name.clone(),
+                                hook: label(plugins, who),
+                            });
+                        }
+                        add(&c.name, who, &c.shape, is_write);
+                    }
+                }
+            }
+        }
+    }
+
+    for (name, info) in &plan.collections {
+        let host_writer = (name == PAGES).then(pages_shape);
+        let host_reader = (name == FILES).then(files_shape);
+        let writers = info
+            .writers
+            .iter()
+            .map(|(w, s)| (label(plugins, *w), s))
+            .chain(host_writer.as_ref().map(|s| ("the host".to_owned(), s)));
+        for (writer, w_shape) in writers {
+            let readers = info
+                .readers
+                .iter()
+                .map(|(r, s)| (label(plugins, *r), s))
+                .chain(host_reader.as_ref().map(|s| ("the host".to_owned(), s)));
+            for (reader, r_shape) in readers {
+                if let Err(mismatch) = shape::provides(w_shape, r_shape) {
+                    return Err(CollectionError::Mismatch {
+                        name: name.clone(),
+                        writer,
+                        reader,
+                        mismatch,
+                    });
+                }
+            }
+        }
+        if name != FILES && info.readers.is_empty() {
+            let mut plugins_writing: Vec<&str> = info
+                .writers
+                .iter()
+                .map(|(w, _)| match w {
+                    HookOrRender::Hook(h) => plugins[h.plugin].config_name.as_str(),
+                    HookOrRender::Render(p) => plugins[*p].config_name.as_str(),
+                })
+                .collect();
+            plugins_writing.dedup();
+            plan.warnings.push(format!(
+                "{} writes `{name}`, which no configured plugin reads; its entries are dropped",
+                plugins_writing.join(", ")
+            ));
+        }
+    }
+    Ok(plan)
+}
+
+/// The collections plugin `plugin` (a config index) writes that no
+/// configured plugin reads, for its `initialized` notification.
+pub fn unread_for(plan: &CollectionPlan, plugin: usize) -> Vec<String> {
+    plan.collections
+        .iter()
+        .filter(|(name, info)| {
+            !plan.is_read(name)
+                && info.writers.iter().any(|(w, _)| match w {
+                    HookOrRender::Hook(h) => h.plugin == plugin,
+                    HookOrRender::Render(p) => *p == plugin,
+                })
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use lsdocs_protocol::{CollectionItem, CompoundShape, Field, HookDecl, NamedShape, Scope};
+
+    use super::*;
+
+    fn record(fields: &[&str]) -> Shape {
+        Shape::Compound(CompoundShape::Record(
+            fields
+                .iter()
+                .map(|&f| {
+                    (
+                        f.to_owned(),
+                        Field::Required(Shape::Named(NamedShape::String)),
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    fn c(name: &str, shape: Shape) -> Data {
+        Data::Collection(CollectionItem {
+            name: name.into(),
+            shape,
+        })
+    }
+
+    fn hook(id: &str, stage: Stage, reads: Vec<Data>, writes: Vec<Data>) -> HookDecl {
+        HookDecl {
+            id: id.into(),
+            scope: Scope::Project,
+            stage,
+            reads,
+            writes,
+            before: vec![],
+            after: vec![],
+        }
+    }
+
+    fn p(name: &str, hooks: Vec<HookDecl>) -> PluginHooks {
+        PluginHooks {
+            name: name.into(),
+            config_name: name.into(),
+            hooks,
+            render: None,
+        }
+    }
+
+    #[test]
+    fn mismatch_names_both_plugins_and_the_field() {
+        let w = hook(
+            "w",
+            Stage::Decorate,
+            vec![],
+            vec![c("a", record(&["path"]))],
+        );
+        let mut html = p("html", vec![]);
+        html.render = Some((vec![c("a", record(&["path", "kind"]))], vec![]));
+        let err = plan_collections(&[p("icons", vec![w]), html]).unwrap_err();
+        let CollectionError::Mismatch {
+            writer,
+            reader,
+            mismatch,
+            ..
+        } = &err
+        else {
+            unreachable!("{err}")
+        };
+        assert_eq!(
+            (writer.as_str(), reader.as_str()),
+            ("icons/w", "html/render")
+        );
+        assert_eq!(mismatch.path, "record.kind");
+    }
+
+    #[test]
+    fn unread_collection_warns_once() {
+        let w = |id| {
+            hook(
+                id,
+                Stage::Decorate,
+                vec![],
+                vec![c("html-assets", record(&["path"]))],
+            )
+        };
+        let plan = plan_collections(&[p("icons", vec![w("a"), w("b")])]).unwrap();
+        assert_eq!(
+            plan.warnings,
+            [
+                "icons writes `html-assets`, which no configured plugin reads; its entries are dropped"
+            ]
+        );
+        assert_eq!(unread_for(&plan, 0), ["html-assets"]);
+    }
+
+    #[test]
+    fn files_is_always_read() {
+        let w = hook("w", Stage::Decorate, vec![], vec![c(FILES, files_shape())]);
+        let plan = plan_collections(&[p("icons", vec![w])]).unwrap();
+        assert!(plan.warnings.is_empty());
+        assert!(unread_for(&plan, 0).is_empty());
+    }
+
+    #[test]
+    fn pages_is_reserved() {
+        let any = Shape::Named(NamedShape::Any);
+        let w = hook("w", Stage::Assemble, vec![], vec![c(PAGES, any.clone())]);
+        let err = plan_collections(&[p("x", vec![w])]).unwrap_err();
+        assert!(matches!(err, CollectionError::Reserved { .. }));
+        let early = hook("r", Stage::Decorate, vec![c(PAGES, any.clone())], vec![]);
+        plan_collections(&[p("x", vec![early])]).unwrap_err();
+        let files = hook("r", Stage::Assemble, vec![c(FILES, any.clone())], vec![]);
+        plan_collections(&[p("x", vec![files])]).unwrap_err();
+        let ok = hook("r", Stage::Assemble, vec![c(PAGES, pages_shape())], vec![]);
+        plan_collections(&[p("x", vec![ok])]).unwrap();
+    }
+}

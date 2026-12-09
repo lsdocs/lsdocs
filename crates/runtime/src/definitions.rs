@@ -1,16 +1,17 @@
 //! Resolving what plugins define.
 //!
-//! Every plugin declares node kinds, directives and roles. [`resolve`]
-//! merges them: a name defined twice is an error unless one of the
-//! definitions is an override (see "Definitions and overrides" in the wire
-//! spec).
+//! Parsers build in directives and roles; every plugin declares node
+//! kinds, directives and roles. [`resolve`] settles each name as "Definitions
+//! and overrides" in the wire spec says: built-ins are the base, plugin
+//! definitions apply in config order, and redefining an earlier name takes an
+//! override.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use lsdocs_config::DefinitionRef;
 use lsdocs_plugin_sdk::hooks::Kind;
-use lsdocs_protocol::{Defines, DirectiveSyntax, RoleSyntax, Syntax};
+use lsdocs_protocol::{Builtins, Defines, DirectiveSyntax, RoleSyntax, Syntax};
 
 /// The owner name of core node kinds.
 const CORE: &str = "lsdocs";
@@ -24,22 +25,64 @@ pub struct Definer<'a> {
     pub defines: &'a Defines,
     /// What the project marks as overrides for this plugin.
     pub overrides: &'a [DefinitionRef],
+    /// What the plugin's format builds in, if it is a parser.
+    pub builtins: Option<&'a Builtins>,
+}
+
+/// Where a definition came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// Built into these parsers (config names, in config order).
+    Builtin {
+        /// The parsers building the name in.
+        parsers: Vec<String>,
+    },
+    /// Defined by a plugin (its config name; `"lsdocs"` for core nodes).
+    Plugin(String),
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Builtin { parsers } => write!(f, "{} built-in", parsers.join(", ")),
+            Self::Plugin(name) => f.write_str(name),
+        }
+    }
+}
+
+/// One override that replaced an earlier definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replacement {
+    /// `"node"`, `"directive"` or `"role"`.
+    pub kind: &'static str,
+    /// The name redefined.
+    pub name: String,
+    /// Config name of the overriding plugin.
+    pub by: String,
+    /// The definition it replaced.
+    pub replaced: Origin,
+}
+
+impl fmt::Display for Replacement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} overrides `{}` ({})",
+            self.by, self.name, self.replaced
+        )
+    }
 }
 
 /// The merged definitions.
 #[derive(Debug, Clone, Default)]
 pub struct Resolved {
-    /// The directives and roles parsers are given.
+    /// The directives and roles plugins define, which parsers are given.
+    /// A built-in no plugin overrides is not among them.
     pub syntax: Syntax,
     /// Node kind -> config name of its owner (`"lsdocs"` for core kinds).
     pub node_owners: BTreeMap<String, String>,
-    /// Info lines: which override won.
-    pub notes: Vec<String>,
-    /// Debug lines: which override won where every definition is an
-    /// override of a node kind. Node kinds carry no attributes, so such
-    /// overrides (shared kinds like apidoc's `custom:api-item`) are by
-    /// design and change nothing.
-    pub quiet_notes: Vec<String>,
+    /// Every replacement, in config order; the host logs each at `info`.
+    pub replaced: Vec<Replacement>,
     /// Warnings: project `overrides` entries naming something the plugin
     /// does not define.
     pub unmatched: Vec<String>,
@@ -48,62 +91,65 @@ pub struct Resolved {
 /// Why definitions could not be merged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DefinitionError {
-    /// Two plugins define one name and neither overrides.
-    Duplicate {
-        /// `"node"`, `"directive"` or `"role"`.
-        kind: &'static str,
+    /// A plugin redefines an earlier name without an override.
+    Redefined {
         /// The name defined twice.
         name: String,
-        /// Config name of the first definer (`"lsdocs"` for core nodes).
-        first: String,
-        /// Config name of the second definer.
-        second: String,
+        /// `"node"`, `"directive"` or `"role"`.
+        kind: &'static str,
+        /// The earlier definition.
+        earlier: Origin,
+        /// Config name of the plugin redefining it.
+        later: String,
     },
 }
 
 impl fmt::Display for DefinitionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self::Duplicate {
-            kind,
+        let Self::Redefined {
             name,
-            first,
-            second,
+            kind,
+            earlier,
+            later,
         } = self;
-        if first == second {
+        if *earlier == Origin::Plugin(later.clone()) {
             return write!(
                 f,
-                "{kind} `{name}` is defined twice by `{first}`; mark one \
+                "{kind} `{name}` is defined twice by `{later}`; mark one \
                  definition as an override"
             );
         }
+        let earlier = match earlier {
+            Origin::Plugin(name) => format!("`{name}`"),
+            builtin @ Origin::Builtin { .. } => builtin.to_string(),
+        };
         write!(
             f,
-            "{kind} `{name}` is defined by both `{first}` and `{second}`; \
-             mark one definition as an override (`overrides` in the plugin's \
-             `[[plugins]]` entry)"
+            "{kind} `{name}` is defined by both {earlier} and `{later}`; mark \
+             `{later}`'s definition as an override (`override` in its \
+             definition, or `overrides` in its `[[plugins]]` entry)"
         )
     }
 }
 
 impl std::error::Error for DefinitionError {}
 
-/// One definition of a name.
-struct Candidate<T> {
-    owner: usize,
-    /// Position in declaration order over all plugins.
-    seq: usize,
-    is_override: bool,
-    value: T,
+/// The current definition of a name.
+struct Current<T> {
+    origin: Origin,
+    /// Declaration order over all plugins, for plugin definitions.
+    seq: Option<usize>,
+    value: Option<T>,
 }
 
-/// Collects the definitions of one kind, by name, in config order.
-struct Collector<T> {
+/// Settles the definitions of one kind, by name.
+struct Layer<T> {
     kind: &'static str,
-    by_name: BTreeMap<String, Vec<Candidate<T>>>,
+    by_name: BTreeMap<String, Current<T>>,
     next: usize,
 }
 
-impl<T> Collector<T> {
+impl<T> Layer<T> {
     fn new(kind: &'static str) -> Self {
         Self {
             kind,
@@ -112,64 +158,88 @@ impl<T> Collector<T> {
         }
     }
 
-    fn add(&mut self, name: &str, owner: usize, is_override: bool, value: T) {
-        let candidate = Candidate {
-            owner,
-            seq: self.next,
-            is_override,
-            value,
-        };
-        self.next += 1;
-        self.by_name
-            .entry(name.to_owned())
-            .or_default()
-            .push(candidate);
+    /// Adds a base definition (a built-in or a core node).
+    fn base(&mut self, name: &str, origin: Origin) {
+        match self.by_name.get_mut(name) {
+            Some(Current {
+                origin: Origin::Builtin { parsers },
+                ..
+            }) => {
+                if let Origin::Builtin { parsers: more } = origin {
+                    parsers.extend(more);
+                }
+            }
+            _ => {
+                self.by_name.insert(
+                    name.to_owned(),
+                    Current {
+                        origin,
+                        seq: None,
+                        value: None,
+                    },
+                );
+            }
+        }
     }
 
-    /// Picks one definition per name. Returns the winners in declaration
-    /// order (config order of the plugin, then the order it listed them),
-    /// with the owner's index.
-    fn pick(
-        self,
-        owners: &[String],
-        notes: &mut Vec<String>,
-        quiet_notes: &mut Vec<String>,
-    ) -> Result<Vec<(usize, String, T)>, DefinitionError> {
-        let mut picked: Vec<(usize, usize, String, T)> = Vec::new();
-        for (name, mut candidates) in self.by_name {
-            let winner = match candidates.iter().rposition(|c| c.is_override) {
-                Some(at) => {
-                    if candidates.len() > 1 {
-                        let quiet = self.kind == "node" && candidates.iter().all(|c| c.is_override);
-                        let to = if quiet {
-                            &mut *quiet_notes
-                        } else {
-                            &mut *notes
-                        };
-                        to.push(format!(
-                            "{} `{name}`: the override from `{}` wins",
-                            self.kind, owners[candidates[at].owner]
-                        ));
-                    }
-                    candidates.swap_remove(at)
-                }
-                None if candidates.len() > 1 => {
-                    return Err(DefinitionError::Duplicate {
-                        kind: self.kind,
-                        first: owners[candidates[0].owner].clone(),
-                        second: owners[candidates[1].owner].clone(),
-                        name,
-                    });
-                }
-                None => candidates.swap_remove(0),
-            };
-            picked.push((winner.seq, winner.owner, name, winner.value));
+    /// Adds a plugin definition, in config order.
+    fn define(
+        &mut self,
+        name: &str,
+        by: &str,
+        is_override: bool,
+        value: T,
+        replaced: &mut Vec<Replacement>,
+    ) -> Result<(), DefinitionError> {
+        let seq = self.next;
+        self.next += 1;
+        let current = Current {
+            origin: Origin::Plugin(by.to_owned()),
+            seq: Some(seq),
+            value: Some(value),
+        };
+        if let Some(earlier) = self.by_name.insert(name.to_owned(), current) {
+            if !is_override {
+                return Err(DefinitionError::Redefined {
+                    name: name.to_owned(),
+                    kind: self.kind,
+                    earlier: earlier.origin,
+                    later: by.to_owned(),
+                });
+            }
+            replaced.push(Replacement {
+                kind: self.kind,
+                name: name.to_owned(),
+                by: by.to_owned(),
+                replaced: earlier.origin,
+            });
         }
-        picked.sort_by_key(|(seq, ..)| *seq);
-        Ok(picked
-            .into_iter()
-            .map(|(_, owner, name, value)| (owner, name, value))
-            .collect())
+        Ok(())
+    }
+
+    /// Every name with its owner.
+    fn owners(&self) -> BTreeMap<String, String> {
+        self.by_name
+            .iter()
+            .map(|(name, current)| {
+                let owner = match &current.origin {
+                    Origin::Plugin(p) => p.clone(),
+                    Origin::Builtin { parsers } => parsers.join(", "),
+                };
+                (name.clone(), owner)
+            })
+            .collect()
+    }
+
+    /// The plugin definitions that won, in declaration order.
+    fn winners(self) -> Vec<T> {
+        let mut won: Vec<_> = self
+            .by_name
+            .into_values()
+            .filter_map(|c| Some((c.seq?, c.value?)))
+            .collect();
+        won.sort_by_key(|(seq, _)| *seq);
+        won.into_iter().map(|(_, value)| value).collect()
     }
 }
 
@@ -177,88 +247,91 @@ impl<T> Collector<T> {
 ///
 /// # Errors
 ///
-/// [`DefinitionError::Duplicate`] when two definitions of one name clash and
-/// none is an override. Among overrides the last wins, and `notes` says so.
+/// [`DefinitionError::Redefined`] when a plugin redefines a built-in, a core
+/// node or an earlier plugin's definition without an override.
 pub fn resolve(definers: &[Definer]) -> Result<Resolved, DefinitionError> {
-    // Index 0 is the host, which owns the core node kinds.
-    let mut owners = vec![CORE.to_owned()];
-    owners.extend(definers.iter().map(|d| d.config_name.to_owned()));
-
-    let mut nodes = Collector::new("node");
+    let mut nodes: Layer<()> = Layer::new("node");
     for kind in Kind::ALL {
-        nodes.add(kind.name(), 0, false, ());
+        nodes.base(kind.name(), Origin::Plugin(CORE.to_owned()));
     }
-    let mut directives: Collector<DirectiveSyntax> = Collector::new("directive");
-    let mut roles: Collector<RoleSyntax> = Collector::new("role");
-    let mut unmatched = Vec::new();
+    let mut directives: Layer<DirectiveSyntax> = Layer::new("directive");
+    let mut roles: Layer<RoleSyntax> = Layer::new("role");
+    for definer in definers {
+        let Some(builtins) = definer.builtins else {
+            continue;
+        };
+        let origin = || Origin::Builtin {
+            parsers: vec![definer.config_name.to_owned()],
+        };
+        for directive in &builtins.directives {
+            directives.base(&directive.name, origin());
+        }
+        for role in &builtins.roles {
+            roles.base(&role.name, origin());
+        }
+    }
 
-    for (i, definer) in definers.iter().enumerate() {
-        let owner = i + 1;
+    let mut replaced = Vec::new();
+    let mut unmatched = Vec::new();
+    for definer in definers {
+        let by = definer.config_name;
         let marked = |wanted: &DefinitionRef| definer.overrides.contains(wanted);
         for node in &definer.defines.nodes {
-            let by_project = marked(&DefinitionRef::Node(node.name.clone()));
-            nodes.add(&node.name, owner, node.is_override || by_project, ());
+            let forced = marked(&DefinitionRef::Node(node.name.clone()));
+            nodes.define(
+                &node.name,
+                by,
+                node.is_override || forced,
+                (),
+                &mut replaced,
+            )?;
         }
         for directive in &definer.defines.directives {
             let name = &directive.syntax.name;
-            let by_project = marked(&DefinitionRef::Directive(name.clone()));
+            let forced = marked(&DefinitionRef::Directive(name.clone()));
             let value = directive.syntax.clone();
-            directives.add(name, owner, directive.is_override || by_project, value);
+            directives.define(
+                name,
+                by,
+                directive.is_override || forced,
+                value,
+                &mut replaced,
+            )?;
         }
         for role in &definer.defines.roles {
             let name = &role.syntax.name;
-            let by_project = marked(&DefinitionRef::Role(name.clone()));
+            let forced = marked(&DefinitionRef::Role(name.clone()));
             let value = role.syntax.clone();
-            roles.add(name, owner, role.is_override || by_project, value);
+            roles.define(name, by, role.is_override || forced, value, &mut replaced)?;
         }
         for reference in definer.overrides {
+            let defines = definer.defines;
             let (kind, name, defined) = match reference {
-                DefinitionRef::Node(n) => (
-                    "node",
-                    n,
-                    definer.defines.nodes.iter().any(|d| d.name == *n),
-                ),
+                DefinitionRef::Node(n) => ("node", n, defines.nodes.iter().any(|d| d.name == *n)),
                 DefinitionRef::Directive(n) => (
                     "directive",
                     n,
-                    definer
-                        .defines
-                        .directives
-                        .iter()
-                        .any(|d| d.syntax.name == *n),
+                    defines.directives.iter().any(|d| d.syntax.name == *n),
                 ),
-                DefinitionRef::Role(n) => (
-                    "role",
-                    n,
-                    definer.defines.roles.iter().any(|d| d.syntax.name == *n),
-                ),
+                DefinitionRef::Role(n) => {
+                    ("role", n, defines.roles.iter().any(|d| d.syntax.name == *n))
+                }
             };
             if !defined {
                 unmatched.push(format!(
-                    "plugin `{}` overrides {kind} `{name}`, which it does not define",
-                    definer.config_name
+                    "plugin `{by}` overrides {kind} `{name}`, which it does not define"
                 ));
             }
         }
     }
 
-    let mut notes = Vec::new();
-    let mut quiet_notes = Vec::new();
-    let node_owners = nodes
-        .pick(&owners, &mut notes, &mut quiet_notes)?
-        .into_iter()
-        .map(|(owner, name, ())| (name, owners[owner].clone()))
-        .collect();
-    let directives = directives.pick(&owners, &mut notes, &mut quiet_notes)?;
-    let roles = roles.pick(&owners, &mut notes, &mut quiet_notes)?;
     Ok(Resolved {
+        node_owners: nodes.owners(),
         syntax: Syntax {
-            directives: directives.into_iter().map(|(_, _, d)| d).collect(),
-            roles: roles.into_iter().map(|(_, _, r)| r).collect(),
+            directives: directives.winners(),
+            roles: roles.winners(),
         },
-        node_owners,
-        notes,
-        quiet_notes,
+        replaced,
         unmatched,
     })
 }
@@ -306,6 +379,28 @@ mod tests {
         }
     }
 
+    fn builtins(directives: &[&str], roles: &[&str]) -> Builtins {
+        Builtins {
+            directives: directives
+                .iter()
+                .map(|&name| DirectiveSyntax {
+                    name: name.into(),
+                    ..DirectiveSyntax::default()
+                })
+                .collect(),
+            roles: roles
+                .iter()
+                .map(|&name| RoleSyntax { name: name.into() })
+                .collect(),
+        }
+    }
+
+    static NOTHING: Defines = Defines {
+        nodes: Vec::new(),
+        directives: Vec::new(),
+        roles: Vec::new(),
+    };
+
     fn definer<'a>(
         name: &'a str,
         defines: &'a Defines,
@@ -315,25 +410,117 @@ mod tests {
             config_name: name,
             defines,
             overrides,
+            builtins: None,
+        }
+    }
+
+    fn parser<'a>(name: &'a str, builtins: &'a Builtins) -> Definer<'a> {
+        Definer {
+            config_name: name,
+            defines: &NOTHING,
+            overrides: &[],
+            builtins: Some(builtins),
         }
     }
 
     #[test]
-    fn duplicate_directive_is_an_error() {
+    fn redefining_a_builtin_without_override_is_an_error() {
+        let rst = builtins(&["note"], &[]);
+        let extras = defines_directive("note", false);
+        let err = resolve(&[parser("rst", &rst), definer("extras", &extras, &[])]).unwrap_err();
+        assert!(matches!(
+            err,
+            DefinitionError::Redefined { ref name, earlier: Origin::Builtin { .. }, ref later, .. }
+                if name == "note" && later == "extras"
+        ));
+        let message = err.to_string();
+        assert!(message.contains("rst built-in"), "{message}");
+    }
+
+    #[test]
+    fn override_of_one_parsers_builtin() {
+        let rst = builtins(&["note"], &[]);
+        let myst = Builtins::default();
+        let extras = defines_directive("note", true);
+        let r = resolve(&[
+            parser("rst", &rst),
+            parser("myst", &myst),
+            definer("extras", &extras, &[]),
+        ])
+        .unwrap();
+        assert_eq!(r.replaced.len(), 1);
+        assert_eq!(r.replaced[0].by, "extras");
+        assert_eq!(
+            r.replaced[0].to_string(),
+            "extras overrides `note` (rst built-in)"
+        );
+        assert!(r.syntax.directives.iter().any(|d| d.name == "note"));
+    }
+
+    #[test]
+    fn builtins_are_the_base_whatever_the_config_order() {
+        let rst = builtins(&["note"], &[]);
+        let extras = defines_directive("note", false);
+        let err = resolve(&[definer("extras", &extras, &[]), parser("rst", &rst)]).unwrap_err();
+        assert!(matches!(
+            err,
+            DefinitionError::Redefined {
+                earlier: Origin::Builtin { .. },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn two_parsers_building_in_one_name_is_not_a_clash() {
+        let rst = builtins(&["note"], &["ref"]);
+        let myst = builtins(&["note"], &["ref"]);
+        let r = resolve(&[parser("rst", &rst), parser("myst", &myst)]).unwrap();
+        assert!(r.syntax.directives.is_empty() && r.syntax.roles.is_empty());
+        let extras = defines_directive("note", true);
+        let r = resolve(&[
+            parser("rst", &rst),
+            parser("myst", &myst),
+            definer("extras", &extras, &[]),
+        ])
+        .unwrap();
+        assert_eq!(
+            r.replaced[0].to_string(),
+            "extras overrides `note` (rst, myst built-in)"
+        );
+    }
+
+    #[test]
+    fn project_forced_override_replaces_a_builtin() {
+        let rst = builtins(&["note"], &[]);
+        let extras = defines_directive("note", false);
+        let forced = [DefinitionRef::Directive("note".into())];
+        let r = resolve(&[parser("rst", &rst), definer("extras", &extras, &forced)]).unwrap();
+        assert_eq!(r.replaced.len(), 1);
+        assert!(r.unmatched.is_empty());
+    }
+
+    #[test]
+    fn redefining_an_earlier_plugin_is_an_error() {
         let (a, b) = (
             defines_directive("note", false),
             defines_directive("note", false),
         );
         let err = resolve(&[definer("first", &a, &[]), definer("second", &b, &[])]).unwrap_err();
-        let DefinitionError::Duplicate {
+        let DefinitionError::Redefined {
             kind,
             name,
-            first,
-            second,
+            earlier,
+            later,
         } = &err;
         assert_eq!(
-            (*kind, name.as_str(), first.as_str(), second.as_str()),
-            ("directive", "note", "first", "second")
+            (*kind, name.as_str(), earlier, later.as_str()),
+            (
+                "directive",
+                "note",
+                &Origin::Plugin("first".into()),
+                "second"
+            )
         );
         let message = err.to_string();
         assert!(
@@ -343,15 +530,22 @@ mod tests {
     }
 
     #[test]
-    fn override_flag_wins() {
-        let (a, b) = (
+    fn the_later_definition_needs_the_override() {
+        let (plain, flagged) = (
             defines_directive("note", false),
             defines_directive("note", true),
         );
-        let resolved = resolve(&[definer("first", &a, &[]), definer("second", &b, &[])]).unwrap();
+        let resolved = resolve(&[
+            definer("first", &plain, &[]),
+            definer("second", &flagged, &[]),
+        ])
+        .unwrap();
         assert_eq!(resolved.syntax.directives.len(), 1);
-        let other = resolve(&[definer("first", &b, &[]), definer("second", &a, &[])]).unwrap();
-        assert_eq!(other.syntax.directives.len(), 1);
+        resolve(&[
+            definer("first", &flagged, &[]),
+            definer("second", &plain, &[]),
+        ])
+        .unwrap_err();
     }
 
     #[test]
@@ -381,51 +575,40 @@ mod tests {
         .unwrap();
         assert_eq!(resolved.syntax.directives.len(), 1);
         assert_eq!(resolved.syntax.directives[0].required_arguments, 3);
-        assert!(
-            resolved
-                .notes
-                .iter()
-                .any(|n| n.contains("three") && n.contains("note")),
-            "{:?}",
-            resolved.notes
-        );
-    }
-
-    #[test]
-    fn shared_node_overrides_are_noted_quietly() {
-        let a = defines_node("custom:api-item", true);
-        let b = defines_node("custom:api-item", true);
-        let resolved = resolve(&[definer("py", &a, &[]), definer("ts", &b, &[])]).unwrap();
-        assert!(resolved.notes.is_empty(), "{:?}", resolved.notes);
-        assert_eq!(resolved.quiet_notes.len(), 1);
-        assert!(resolved.quiet_notes[0].contains("ts"));
-        // Overriding a core kind is still worth an info line.
-        let core = defines_node("admonition", true);
-        let resolved = resolve(&[definer("mine", &core, &[])]).unwrap();
-        assert_eq!(resolved.notes.len(), 1, "{:?}", resolved.notes);
+        let by: Vec<_> = resolved.replaced.iter().map(|r| r.by.as_str()).collect();
+        assert_eq!(by, ["two", "three"]);
     }
 
     #[test]
     fn redefining_a_core_node_needs_override() {
         let plain = defines_node("admonition", false);
         let err = resolve(&[definer("mine", &plain, &[])]).unwrap_err();
-        let DefinitionError::Duplicate {
+        let DefinitionError::Redefined {
             kind,
-            first,
-            second,
+            earlier,
+            later,
             ..
         } = &err;
         assert_eq!(
-            (*kind, first.as_str(), second.as_str()),
-            ("node", "lsdocs", "mine")
+            (*kind, earlier, later.as_str()),
+            ("node", &Origin::Plugin("lsdocs".into()), "mine")
         );
 
         let flagged = defines_node("admonition", true);
         let resolved = resolve(&[definer("mine", &flagged, &[])]).unwrap();
         assert_eq!(resolved.node_owners["admonition"], "mine");
+        assert_eq!(resolved.replaced.len(), 1);
 
         let by_project = [DefinitionRef::Node("admonition".into())];
         resolve(&[definer("mine", &plain, &by_project)]).unwrap();
+    }
+
+    #[test]
+    fn an_override_replacing_nothing_has_no_effect() {
+        let a = defines_node("custom:x", true);
+        let resolved = resolve(&[definer("mine", &a, &[])]).unwrap();
+        assert!(resolved.replaced.is_empty());
+        assert_eq!(resolved.node_owners["custom:x"], "mine");
     }
 
     #[test]
@@ -462,14 +645,11 @@ mod tests {
             roles: vec![role("py:*")],
             ..Defines::default()
         };
-        let b = Defines {
-            roles: vec![role("py:*")],
-            ..Defines::default()
-        };
+        let b = a.clone();
         let err = resolve(&[definer("a", &a, &[]), definer("b", &b, &[])]).unwrap_err();
         assert!(matches!(
             err,
-            DefinitionError::Duplicate { kind: "role", .. }
+            DefinitionError::Redefined { kind: "role", .. }
         ));
     }
 

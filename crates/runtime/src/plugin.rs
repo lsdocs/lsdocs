@@ -10,12 +10,11 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use lsdocs_config::{Command, Launch, Transport as TransportKind};
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Plugin};
 use lsdocs_protocol::doctree::Document;
-use lsdocs_protocol::doctree::Value;
 use lsdocs_protocol::{
-    Capabilities, Diagnostic, ExportParams, HookDecl, HookDocumentParams, HookDocumentResult,
-    HookProjectParams, HookProjectResult, HostParseParams, InitializeParams, LogLevel,
-    PROTOCOL_VERSION, ParseParams, ParseResult, RenderParams, RenderResult, Syntax, notification,
-    request,
+    Capabilities, CollectionParams, Data, Diagnostic, Entry, HookDecl, HookDocumentParams,
+    HookDocumentResult, HookProjectParams, HookProjectResult, HostParseParams, InitializeParams,
+    InitializedParams, LogLevel, PROTOCOL_VERSION, ParseParams, ParseResult, RenderParams,
+    RenderResult, Syntax, notification, request,
 };
 use lsdocs_rpc::transport::{Transport, pipe};
 use lsdocs_rpc::{Options, Peer, Router};
@@ -233,6 +232,10 @@ pub struct PluginClient {
     pub(crate) capabilities: Capabilities,
     /// The `files` globs from the project config, if any.
     files: Option<GlobSet>,
+    /// The plugin's stash directory.
+    stash: PathBuf,
+    /// Whether `initialized` was sent.
+    initialized: std::sync::atomic::AtomicBool,
     /// Limits phase requests in flight to the plugin's `max_concurrency`.
     permits: Semaphore,
     kind: Kind,
@@ -251,6 +254,12 @@ impl PluginClient {
         let files = compile_globs(&name, &entry.files)?;
         let mut init = init.clone();
         init.config.name = name.clone();
+        if !init.stash.is_empty() {
+            let stash = Path::new(&init.stash).join(&name);
+            std::fs::create_dir_all(&stash).map_err(|e| PluginError::io(&stash, e))?;
+            init.stash = stash.to_string_lossy().into_owned();
+        }
+        let stash_dir = PathBuf::from(&init.stash);
 
         let version;
         let plugin_name;
@@ -343,9 +352,6 @@ impl PluginClient {
                         ours: PROTOCOL_VERSION.to_owned(),
                     });
                 }
-                peer.notify::<notification::Initialized>(&())
-                    .await
-                    .map_err(|e| PluginError::handshake(&name, e.to_string()))?;
                 tracing::debug!(plugin = %name, remote = %result.plugin.name, version = %result.plugin.version, "plugin started");
                 version = result.plugin.version;
                 plugin_name = result.plugin.name;
@@ -382,6 +388,8 @@ impl PluginClient {
                 .collect(),
             capabilities,
             files,
+            stash: stash_dir,
+            initialized: std::sync::atomic::AtomicBool::new(false),
             permits: Semaphore::new(limit),
             kind,
         })
@@ -445,8 +453,21 @@ impl PluginClient {
         let Some(decl) = self.capabilities.hooks.iter().find(|h| h.id == hook) else {
             return false;
         };
-        let kinds = decl.node_filter();
-        kinds.is_empty() || doc.descendants().any(|n| kinds.contains(&&*n.kind()))
+        if decl
+            .reads
+            .iter()
+            .any(|d| matches!(d, Data::Node(k) if k == "*"))
+        {
+            return true;
+        }
+        let patterns = decl.node_filter();
+        patterns.is_empty()
+            || doc.descendants().any(|n| {
+                let kind = n.kind();
+                patterns
+                    .iter()
+                    .any(|p| lsdocs_protocol::kind_matches(p, &kind))
+            })
     }
 
     /// Parses a file (`parse`).
@@ -515,26 +536,61 @@ impl PluginClient {
         }
     }
 
-    /// Delivers the export `name` (`export`), once before the plugin's
-    /// first hook that reads it. The plugin keeps it for its hooks.
-    pub async fn send_export(&self, name: &str, value: Arc<Value>) -> Result<(), PluginError> {
-        let _permit = self.permits.acquire().await.ok();
-        let params = ExportParams {
-            name: name.to_owned(),
-            value: Arc::unwrap_or_clone(value),
-        };
-        let result = match &self.kind {
+    /// Sends `initialized`, once every plugin has started: `unread` holds
+    /// the collections the plugin writes that no configured plugin reads.
+    /// Only the first call sends it.
+    pub async fn initialized(&self, unread: Vec<String>) -> Result<(), PluginError> {
+        if self
+            .initialized
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        let params = InitializedParams { unread };
+        match &self.kind {
             Kind::InProcess { plugin, ctx } => {
-                plugin.export(params, ctx).await.map_err(|e| e.to_string())
+                plugin.initialized(params, ctx);
+                Ok(())
             }
             Kind::Remote { peer, .. } => peer
-                .request::<request::Export>(&params)
+                .notify::<notification::Initialized>(&params)
+                .await
+                .map_err(|e| PluginError::handshake(&self.name, e.to_string())),
+        }
+    }
+
+    /// The plugin's stash directory (empty if the host gave none).
+    pub fn stash(&self) -> &Path {
+        &self.stash
+    }
+
+    /// Delivers the collection `name` (`collection`), once before the
+    /// plugin's first hook or render that reads it. The plugin keeps it.
+    pub async fn send_collection(
+        &self,
+        name: &str,
+        entries: Vec<Entry>,
+    ) -> Result<(), PluginError> {
+        let _permit = self.permits.acquire().await.ok();
+        let params = CollectionParams {
+            name: name.to_owned(),
+            entries,
+        };
+        let result = match &self.kind {
+            Kind::InProcess { plugin, ctx } => plugin
+                .collection(params, ctx)
+                .await
+                .map_err(|e| e.to_string()),
+            Kind::Remote { peer, .. } => peer
+                .request::<request::Collection>(&params)
                 .await
                 .map_err(|e| e.to_string()),
         };
         match result {
             Ok(()) => Ok(()),
-            Err(message) => Err(self.failed("export", &format!("`{name}`"), message).await),
+            Err(message) => Err(self
+                .failed("collection", &format!("`{name}`"), message)
+                .await),
         }
     }
 

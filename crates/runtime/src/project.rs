@@ -43,6 +43,8 @@ pub fn initialize_params(
                 .unwrap_or_default(),
             name: String::new(),
         },
+        // The host sets the stash root; each plugin gets a directory in it.
+        stash: String::new(),
     }
 }
 
