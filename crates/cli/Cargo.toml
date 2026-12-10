@@ -35,6 +35,7 @@ lsdocs-host.workspace = true
 lsdocs-parser-markdown = { workspace = true, optional = true }
 lsdocs-parser-rst = { workspace = true, optional = true }
 lsdocs-plugin-sdk.workspace = true
+serde_json.workspace = true
 lsdocs-ext-links = { workspace = true, optional = true }
 lsdocs-ext-ref = { workspace = true, optional = true }
 lsdocs-render-html = { workspace = true, optional = true }
@@ -103,4 +104,3 @@ apidoc-clang = ["dep:lsdocs-apidoc-clang"]
 [dev-dependencies]
 insta.workspace = true
 lsdocs-ext-ref.workspace = true
-serde_json.workspace = true

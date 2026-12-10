@@ -124,3 +124,40 @@ fn sample_site_output() {
     }
     let _ = std::fs::remove_dir_all(&out);
 }
+
+#[test]
+fn shapes_lists_writers_readers_and_shapes() {
+    let config = sample_site().join("lsdocs.toml");
+    let output = Command::new(env!("CARGO_BIN_EXE_lsdocs"))
+        .args(["shapes", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains(
+            "nav-headings\n  writes: nav/headings \"string\"\n  reads:  nav/tree \"string\"\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("html-assets\n  reads:  html/render {\"record\":{\"kind\":{\"enum\":[\"css\",\"js\"]},\"path\":\"output-path\"}}\n"),
+        "{stdout}"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_lsdocs"))
+        .args(["shapes", "--rust", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("pub enum HtmlAssetsKind {\n    #[serde(rename = \"css\")]\n    Css,"),
+        "{stdout}"
+    );
+}

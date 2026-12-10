@@ -62,6 +62,8 @@ pub use normalize::slug;
 
 pub use lsdocs_runtime::Builtins;
 pub use lsdocs_runtime::config_dir;
+pub use lsdocs_protocol::shape;
+pub use lsdocs_runtime::{collections, graph};
 use lsdocs_runtime::{PluginError, Plugins, discover, initialize_params};
 
 /// A failure that stops the build.
@@ -421,6 +423,11 @@ impl Session {
     /// The hook graph the plugins' declarations gave.
     pub fn graph(&self) -> &lsdocs_runtime::graph::BuildGraph {
         self.plugins.graph()
+    }
+
+    /// Who reads and writes each collection, with their shapes.
+    pub fn collections(&self) -> &lsdocs_runtime::collections::CollectionPlan {
+        self.plugins.collections()
     }
 
     /// The configuration the session builds.

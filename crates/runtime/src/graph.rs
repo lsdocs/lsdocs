@@ -151,6 +151,11 @@ impl BuildGraph {
         self.reach[self.flat(a)][self.flat(b)]
     }
 
+    /// What each plugin declared, in config order.
+    pub fn plugins(&self) -> &[PluginHooks] {
+        &self.plugins
+    }
+
     /// `"<config name>/<id>"`.
     pub fn label(&self, h: HookRef) -> String {
         label(&self.plugins, h)
