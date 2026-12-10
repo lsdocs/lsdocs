@@ -60,11 +60,11 @@ mod schedule;
 pub use cache::DIR as CACHE_DIR;
 pub use normalize::slug;
 
+pub use lsdocs_protocol::shape;
 pub use lsdocs_runtime::Builtins;
 pub use lsdocs_runtime::config_dir;
-pub use lsdocs_protocol::shape;
-pub use lsdocs_runtime::{collections, graph};
 use lsdocs_runtime::{PluginError, Plugins, discover, initialize_params};
+pub use lsdocs_runtime::{collections, graph};
 
 /// A failure that stops the build.
 #[derive(Debug)]
