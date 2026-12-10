@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/lsdocs/lsdocs/compare/lsdocs/v0.1.0...lsdocs/v0.2.0) - 2026-12-10
+
+### Added
+
+- *(host)* [**breaking**] collections, typed syntax nodes and parser built-ins ([#52](https://github.com/lsdocs/lsdocs/pull/52))
+- *(host)* [**breaking**] schedule builds from the hook graph ([#45](https://github.com/lsdocs/lsdocs/pull/45))
+- *(cli)* add ext-ref and ext-links builtins ([#42](https://github.com/lsdocs/lsdocs/pull/42))
+- tell plugins the project's name and version ([#41](https://github.com/lsdocs/lsdocs/pull/41))
+- *(host)* report unresolved references; add build -W ([#38](https://github.com/lsdocs/lsdocs/pull/38))
+- *(host)* [**breaking**] lsdocs-runtime crate and plugin restart policy ([#31](https://github.com/lsdocs/lsdocs/pull/31))
+- *(host)* [**breaking**] protocol 1.0-rc.1: project info and named host/parse ([#28](https://github.com/lsdocs/lsdocs/pull/28))
+- *(serve)* restart the plugins when their settings files change ([#25](https://github.com/lsdocs/lsdocs/pull/25))
+- *(host)* prune what earlier builds wrote, across sessions ([#24](https://github.com/lsdocs/lsdocs/pull/24))
+- *(cli)* [**breaking**] a builtin per Markdown dialect (parser-pulldown-cmark, parser-myst) ([#21](https://github.com/lsdocs/lsdocs/pull/21))
+- *(cli)* log build progress and add key commands to serve ([#22](https://github.com/lsdocs/lsdocs/pull/22))
+
+### Fixed
+
+- *(host)* renderer's render/transform/all first; untitled misses keep text ([#43](https://github.com/lsdocs/lsdocs/pull/43))
+
+### Other
+
+- say "project" and "output" instead of a generic "site" ([#37](https://github.com/lsdocs/lsdocs/pull/37))
+- *(cli)* parsers hand text to each other (eval-rst, include :parser:) ([#29](https://github.com/lsdocs/lsdocs/pull/29))
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs/releases/tag/lsdocs/v0.1.0) - 2026-11-23
 
 ### Added
