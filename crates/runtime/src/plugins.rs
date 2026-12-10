@@ -169,6 +169,10 @@ impl Plugins {
                 }
             }
         }
+        if revived.is_empty() && result.is_ok() {
+            // All were alive: what they define and declare is unchanged.
+            return Ok(revived);
+        }
         // A revived plugin may define other things (or declare other hooks)
         // than it did before, so the definitions are resolved and the graph
         // built again from the running clients, before the error of a
