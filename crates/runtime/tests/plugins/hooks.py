@@ -1,7 +1,7 @@
 """A hook plugin written from the wire spec, using the codec and framing of
-examples/plugins/txt-parser: it keeps the values the host sends with
-`export` and echoes the `greeting` export from its `echo` document hook as
-the metadata key `echo`.
+examples/plugins/txt-parser: it keeps the entries the host sends with
+`collection` and echoes the first `greeting` entry's value from its `echo`
+document hook as the metadata key `echo`.
 
 With `--duplicate` it declares the hook `echo` twice, which the host must
 reject at `initialize`."""
@@ -18,11 +18,11 @@ ECHO = {
     "id": "echo",
     "scope": "document",
     "stage": "decorate",
-    "reads": [{"export": "greeting"}],
+    "reads": [{"collection": {"name": "greeting", "shape": "string"}}],
     "writes": [{"metadata": "echo"}],
 }
 
-exports = {}
+collections = {}
 
 
 def handle(method: str, params: list):
@@ -33,15 +33,16 @@ def handle(method: str, params: list):
             "plugin": {"name": "hooks", "version": "1.0.0"},
             "capabilities": {"hooks": hooks, "max_concurrency": 1},
         }
-    if method == "export":
+    if method == "collection":
         p = params[0]
-        exports[p["name"]] = p["value"]
+        collections[p["name"]] = p["entries"]
         return None
     if method == "hook/document":
         p = params[0]
         if p["hook"] != "echo":
             raise KeyError(method)
-        return {"metadata": {"echo": exports.get("greeting")}}
+        entries = collections.get("greeting") or [{"value": None}]
+        return {"metadata": {"echo": entries[0]["value"]}}
     if method == "shutdown":
         return None
     raise KeyError(method)

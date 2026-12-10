@@ -8,10 +8,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use lsdocs_protocol::{Data, HookDecl, Scope, Stage};
+use lsdocs_protocol::{Data, HookDecl, Scope, Stage, kind_matches};
 
-/// The export of rendered pages the host provides to `assemble` hooks.
-pub const PAGES: &str = "pages";
+pub use lsdocs_protocol::{FILES, PAGES};
 
 /// The hooks one configured plugin instance declared.
 #[derive(Debug, Clone)]
@@ -23,6 +22,9 @@ pub struct PluginHooks {
     pub config_name: String,
     /// The declared hooks, in the plugin's own order.
     pub hooks: Vec<HookDecl>,
+    /// If the plugin renders: the collections its renderer reads and
+    /// writes.
+    pub render: Option<(Vec<Data>, Vec<Data>)>,
 }
 
 /// A hook: the plugin's index in the configuration and the hook's index in
@@ -50,14 +52,22 @@ pub enum GraphError {
         /// The hooks on the cycle, in order.
         hooks: Vec<String>,
     },
-    /// A hook reads an export before a hook that writes it.
-    ExportReadBeforeWritten {
-        /// The export name.
-        export: String,
+    /// A hook reads a collection before a hook (or renderer) that writes
+    /// it.
+    CollectionReadBeforeWritten {
+        /// The collection.
+        name: String,
         /// The reading hook.
         reader: String,
-        /// The writing hook.
+        /// The writing hook or renderer.
         writer: String,
+    },
+    /// A renderer reads a collection an `assemble` hook writes.
+    RenderReadsAssemble {
+        /// The collection.
+        name: String,
+        /// The `assemble` hook writing it.
+        hook: String,
     },
     /// A `before` / `after` entry is not `<plugin>/<id>` or `<plugin>/*`.
     BadReference {
@@ -71,21 +81,6 @@ pub enum GraphError {
         /// The hook.
         hook: String,
     },
-    /// A hook writes the export `pages`, which the host provides, or reads
-    /// it outside the `assemble` stage, where it does not exist yet.
-    ReservedExport {
-        /// The hook.
-        hook: String,
-        /// Whether the hook writes it (else it reads it too early).
-        writes: bool,
-    },
-    /// An export written by a project hook and any other hook.
-    ExportWriters {
-        /// The export name.
-        export: String,
-        /// The writing hooks.
-        hooks: Vec<String>,
-    },
 }
 
 impl fmt::Display for GraphError {
@@ -98,13 +93,17 @@ impl fmt::Display for GraphError {
             Self::BeforeAfterCycle { hooks } => {
                 write!(f, "before/after cycle among hooks: {}", hooks.join(" -> "))
             }
-            Self::ExportReadBeforeWritten {
-                export,
+            Self::CollectionReadBeforeWritten {
+                name,
                 reader,
                 writer,
             } => write!(
                 f,
-                "hook {reader} reads export {export} but runs before {writer}, which writes it"
+                "hook {reader} reads collection `{name}` but runs before {writer}, which writes it"
+            ),
+            Self::RenderReadsAssemble { name, hook } => write!(
+                f,
+                "a renderer reads collection `{name}`, which the assemble hook {hook} writes after render"
             ),
             Self::BadReference { hook, reference } => write!(
                 f,
@@ -113,22 +112,6 @@ impl fmt::Display for GraphError {
             Self::ProjectAssembleScope { hook } => write!(
                 f,
                 "hook {hook} runs in the assemble stage, so its scope must be project"
-            ),
-            Self::ReservedExport { hook, writes: true } => write!(
-                f,
-                "hook {hook} writes the export {PAGES}, which the host provides"
-            ),
-            Self::ReservedExport {
-                hook,
-                writes: false,
-            } => write!(
-                f,
-                "hook {hook} reads the export {PAGES}, which only assemble hooks are given"
-            ),
-            Self::ExportWriters { export, hooks } => write!(
-                f,
-                "export {export} must have one project writer or only document writers; written by {}",
-                hooks.join(", ")
             ),
         }
     }
@@ -166,6 +149,11 @@ impl BuildGraph {
     /// Whether `a` must run before `b` (a path from `a` to `b`).
     pub fn precedes(&self, a: HookRef, b: HookRef) -> bool {
         self.reach[self.flat(a)][self.flat(b)]
+    }
+
+    /// What each plugin declared, in config order.
+    pub fn plugins(&self) -> &[PluginHooks] {
+        &self.plugins
     }
 
     /// `"<config name>/<id>"`.
@@ -229,12 +217,31 @@ fn label(plugins: &[PluginHooks], h: HookRef) -> String {
     )
 }
 
-/// Whether the two lists share an item (`any` overlaps everything).
+/// Whether two data items overlap: node, directive and role items when
+/// one's kind pattern matches the other's (`"*"` matches every one, a role
+/// pattern the roles of its domain); metadata and collections by name;
+/// documents with documents.
+pub fn items_overlap(x: &Data, y: &Data) -> bool {
+    match (x, y) {
+        (Data::Metadata(a), Data::Metadata(b)) => a == b,
+        (Data::Collection(a), Data::Collection(b)) => a.name == b.name,
+        (Data::Documents(_), Data::Documents(_)) => true,
+        _ => match (x.kind_pattern(), y.kind_pattern()) {
+            (Some(a), Some(b)) => kind_matches(&a, &b) || kind_matches(&b, &a),
+            _ => false,
+        },
+    }
+}
+
+/// Whether the two lists share an item (see [`items_overlap`]).
 fn overlap(a: &[Data], b: &[Data]) -> bool {
-    a.iter().any(|x| {
-        b.iter()
-            .any(|y| matches!(x, Data::Any(_)) || matches!(y, Data::Any(_)) || x == y)
-    })
+    a.iter().any(|x| b.iter().any(|y| items_overlap(x, y)))
+}
+
+/// Whether `list` names the collection `name`.
+fn names_collection(list: &[Data], name: &str) -> bool {
+    list.iter()
+        .any(|d| matches!(d, Data::Collection(c) if c.name == name))
 }
 
 /// Edges with a maintained transitive closure.
@@ -334,23 +341,6 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
         if d.stage == Stage::Assemble && d.scope != Scope::Project {
             return Err(GraphError::ProjectAssembleScope { hook: name(i) });
         }
-        let is_pages = |data: &Option<Vec<Data>>| {
-            data.iter()
-                .flatten()
-                .any(|x| matches!(x, Data::Export(e) if e == PAGES))
-        };
-        if is_pages(&d.writes) {
-            return Err(GraphError::ReservedExport {
-                hook: name(i),
-                writes: true,
-            });
-        }
-        if d.stage != Stage::Assemble && is_pages(&d.reads) {
-            return Err(GraphError::ReservedExport {
-                hook: name(i),
-                writes: false,
-            });
-        }
         for (list, is_before) in [(&d.before, true), (&d.after, false)] {
             for reference in list {
                 let Some((plugin, id)) = reference.rsplit_once('/') else {
@@ -395,11 +385,11 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
             .any(|&(x, y)| (x, y) == (a, b) || (x, y) == (b, a))
     };
 
-    let reads: Vec<Vec<Data>> = (0..n).map(|i| decl(i).reads()).collect();
-    let writes: Vec<Vec<Data>> = (0..n).map(|i| decl(i).writes()).collect();
-    let flows = |w: usize, r: usize| overlap(&writes[w], &reads[r]);
+    let reads: Vec<&[Data]> = (0..n).map(|i| decl(i).reads.as_slice()).collect();
+    let writes: Vec<&[Data]> = (0..n).map(|i| decl(i).writes.as_slice()).collect();
+    let flows = |w: usize, r: usize| overlap(writes[w], reads[r]);
     let related = |a: usize, b: usize| {
-        flows(a, b) || flows(b, a) || overlap(&writes[a], &writes[b]) || named(a, b)
+        flows(a, b) || flows(b, a) || overlap(writes[a], writes[b]) || named(a, b)
     };
 
     let mut edges = Edges::new(n);
@@ -433,26 +423,26 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
         edges.add(from, to);
     }
 
-    // 3. Data flow, where it goes one way only. Flows through an export go
-    // first: a wrong export order is a startup error (step 5), while the
-    // other flows are tolerated, so a cyclic mix of flows must not let a
-    // metadata or node flow decide the order of an export's writer and
-    // reader. Each pass visits pairs in (config, hook) order.
-    let export_flows = |w: usize, r: usize| {
-        writes[w].iter().any(|d| {
-            matches!(d, Data::Export(x)
-                if reads[r].iter().any(|y| matches!(y, Data::Export(z) if z == x)))
-        })
+    // 3. Data flow, where it goes one way only. Flows through a collection
+    // go first: a wrong collection order is a startup error (step 5),
+    // while the other flows are tolerated, so a cyclic mix of flows must
+    // not let a metadata or node flow decide the order of a collection's
+    // writer and reader. Each pass visits pairs in (config, hook) order.
+    let collection_flows = |w: usize, r: usize| {
+        writes[w]
+            .iter()
+            .any(|d| matches!(d, Data::Collection(c) if names_collection(reads[r], &c.name)))
     };
-    for exports_only in [true, false] {
+    for collections_only in [true, false] {
         for a in 0..n {
             for b in (a + 1)..n {
                 if !related(a, b) || !edges.unordered(a, b) {
                     continue;
                 }
                 let (ab, ba) = (flows(a, b), flows(b, a));
-                if exports_only
-                    && !((ab && !ba && export_flows(a, b)) || (ba && !ab && export_flows(b, a)))
+                if collections_only
+                    && !((ab && !ba && collection_flows(a, b))
+                        || (ba && !ab && collection_flows(b, a)))
                 {
                     continue;
                 }
@@ -474,25 +464,24 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
         }
     }
 
-    // 5 and 6. Exports.
-    let mut exports: BTreeSet<&str> = BTreeSet::new();
+    // 5. Collections: every writer before every reader; renderers run
+    // after every hook but the assemble ones.
+    let mut collections: BTreeSet<&str> = BTreeSet::new();
     for i in 0..n {
-        for d in reads[i].iter().chain(&writes[i]) {
-            if let Data::Export(x) = d {
-                exports.insert(x);
+        for d in reads[i].iter().chain(writes[i]) {
+            if let Data::Collection(c) = d {
+                collections.insert(&c.name);
             }
         }
     }
-    let names_export =
-        |list: &[Data], x: &str| list.iter().any(|d| matches!(d, Data::Export(y) if y == x));
-    for &x in &exports {
-        let readers: Vec<usize> = (0..n).filter(|&i| names_export(&reads[i], x)).collect();
-        let writers: Vec<usize> = (0..n).filter(|&i| names_export(&writes[i], x)).collect();
+    for &x in &collections {
+        let readers: Vec<usize> = (0..n).filter(|&i| names_collection(reads[i], x)).collect();
+        let writers: Vec<usize> = (0..n).filter(|&i| names_collection(writes[i], x)).collect();
         for &rd in &readers {
             for &wr in &writers {
                 if rd != wr && !edges.path(wr, rd) {
-                    return Err(GraphError::ExportReadBeforeWritten {
-                        export: x.to_string(),
+                    return Err(GraphError::CollectionReadBeforeWritten {
+                        name: x.to_string(),
                         reader: name(rd),
                         writer: name(wr),
                     });
@@ -500,13 +489,35 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
             }
         }
     }
-    for &x in &exports {
-        let writers: Vec<usize> = (0..n).filter(|&i| names_export(&writes[i], x)).collect();
-        if writers.len() > 1 && writers.iter().any(|&w| decl(w).scope == Scope::Project) {
-            return Err(GraphError::ExportWriters {
-                export: x.to_string(),
-                hooks: writers.into_iter().map(name).collect(),
-            });
+    for pl in plugins {
+        let Some((render_reads, render_writes)) = &pl.render else {
+            continue;
+        };
+        for i in 0..n {
+            let assemble = decl(i).stage == Stage::Assemble;
+            for d in render_reads {
+                if let Data::Collection(c) = d
+                    && assemble
+                    && names_collection(writes[i], &c.name)
+                {
+                    return Err(GraphError::RenderReadsAssemble {
+                        name: c.name.clone(),
+                        hook: name(i),
+                    });
+                }
+            }
+            for d in render_writes {
+                if let Data::Collection(c) = d
+                    && !assemble
+                    && names_collection(reads[i], &c.name)
+                {
+                    return Err(GraphError::CollectionReadBeforeWritten {
+                        name: c.name.clone(),
+                        reader: name(i),
+                        writer: format!("{}/render", pl.config_name),
+                    });
+                }
+            }
         }
     }
 
@@ -553,15 +564,24 @@ mod tests {
         Data::Metadata(k.into())
     }
     fn e(k: &str) -> Data {
-        Data::Export(k.into())
+        Data::Collection(lsdocs_protocol::CollectionItem {
+            name: k.into(),
+            shape: lsdocs_protocol::Shape::Named(lsdocs_protocol::NamedShape::Any),
+        })
+    }
+    fn d(k: &str) -> Data {
+        Data::Directive(k.into())
+    }
+    fn ro(k: &str) -> Data {
+        Data::Role(k.into())
     }
     fn h(id: &str, scope: Scope, stage: Stage, reads: &[Data], writes: &[Data]) -> HookDecl {
         HookDecl {
             id: id.into(),
             scope,
             stage,
-            reads: Some(reads.to_vec()),
-            writes: Some(writes.to_vec()),
+            reads: reads.to_vec(),
+            writes: writes.to_vec(),
             before: vec![],
             after: vec![],
         }
@@ -569,18 +589,15 @@ mod tests {
     fn doc(id: &str, stage: Stage, reads: &[Data], writes: &[Data]) -> HookDecl {
         h(id, Scope::Document, stage, reads, writes)
     }
-    fn undeclared(id: &str) -> HookDecl {
-        HookDecl {
-            reads: None,
-            writes: None,
-            ..doc(id, Stage::Decorate, &[], &[])
-        }
+    fn all_nodes(id: &str) -> HookDecl {
+        doc(id, Stage::Decorate, &[n("*")], &[n("*")])
     }
     fn p(name: &str, hooks: Vec<HookDecl>) -> PluginHooks {
         PluginHooks {
             name: name.into(),
             config_name: name.into(),
             hooks,
+            render: None,
         }
     }
     fn r(plugin: usize, hook: usize) -> HookRef {
@@ -679,19 +696,19 @@ mod tests {
     }
 
     #[test]
-    fn export_read_before_written_is_an_error() {
+    fn collection_read_before_written_is_an_error() {
         let reader = h("rd", Scope::Project, Stage::Structure, &[e("e")], &[]);
         let writer = h("wr", Scope::Project, Stage::Decorate, &[], &[e("e")]);
         let err = build_graph(&[p("a", vec![reader]), p("b", vec![writer])])
             .err()
             .unwrap();
         match err {
-            GraphError::ExportReadBeforeWritten {
-                export,
+            GraphError::CollectionReadBeforeWritten {
+                name,
                 reader,
                 writer,
             } => {
-                assert_eq!(export, "e");
+                assert_eq!(name, "e");
                 assert_eq!(reader, "a/rd");
                 assert_eq!(writer, "b/wr");
             }
@@ -700,36 +717,11 @@ mod tests {
     }
 
     #[test]
-    fn pages_is_reserved() {
-        let writer = h("wr", Scope::Project, Stage::Decorate, &[], &[e(PAGES)]);
-        let err = build_graph(&[p("a", vec![writer])]).err().unwrap();
-        assert_eq!(
-            err,
-            GraphError::ReservedExport {
-                hook: "a/wr".into(),
-                writes: true
-            }
-        );
-        let early = doc("rd", Stage::Decorate, &[e(PAGES)], &[]);
-        let err = build_graph(&[p("a", vec![early])]).err().unwrap();
-        assert_eq!(
-            err,
-            GraphError::ReservedExport {
-                hook: "a/rd".into(),
-                writes: false
-            }
-        );
-        assert!(err.to_string().contains("only assemble hooks"));
-        let assemble = h("files", Scope::Project, Stage::Assemble, &[e(PAGES)], &[]);
-        assert!(build_graph(&[p("a", vec![assemble])]).is_ok());
-    }
-
-    #[test]
     fn render_lists_only_the_closest_predecessors() {
         let g = build_graph(&[
-            p("a", vec![undeclared("x")]),
-            p("b", vec![undeclared("y")]),
-            p("c", vec![undeclared("z")]),
+            p("a", vec![all_nodes("x")]),
+            p("b", vec![all_nodes("y")]),
+            p("c", vec![all_nodes("z")]),
         ])
         .unwrap();
         assert_eq!(
@@ -737,20 +729,6 @@ mod tests {
             "1. decorate document a/x\n2. decorate document b/y\n  after: a/x\n\
              3. decorate document c/z\n  after: b/y\n"
         );
-    }
-
-    #[test]
-    fn undeclared_hooks_run_in_config_order() {
-        let g = build_graph(&[
-            p("a", vec![undeclared("x")]),
-            p("b", vec![undeclared("y")]),
-            p("c", vec![undeclared("z")]),
-        ])
-        .unwrap();
-        assert_eq!(g.order, vec![r(0, 0), r(1, 0), r(2, 0)]);
-        assert!(g.precedes(r(0, 0), r(1, 0)));
-        assert!(g.precedes(r(1, 0), r(2, 0)));
-        assert!(g.precedes(r(0, 0), r(2, 0)));
     }
 
     #[test]
@@ -799,7 +777,7 @@ mod tests {
         let ps = vec![
             p(
                 "a",
-                vec![undeclared("x"), doc("y", Stage::Resolve, &[], &[m("k")])],
+                vec![all_nodes("x"), doc("y", Stage::Resolve, &[], &[m("k")])],
             ),
             p("b", vec![doc("z", Stage::Structure, &[m("k")], &[])]),
             p("c", vec![doc("w", Stage::Decorate, &[n("q")], &[n("q")])]),
@@ -808,16 +786,6 @@ mod tests {
         for _ in 0..20 {
             assert_eq!(build_graph(&ps).unwrap().order, first);
         }
-    }
-
-    #[test]
-    fn mixed_export_writers_are_an_error() {
-        let d = doc("d", Stage::Decorate, &[], &[e("e")]);
-        let pr = h("p", Scope::Project, Stage::Decorate, &[], &[e("e")]);
-        let err = build_graph(&[p("a", vec![d]), p("b", vec![pr])])
-            .err()
-            .unwrap();
-        assert!(matches!(err, GraphError::ExportWriters { .. }));
     }
 
     #[test]
@@ -870,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn export_flows_are_ordered_before_other_flows() {
+    fn collection_flows_are_ordered_before_other_flows() {
         let x = doc("x", Stage::Decorate, &[m("r")], &[m("x")]);
         let rd = doc("r", Stage::Decorate, &[e("e")], &[m("r")]);
         let w = doc("w", Stage::Decorate, &[m("x")], &[e("e")]);
@@ -889,11 +857,80 @@ mod tests {
     }
 
     #[test]
-    fn two_project_writers_are_an_error() {
-        let w = |id| h(id, Scope::Project, Stage::Decorate, &[], &[e("e")]);
-        let err = build_graph(&[p("a", vec![w("x")]), p("b", vec![w("y")])])
-            .err()
-            .unwrap();
-        assert!(matches!(err, GraphError::ExportWriters { .. }));
+    fn star_relates_to_every_node_writer() {
+        let g = build_graph(&[
+            p("a", vec![doc("all", Stage::Decorate, &[], &[n("*")])]),
+            p("b", vec![doc("py", Stage::Decorate, &[ro("py:func")], &[])]),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(0, 0), r(1, 0)));
+    }
+
+    #[test]
+    fn role_pattern_relates_to_named_role() {
+        let g = build_graph(&[
+            p("a", vec![doc("py", Stage::Decorate, &[ro("py:*")], &[])]),
+            p(
+                "b",
+                vec![doc("func", Stage::Decorate, &[], &[ro("py:func")])],
+            ),
+            p("c", vec![doc("cpp", Stage::Decorate, &[], &[ro("cpp:x")])]),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(1, 0), r(0, 0)));
+        assert!(!g.precedes(r(2, 0), r(0, 0)) && !g.precedes(r(0, 0), r(2, 0)));
+        // A directive item is not a role item.
+        let g = build_graph(&[
+            p("a", vec![doc("x", Stage::Decorate, &[d("note")], &[])]),
+            p("b", vec![doc("y", Stage::Decorate, &[], &[ro("note")])]),
+        ])
+        .unwrap();
+        assert!(!g.precedes(r(1, 0), r(0, 0)));
+    }
+
+    #[test]
+    fn collection_writer_before_reader() {
+        let g = build_graph(&[
+            p(
+                "rd",
+                vec![h("rd", Scope::Project, Stage::Decorate, &[e("c")], &[])],
+            ),
+            p("w1", vec![doc("w", Stage::Decorate, &[], &[e("c")])]),
+            p(
+                "w2",
+                vec![h("w", Scope::Project, Stage::Decorate, &[], &[e("c")])],
+            ),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(1, 0), r(0, 0)));
+        assert!(g.precedes(r(2, 0), r(0, 0)));
+    }
+
+    #[test]
+    fn render_reading_an_assemble_collection_is_an_error() {
+        let mut renderer = p("html", vec![]);
+        renderer.render = Some((vec![e("c")], vec![]));
+        let writer = p(
+            "late",
+            vec![h("w", Scope::Project, Stage::Assemble, &[], &[e("c")])],
+        );
+        let err = build_graph(&[renderer.clone(), writer]).err().unwrap();
+        assert!(
+            matches!(err, GraphError::RenderReadsAssemble { .. }),
+            "{err}"
+        );
+        // A renderer writing what a decorate hook reads is read too early.
+        renderer.render = Some((vec![], vec![e("c")]));
+        let reader = p("rd", vec![doc("r", Stage::Decorate, &[e("c")], &[])]);
+        let err = build_graph(&[renderer.clone(), reader]).err().unwrap();
+        assert!(
+            matches!(err, GraphError::CollectionReadBeforeWritten { .. }),
+            "{err}"
+        );
+        let reader = p(
+            "rd",
+            vec![h("r", Scope::Project, Stage::Assemble, &[e("c")], &[])],
+        );
+        build_graph(&[renderer, reader]).unwrap();
     }
 }

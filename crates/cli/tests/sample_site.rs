@@ -75,9 +75,13 @@ fn sample_site_output() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
+    // The one warning expected: `reference/rst.rst` shows how a directive
+    // no plugin handles is displayed.
+    let expected = "warning[unhandled-directive]: reference/rst.rst:44:1: no plugin handles the directive `mermaid`";
+    let rest = stderr.replacen(expected, "", 1);
     assert!(
-        !stderr.contains("warning") && !stderr.contains("error"),
-        "the sample site should build cleanly:\n{stderr}"
+        stderr.contains(expected) && !rest.contains("warning") && !rest.contains("error"),
+        "the sample site should build with only the expected warning:\n{stderr}"
     );
 
     let mut built = Vec::new();
@@ -123,4 +127,41 @@ fn sample_site_output() {
         }
     }
     let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn shapes_lists_writers_readers_and_shapes() {
+    let config = sample_site().join("lsdocs.toml");
+    let output = Command::new(env!("CARGO_BIN_EXE_lsdocs"))
+        .args(["shapes", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains(
+            "nav-headings\n  writes: nav/headings \"string\"\n  reads:  nav/tree \"string\"\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("html-assets\n  reads:  html/render {\"record\":{\"kind\":{\"enum\":[\"css\",\"js\"]},\"path\":\"output-path\"}}\n"),
+        "{stdout}"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_lsdocs"))
+        .args(["shapes", "--rust", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("pub enum HtmlAssetsKind {\n    #[serde(rename = \"css\")]\n    Css,"),
+        "{stdout}"
+    );
 }

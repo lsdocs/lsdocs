@@ -7,22 +7,22 @@
 //! tasks in a [`JoinSet`] and report back to it. Nothing waits inside a
 //! task for another task, so nothing can be left waiting on a barrier.
 //!
-//! - **Nodes.** Every project hook is a node, and so is every export some
-//!   hook reads (an export barrier). A node *fires* once: a project hook
-//!   by running, an export by being sent (`export`) to every plugin with a
-//!   hook that reads it.
+//! - **Nodes.** Every project hook is a node, and so is every collection
+//!   someone reads (a collection barrier). A node *fires* once: a project
+//!   hook by running, a collection by being sent (`collection`) to every
+//!   plugin that reads it, each reader's entries reduced to its shape.
 //! - **Walk.** Each document runs one hook at a time. Next it runs the
 //!   first of its hooks, in graph order, that is not done, whose
 //!   preceding hooks (those of the document's hooks that precede it in the
 //!   graph) are done, and whose gates have fired: every project hook that
-//!   precedes it and every export it reads. So a hook waiting for a gate
+//!   precedes it and every collection it reads. So a hook waiting for a gate
 //!   holds up only the hooks it precedes, not unrelated later ones. The
 //!   chosen hook runs if [`PluginClient::hook_wants`] the document as it
 //!   is now, and is skipped (done) if not. A document with nothing it can
 //!   run is parked until a node fires.
 //! - **Latches.** A node fires once every node it comes after has fired
 //!   and every document is done with the document hooks it waits for (for
-//!   a project hook, those preceding it; for an export, its writers). Each
+//!   a project hook, those preceding it; for a collection, its writers). Each
 //!   document keeps a count per node of those still to do and is counted
 //!   off the node when it reaches zero; the node counts the documents not
 //!   yet counted off.
@@ -38,14 +38,16 @@
 //! - **Errors.** The first error a task returns stops the loop; dropping
 //!   the [`JoinSet`] aborts every task still running.
 //!
-//! An export's writers are the hooks that name it in `writes`; a hook
-//! writing `any` writes no export. Document hooks' values are merged into a map from document source to
-//! value; a project hook writing the export gives the whole value.
+//! A collection's writers are the hooks that name it in `writes`. Their
+//! entries are stamped and checked as they arrive ([`entries::stamp`]) and
+//! ordered by the writing hook's graph position, then document order, then
+//! result order. Collections a renderer writes, and `files`, are not sent
+//! in the run before render: their entries go back to the caller.
 //!
 //! The order of the output does not depend on timing: each document only
 //! changes on its own walk, related hooks in graph order (unrelated ones
-//! touch different data, so their order does not show); export maps are
-//! keyed by source; diagnostics are gathered by (graph position, document) and
+//! touch different data, so their order does not show); entries are
+//! ordered by keys that do not depend on timing; diagnostics are gathered by (graph position, document) and
 //! sorted; generated documents follow the parsed ones in the order of the
 //! hooks that made them; and link targets and generated documents'
 //! normalization only see the documents of generating hooks that precede
@@ -57,24 +59,29 @@ use std::sync::Arc;
 
 use lsdocs_protocol::doctree::{Document, Value};
 use lsdocs_protocol::{
-    Data, Diagnostic, HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult,
-    OutputFile, RenderedPage, Scope, Severity, Stage,
+    Data, Diagnostic, Entries, Entry, FILES, HookDocumentParams, HookDocumentResult,
+    HookProjectParams, HookProjectResult, PAGES, Scope, Severity, Stage,
 };
-use lsdocs_runtime::graph::{BuildGraph, HookRef, PAGES};
+use lsdocs_runtime::collections::{CollectionPlan, HookOrRender};
+use lsdocs_runtime::graph::{BuildGraph, HookRef};
 use lsdocs_runtime::{PluginClient, Plugins, default_concurrency};
 use tokio::task::JoinSet;
 
 use crate::cache::{self, Cache};
+use crate::entries::{self, Writer};
 use crate::{BuildReport, HostError, add_dependencies, is_safe_output_path, normalize};
 
-/// What the pre-render hooks exported, for [`run_assemble`].
+/// What the pre-render hooks wrote, for render and [`run_assemble`].
 #[derive(Debug, Default)]
 pub(crate) struct Exported {
-    /// Every export sent, by name, with a digest of its value (empty
-    /// without a cache).
-    exports: BTreeMap<String, Vec<u8>>,
-    /// Every `export` request sent: the plugin's index and the export's
-    /// name.
+    /// Every collection sent, by name, with a digest of its entries
+    /// (empty without a cache).
+    pub(crate) sent: BTreeMap<String, Vec<u8>>,
+    /// The entries of collections not sent before render (`files`, and
+    /// those a renderer writes), in order.
+    pub(crate) held: BTreeMap<String, Vec<Entry>>,
+    /// Every `collection` request sent: the plugin's index and the
+    /// collection's name.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) delivered: Vec<(usize, String)>,
 }
@@ -100,91 +107,46 @@ pub(crate) async fn run_pre_render(
     let mut docs: Vec<DocState> = std::mem::take(&mut run.docs);
     docs.sort_by_key(|d| d.key);
     documents.extend(docs.into_iter().filter_map(|d| d.document));
-    run.diagnostics.sort_by_key(|(key, _)| *key);
-    for (_, diagnostics) in std::mem::take(&mut run.diagnostics) {
-        report.diagnostics.extend(diagnostics);
-    }
-    add_dependencies(report, root, &run.dependencies);
-    let exports = run
-        .nodes
-        .iter()
-        .filter_map(|n| match &n.kind {
-            NodeKind::Export(name) => Some((name.clone(), n.digest.clone())),
-            NodeKind::Project(_) => None,
-        })
-        .collect();
+    run.finish(report, root);
+    let (sent, held) = run.collections();
     Ok(Exported {
-        exports,
+        sent,
+        held,
         delivered: run.delivered,
     })
 }
 
-/// Runs the `assemble` hooks with the `pages` export, after render, and
-/// returns the files they made. Files are taken from the renderer's
-/// hooks first (plugin index `renderer`), then in config order; a file
-/// whose path is not safe or is in `taken` is dropped with an error.
-/// `taken` gets every path kept.
-#[allow(clippy::too_many_arguments)]
+/// Runs the `assemble` hooks after render with the collections the host
+/// provides (`pages`, and those a renderer wrote), and returns the
+/// entries of the collections the host reads (`files`).
 pub(crate) async fn run_assemble(
     plugins: &Plugins,
-    pages: Vec<RenderedPage>,
+    provide: BTreeMap<String, Vec<Entry>>,
     exported: &Exported,
-    renderer: Option<usize>,
-    taken: &mut HashSet<String>,
     cache: &Option<Arc<Cache>>,
     report: &mut BuildReport,
     root: &Path,
-) -> Result<Vec<OutputFile>, HostError> {
-    let pages = serde_json::to_value(&pages)
-        .map_err(|e| HostError::Internal(format!("cannot encode the pages: {e}")))?;
+) -> Result<BTreeMap<String, Vec<Entry>>, HostError> {
     let mut provided: BTreeMap<String, Provided> = exported
-        .exports
+        .sent
         .iter()
         .map(|(name, digest)| (name.clone(), Provided::Sent(digest.clone())))
         .collect();
-    provided.insert(PAGES.into(), Provided::Send(Arc::new(pages)));
+    for (name, entries) in provide {
+        provided.insert(name, Provided::Send(entries));
+    }
     let mut run = Run::new(plugins, cache, true, provided);
     run.drive().await?;
-    add_dependencies(report, root, &run.dependencies);
-
-    let clients = plugins.clients();
-    let mut results = std::mem::take(&mut run.project_results);
-    results.sort_by_key(|(h, _)| run.rank[h]);
-    let order = renderer
-        .into_iter()
-        .chain((0..clients.len()).filter(|&p| Some(p) != renderer));
-    let mut files = Vec::new();
-    for plugin in order {
-        for (_, result) in results.iter_mut().filter(|(h, _)| h.plugin == plugin) {
-            report
-                .diagnostics
-                .extend(std::mem::take(&mut result.diagnostics));
-            for file in std::mem::take(&mut result.files) {
-                if !is_safe_output_path(&file.path) || !taken.insert(file.path.clone()) {
-                    report.diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        message: format!(
-                            "plugin `{}` returned an output file with an invalid or taken path `{}`",
-                            clients[plugin].name(),
-                            file.path
-                        ),
-                        ..Diagnostic::default()
-                    });
-                    continue;
-                }
-                files.push(file);
-            }
-        }
-    }
-    Ok(files)
+    run.finish(report, root);
+    Ok(run.collections().1)
 }
 
-/// An export the host already has when a run starts.
+/// A collection the host already has when a run starts.
 enum Provided {
     /// Sent in an earlier run; its digest.
     Sent(Vec<u8>),
     /// To send at the start of this run.
-    Send(Arc<Value>),
+    Send(Vec<Entry>),
 }
 
 /// Where a diagnostic sorts: the hook's graph position, then the
@@ -203,7 +165,7 @@ enum Fire {
 #[derive(Debug)]
 enum NodeKind {
     Project(HookRef),
-    Export(String),
+    Collection(String),
 }
 
 struct NodeState {
@@ -216,18 +178,16 @@ struct NodeState {
     /// Documents not yet past them.
     remaining: usize,
     state: Fire,
-    /// An export's writers.
+    /// A collection's writers.
     writers: HashSet<HookRef>,
-    /// The project hook that declares writing the export, if any: it
-    /// gives the whole value (`null` if it does not return it).
-    project_writer: Option<HookRef>,
-    /// An export's values from document hooks, by source.
-    values: BTreeMap<String, Value>,
-    /// An export's value from its project-hook writer.
-    whole: Option<Value>,
-    /// An export the host provides.
+    /// A collection's entries so far, with their sort keys.
+    entries: Vec<(Key, Entry)>,
+    /// A collection that is not sent in this run: its entries go back to
+    /// the caller.
+    held: bool,
+    /// A collection the host provides.
     provided: Option<Provided>,
-    /// With a cache: an export's value digest, or a project hook's result
+    /// With a cache: a collection's digest, or a project hook's result
     /// digest.
     digest: Vec<u8>,
 }
@@ -241,9 +201,8 @@ impl NodeState {
             remaining: 0,
             state: Fire::Waiting,
             writers: HashSet::new(),
-            project_writer: None,
-            values: BTreeMap::new(),
-            whole: None,
+            entries: Vec::new(),
+            held: false,
             provided: None,
             digest: Vec::new(),
         }
@@ -300,6 +259,7 @@ enum Done {
 struct Run<'a> {
     clients: &'a [Arc<PluginClient>],
     graph: &'a BuildGraph,
+    plan: &'a CollectionPlan,
     cache: Option<Arc<Cache>>,
     /// Whether this is the `assemble` run (no documents; project results
     /// are kept for the caller).
@@ -309,7 +269,7 @@ struct Run<'a> {
     /// This run's document hooks, in graph order.
     doc_hooks: Vec<HookRef>,
     nodes: Vec<NodeState>,
-    exports: HashMap<String, usize>,
+    collections: HashMap<String, usize>,
     /// For each document hook, the nodes that must fire before it runs.
     gates: Vec<Vec<usize>>,
     templates: Vec<Template>,
@@ -332,16 +292,14 @@ struct Run<'a> {
     link_sources: HashMap<usize, Arc<BTreeSet<String>>>,
     diagnostics: Vec<(Key, Vec<Diagnostic>)>,
     dependencies: Vec<String>,
-    project_results: Vec<(HookRef, HookProjectResult)>,
     delivered: Vec<(usize, String)>,
     tasks: JoinSet<Result<Done, HostError>>,
 }
 
-/// Whether `list` names the export `name`.
-fn names_export(list: Option<&Vec<Data>>, name: &str) -> bool {
-    list.into_iter()
-        .flatten()
-        .any(|d| matches!(d, Data::Export(x) if x == name))
+/// Whether `list` names the collection `name`.
+fn names_collection(list: &[Data], name: &str) -> bool {
+    list.iter()
+        .any(|d| matches!(d, Data::Collection(c) if c.name == name))
 }
 
 impl<'a> Run<'a> {
@@ -374,47 +332,35 @@ impl<'a> Run<'a> {
             }
         }
 
-        // Exports: every name some hook (of any stage) reads.
-        let read_anywhere: BTreeSet<String> = graph
-            .order
-            .iter()
-            .flat_map(|&h| graph.decl(h).reads.iter().flatten())
-            .filter_map(|d| match d {
-                Data::Export(x) => Some(x.clone()),
-                _ => None,
-            })
+        // Collections: every one someone reads. Those a renderer writes
+        // (complete only after render) and `files` are held before render.
+        let plan = plugins.collections();
+        let names: BTreeSet<String> = plan
+            .collections
+            .keys()
+            .filter(|name| plan.is_read(name))
+            .cloned()
             .chain(provided.keys().cloned())
             .collect();
-        let mut exports = HashMap::new();
-        for name in read_anywhere {
-            let mut node = NodeState::new(NodeKind::Export(name.clone()), doc_hooks.len());
+        let mut collections = HashMap::new();
+        for name in names {
+            let mut node = NodeState::new(NodeKind::Collection(name.clone()), doc_hooks.len());
             if let Some(p) = provided.remove(&name) {
                 node.provided = Some(p);
             } else {
-                if name == PAGES && !assemble {
+                let rendered = plan.collections[&name]
+                    .writers
+                    .iter()
+                    .any(|(w, _)| matches!(w, HookOrRender::Render(_)));
+                if name == PAGES || (assemble && rendered) {
                     continue;
                 }
-                let readers: Vec<HookRef> = hooks
+                node.held = name == FILES || rendered;
+                node.writers = hooks
                     .iter()
                     .copied()
-                    .filter(|&h| names_export(graph.decl(h).reads.as_ref(), &name))
+                    .filter(|&h| names_collection(&graph.decl(h).writes, &name))
                     .collect();
-                // Only a hook that names the export in `writes` writes
-                // it; a hook writing `any` does not. The graph has already
-                // refused mixed or several project writers.
-                let writers: Vec<HookRef> = hooks
-                    .iter()
-                    .copied()
-                    .filter(|&h| names_export(graph.decl(h).writes.as_ref(), &name))
-                    .collect();
-                if writers.is_empty() && readers.is_empty() {
-                    continue;
-                }
-                node.project_writer = writers
-                    .iter()
-                    .copied()
-                    .find(|h| graph.decl(*h).scope == Scope::Project);
-                node.writers = writers.into_iter().collect();
                 for (i, h) in doc_hooks.iter().enumerate() {
                     node.latch[i] = node.writers.contains(h);
                 }
@@ -424,11 +370,11 @@ impl<'a> Run<'a> {
                     }
                 }
             }
-            exports.insert(name, nodes.len());
+            collections.insert(name, nodes.len());
             nodes.push(node);
         }
 
-        // Project hooks wait for the project hooks before them, the exports
+        // Project hooks wait for the project hooks before them, the collections
         // they read and every document past the document hooks before them.
         for &(n, q) in &projects {
             let mut preds: Vec<usize> = projects
@@ -437,9 +383,9 @@ impl<'a> Run<'a> {
                 .map(|&(m, _)| m)
                 .collect();
             preds.extend(
-                exports
+                collections
                     .iter()
-                    .filter(|(name, _)| names_export(graph.decl(q).reads.as_ref(), name))
+                    .filter(|(name, _)| names_collection(&graph.decl(q).reads, name))
                     .map(|(_, &m)| m),
             );
             preds.sort_unstable();
@@ -458,9 +404,9 @@ impl<'a> Run<'a> {
                     .map(|&(n, _)| n)
                     .collect();
                 gates.extend(
-                    exports
+                    collections
                         .iter()
-                        .filter(|(name, _)| names_export(graph.decl(h).reads.as_ref(), name))
+                        .filter(|(name, _)| names_collection(&graph.decl(h).reads, name))
                         .map(|(_, &n)| n),
                 );
                 gates.sort_unstable();
@@ -471,12 +417,13 @@ impl<'a> Run<'a> {
         Self {
             clients: plugins.clients(),
             graph,
+            plan,
             cache: cache.clone(),
             assemble,
             rank,
             doc_hooks,
             nodes,
-            exports,
+            collections,
             gates,
             templates: Vec::new(),
             template_of: HashMap::new(),
@@ -491,7 +438,6 @@ impl<'a> Run<'a> {
             link_sources: HashMap::new(),
             diagnostics: Vec::new(),
             dependencies: Vec::new(),
-            project_results: Vec::new(),
             delivered: Vec::new(),
             tasks: JoinSet::new(),
         }
@@ -596,7 +542,7 @@ impl<'a> Run<'a> {
                 }
                 Done::Project { node, result } => self.project_done(node, result)?,
                 Done::Delivered { node, to } => {
-                    if let NodeKind::Export(name) = &self.nodes[node].kind {
+                    if let NodeKind::Collection(name) = &self.nodes[node].kind {
                         self.delivered
                             .extend(to.into_iter().map(|p| (p, name.clone())));
                     }
@@ -612,7 +558,7 @@ impl<'a> Run<'a> {
             .filter(|n| n.state != Fire::Fired)
             .map(|n| match &n.kind {
                 NodeKind::Project(h) => self.graph.label(*h),
-                NodeKind::Export(x) => format!("export `{x}`"),
+                NodeKind::Collection(x) => format!("collection `{x}`"),
             })
             .collect();
         let waiting = self.docs.iter().filter(|d| !d.finished).count();
@@ -708,7 +654,7 @@ impl<'a> Run<'a> {
     }
 
     /// The digests a document hook's cache key covers besides the
-    /// document: each export it reads, and each earlier project hook of
+    /// document: each collection it reads, and each earlier project hook of
     /// its own plugin (whose result the plugin may keep and use, such as
     /// the documents it generated).
     fn key_extra(&self, h: HookRef, hi: usize) -> Vec<u8> {
@@ -719,7 +665,7 @@ impl<'a> Run<'a> {
         for &n in &self.gates[hi] {
             let node = &self.nodes[n];
             let counts = match node.kind {
-                NodeKind::Export(_) => true,
+                NodeKind::Collection(_) => true,
                 NodeKind::Project(q) => q.plugin == h.plugin,
             };
             if counts {
@@ -802,23 +748,14 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        for (name, value) in result.exports {
-            match self.exports.get(&name) {
-                Some(&n) if self.nodes[n].writers.contains(&h) => {
-                    self.nodes[n].values.insert(source.clone(), value);
-                }
-                _ => tracing::debug!(
-                    "hook {} exported `{name}`, which it does not write or no hook reads",
-                    self.graph.label(h)
-                ),
-            }
-        }
+        let key = (self.rank[&h], self.docs[d].key);
+        self.gather(h, Some(&source), key, result.entries);
         let writes_links = self
             .graph
             .decl(h)
-            .writes()
+            .writes
             .iter()
-            .any(|d| matches!(d, Data::Any(_)) || matches!(d, Data::Node(k) if k == "link"));
+            .any(|d| matches!(d, Data::Node(k) if k == "link" || k == "*"));
         if writes_links {
             let sources = self.link_sources(hi);
             normalize::link_targets(&mut document, &sources);
@@ -892,9 +829,9 @@ impl<'a> Run<'a> {
                 self.spawn_project(n, q);
                 Ok(())
             }
-            NodeKind::Export(name) => {
+            NodeKind::Collection(name) => {
                 let name = name.clone();
-                self.send_export(n, name)
+                self.send_collection(n, name)
             }
         }
     }
@@ -902,20 +839,18 @@ impl<'a> Run<'a> {
     fn spawn_project(&mut self, n: usize, q: HookRef) {
         let decl = self.graph.decl(q);
         let id = decl.id.clone();
-        // A hook reading `any` may read what no key covers.
-        let cacheable = !decl.reads().iter().any(|d| matches!(d, Data::Any(_)));
         let parts: Vec<&[u8]> = self.nodes[n]
             .preds
             .iter()
             .filter(|&&p| {
-                matches!(&self.nodes[p].kind, NodeKind::Export(x) if names_export(decl.reads.as_ref(), x))
+                matches!(&self.nodes[p].kind, NodeKind::Collection(x) if names_collection(&decl.reads, x))
             })
             .map(|&p| self.nodes[p].digest.as_slice())
             .collect();
         let phase = format!("hook/project {id}");
         let client = Arc::clone(&self.clients[q.plugin]);
         let key = match &self.cache {
-            Some(cache) if cacheable => {
+            Some(cache) => {
                 let mut all: Vec<&[u8]> = vec![phase.as_bytes()];
                 all.extend(parts);
                 cache.key(&client, "hook/project", &all)
@@ -938,28 +873,23 @@ impl<'a> Run<'a> {
     fn project_done(&mut self, n: usize, mut result: HookProjectResult) -> Result<(), HostError> {
         let NodeKind::Project(q) = self.nodes[n].kind else {
             return Err(HostError::Internal(
-                "an export answered as a project hook".into(),
+                "a collection answered as a project hook".into(),
             ));
         };
         let rank = self.rank[&q];
         if self.cache.is_some() {
-            self.nodes[n].digest = cache::digest(&(&result.exports, &result.documents));
+            self.nodes[n].digest = cache::digest(&(&result.entries, &result.documents));
         }
-        for (name, value) in std::mem::take(&mut result.exports) {
-            match self.exports.get(&name) {
-                Some(&x) if self.nodes[x].project_writer == Some(q) => {
-                    self.nodes[x].whole = Some(value);
-                }
-                _ => tracing::debug!(
-                    "hook {} exported `{name}`, which it does not write or no hook reads",
-                    self.graph.label(q)
-                ),
-            }
-        }
+        let entries = std::mem::take(&mut result.entries);
+        self.gather(q, None, (rank, (0, 0)), entries);
         self.dependencies
             .extend(std::mem::take(&mut result.dependencies));
         let documents = std::mem::take(&mut result.documents);
         let first_new = self.docs.len();
+        if !result.diagnostics.is_empty() {
+            self.diagnostics
+                .push(((rank, (usize::MAX, 0), 0), result.diagnostics));
+        }
         if self.assemble {
             if !documents.is_empty() {
                 tracing::warn!(
@@ -967,18 +897,7 @@ impl<'a> Run<'a> {
                     self.graph.label(q)
                 );
             }
-            self.project_results.push((q, result));
         } else {
-            if !result.files.is_empty() {
-                tracing::warn!(
-                    "hook {} returned output files before render; they are ignored",
-                    self.graph.label(q)
-                );
-            }
-            if !result.diagnostics.is_empty() {
-                self.diagnostics
-                    .push(((rank, (usize::MAX, 0), 0), result.diagnostics));
-            }
             self.add_generated(q, documents)?;
         }
         self.fired(n)?;
@@ -1035,48 +954,128 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Sends the export of node `n` to every plugin with a hook that
-    /// reads it and has not been sent it.
-    fn send_export(&mut self, n: usize, name: String) -> Result<(), HostError> {
+    /// Stamps the entries hook `h` wrote (on the document `source`, for a
+    /// document hook) and adds them to their collections, sorting by
+    /// `key` and then result order.
+    fn gather(
+        &mut self,
+        h: HookRef,
+        source: Option<&str>,
+        key: (usize, (usize, usize)),
+        written: Entries,
+    ) {
+        if written.is_empty() {
+            return;
+        }
+        let client = &self.clients[h.plugin];
+        let label = self.graph.label(h);
+        let writer = Writer {
+            who: HookOrRender::Hook(h),
+            label: &label,
+            from: client.plugin_name(),
+            stash: client.stash(),
+            source,
+        };
+        let mut problems = Vec::new();
+        let stamped = entries::stamp(self.plan, &writer, written, &mut problems);
+        if !problems.is_empty() {
+            self.diagnostics.push(((key.0, key.1, 1), problems));
+        }
+        for (i, (name, entry)) in stamped.into_iter().enumerate() {
+            if let Some(&n) = self.collections.get(&name)
+                && self.nodes[n].writers.contains(&h)
+            {
+                self.nodes[n].entries.push(((key.0, key.1, i), entry));
+            }
+        }
+    }
+
+    /// Sends the collection of node `n` to every plugin that reads it and
+    /// has not been sent it, each reduced to the shape its plugin's first
+    /// reader declared. A held collection is not sent.
+    fn send_collection(&mut self, n: usize, name: String) -> Result<(), HostError> {
         let node = &mut self.nodes[n];
-        let value = match node.provided.take() {
+        let entries = match node.provided.take() {
             Some(Provided::Sent(digest)) => {
                 node.digest = digest;
                 return self.fired(n);
             }
-            Some(Provided::Send(value)) => value,
-            None => Arc::new(match node.whole.take() {
-                Some(whole) => whole,
-                None if node.project_writer.is_some() => Value::Null,
-                None => Value::Object(std::mem::take(&mut node.values).into_iter().collect()),
-            }),
+            Some(Provided::Send(entries)) => entries,
+            None => {
+                node.entries.sort_by_key(|(key, _)| *key);
+                node.entries.iter().map(|(_, e)| e.clone()).collect()
+            }
         };
         if self.cache.is_some() {
-            node.digest = cache::digest(&*value);
+            node.digest = entries::digest(&entries);
         }
-        let to: Vec<usize> = (0..self.clients.len())
-            .filter(|&p| {
-                self.graph.order.iter().any(|h| {
-                    h.plugin == p && names_export(self.graph.decl(*h).reads.as_ref(), &name)
-                })
-            })
-            .collect();
+        if node.held {
+            return self.fired(n);
+        }
+        let mut to: Vec<(usize, &lsdocs_protocol::Shape)> = Vec::new();
+        if let Some(info) = self.plan.collections.get(&name) {
+            for (who, shape) in &info.readers {
+                let p = match who {
+                    HookOrRender::Hook(h) => h.plugin,
+                    HookOrRender::Render(p) => *p,
+                };
+                if !to.iter().any(|(q, _)| *q == p) {
+                    to.push((p, shape));
+                }
+            }
+        }
         if to.is_empty() {
             return self.fired(n);
         }
-        let clients: Vec<Arc<PluginClient>> =
-            to.iter().map(|&p| Arc::clone(&self.clients[p])).collect();
-        tracing::debug!("export `{name}` to {} plugin(s)", to.len());
+        let sends: Vec<(Arc<PluginClient>, Vec<Entry>)> = to
+            .iter()
+            .map(|&(p, shape)| {
+                (
+                    Arc::clone(&self.clients[p]),
+                    entries::project(&entries, shape),
+                )
+            })
+            .collect();
+        let to: Vec<usize> = to.into_iter().map(|(p, _)| p).collect();
+        tracing::debug!("collection `{name}` to {} plugin(s)", to.len());
         self.tasks.spawn(async move {
-            futures_util::future::try_join_all(
-                clients
-                    .iter()
-                    .map(|client| client.send_export(&name, Arc::clone(&value))),
-            )
+            futures_util::future::try_join_all(sends.into_iter().map(|(client, entries)| {
+                let name = name.clone();
+                async move { client.send_collection(&name, entries).await }
+            }))
             .await?;
             Ok(Done::Delivered { node: n, to })
         });
         Ok(())
+    }
+
+    /// Reports the run's diagnostics (sorted) and dependencies.
+    fn finish(&mut self, report: &mut BuildReport, root: &Path) {
+        self.diagnostics.sort_by_key(|(key, _)| *key);
+        for (_, diagnostics) in std::mem::take(&mut self.diagnostics) {
+            report.diagnostics.extend(diagnostics);
+        }
+        add_dependencies(report, root, &self.dependencies);
+    }
+
+    /// The digests of the collections sent in this run, and the entries
+    /// of those held, in order.
+    fn collections(&mut self) -> (BTreeMap<String, Vec<u8>>, BTreeMap<String, Vec<Entry>>) {
+        let mut sent = BTreeMap::new();
+        let mut held = BTreeMap::new();
+        for node in &mut self.nodes {
+            let NodeKind::Collection(name) = &node.kind else {
+                continue;
+            };
+            if node.held {
+                node.entries.sort_by_key(|(key, _)| *key);
+                let entries = std::mem::take(&mut node.entries);
+                held.insert(name.clone(), entries.into_iter().map(|(_, e)| e).collect());
+            } else {
+                sent.insert(name.clone(), node.digest.clone());
+            }
+        }
+        (sent, held)
     }
 
     /// Marks node `n` fired and moves on the documents waiting for it.
@@ -1100,12 +1099,12 @@ mod tests {
 
     use lsdocs_plugin_sdk::doctree::{Custom, Document, Node, Value, text};
     use lsdocs_plugin_sdk::protocol::{
-        Data, Diagnostic, Empty, HookDecl, OutputFile, RenderParams, RenderResult, RenderedPage,
-        Scope, Severity, Stage,
+        Diagnostic, FileContent, FileEntry, RenderParams, RenderResult, RenderedPage, Severity,
+        Stage,
     };
     use lsdocs_plugin_sdk::{
-        Context, DocumentOutput, Hook, InspectDocument, PerDocument, Plugin, PluginError,
-        PluginResult, ProjectOutput, Renderer, Rewrite, RewriteDocument, RunProject, Whole,
+        Collection, Context, DocumentOutput, Hook, InspectDocument, Plugin, PluginError,
+        PluginResult, ProjectOutput, Renderer, Rewrite, RewriteDocument, RunProject,
     };
     use lsdocs_runtime::{Builtins, Plugins, initialize_params};
     use tokio::sync::Notify;
@@ -1151,7 +1150,13 @@ mod tests {
         };
         let root = root(tag);
         let files = sources.iter().map(|s| (*s).to_owned()).collect();
-        let init = initialize_params(&config, &root, files, crate::host_info());
+        let mut init = initialize_params(&config, &root, files, crate::host_info());
+        let stash = root.join("stash");
+        let _ = std::fs::remove_dir_all(&stash);
+        init.stash = std::path::absolute(stash)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         Plugins::start(&config, init, &root, &builtins)
             .await
             .unwrap()
@@ -1200,107 +1205,42 @@ mod tests {
     }
 
     // ---------------------------------------------------------------
-    // legacy_order_is_preserved
+    // config_order_is_kept
     // ---------------------------------------------------------------
 
-    // The hooks below are declared as the SDK's former legacy transform
-    // API declared a transformer's passes (protocol 1.0-rc.1 plugins still
-    // run this way): in `resolve`, reading and writing `any`, so they are
-    // undeclared as far as ordering goes.
-
-    /// Appends its name to `metadata.trace`, as a transformer's `apply`.
+    /// Appends its name to `metadata.trace`.
     struct Trace(&'static str);
 
-    impl RewriteDocument for Trace {
+    impl InspectDocument for Trace {
         async fn run(
             &self,
-            doc: &mut Document,
-            _: &mut DocumentOutput<Rewrite>,
+            doc: &Document,
+            out: &mut DocumentOutput,
             _: &Context,
         ) -> PluginResult<()> {
-            let trace = doc
-                .metadata
-                .entry("trace".into())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if let Value::Array(items) = trace {
-                items.push(Value::from(self.0));
-            }
-            Ok(())
+            let mut trace = match doc.metadata.get("trace") {
+                Some(Value::Array(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            trace.push(Value::from(self.0));
+            out.set_metadata("trace", trace)
         }
     }
 
-    /// A transformer's `apply`: reads and writes `any`, and reads the
-    /// export of what it collected, `collected`, if any.
-    fn apply_hook(collected: Option<&PerDocument<Value>>) -> Hook<Rewrite> {
-        let hook = Hook::document("apply", Stage::Resolve).reads_any();
-        match collected {
-            Some(export) => hook.reads_export(export),
-            None => hook,
-        }
-        .writes_any()
-    }
-
-    /// A transformer's `read`: reads and writes `any`, and writes the
-    /// export it collects into (`any` does not cover exports).
-    fn read_hook(collected: &PerDocument<Value>) -> Hook<Rewrite> {
-        Hook::document("read", Stage::Resolve)
-            .reads_any()
-            .writes_any()
-            .writes_export(collected)
-    }
-
-    /// A transformer's `conclude`: reads `any` and the export `read`
-    /// writes, writes `any` (which the hook builder only says by leaving
-    /// `writes` out, so it is declared by hand).
-    fn conclude_decl(collected: &PerDocument<Value>) -> HookDecl {
-        let any = || Data::Any(Empty {});
-        HookDecl {
-            id: "conclude".into(),
-            scope: Scope::Project,
-            stage: Stage::Resolve,
-            reads: Some(vec![any(), Data::Export(collected.name().into())]),
-            writes: Some(vec![any()]),
-            before: Vec::new(),
-            after: Vec::new(),
-        }
-    }
-
-    /// A project hook's handler as a [`Plugin::dynamic_hook`] takes it;
-    /// it is never run as a document hook.
-    struct ProjectOnly<H>(H);
-
-    impl<H: RunProject> RunProject for ProjectOnly<H> {
-        async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-            self.0.run(out, ctx).await
-        }
-    }
-
-    impl<H: Send + Sync + 'static> InspectDocument for ProjectOnly<H> {
-        async fn run(&self, _: &Document, _: &mut DocumentOutput, _: &Context) -> PluginResult<()> {
-            Err(PluginError::new("a project hook"))
-        }
-    }
-
-    impl<H: Send + Sync + 'static> RewriteDocument for ProjectOnly<H> {
-        async fn run(
-            &self,
-            _: &mut Document,
-            _: &mut DocumentOutput<Rewrite>,
-            _: &Context,
-        ) -> PluginResult<()> {
-            Err(PluginError::new("a project hook"))
-        }
-    }
-
-    /// A plugin `name` whose transformer only applies [`Trace`]`(name)`.
+    /// A plugin `name` whose one hook applies [`Trace`]`(name)`.
     fn trace(name: &'static str) -> Plugin {
-        Plugin::new(name, "0").hook(apply_hook(None), Trace(name))
+        Plugin::new(name, "0").hook(
+            Hook::document("apply", Stage::Resolve)
+                .reads_metadata(&["trace"])
+                .writes_metadata(&["trace"]),
+            Trace(name),
+        )
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn legacy_order_is_preserved() {
+    async fn config_order_is_kept() {
         let plugins = start(
-            "legacy",
+            "config-order",
             &[
                 ("a", || trace("a")),
                 ("b", || trace("b")),
@@ -1472,11 +1412,33 @@ mod tests {
 
     // ---------------------------------------------------------------
     // project_hook_waits_for_every_document,
-    // exports_are_delivered_once_per_plugin, empty_project_runs_project_hooks
+    // collections_are_delivered_once_per_plugin, empty_project_runs_project_hooks
     // ---------------------------------------------------------------
 
-    const NAV_ENTRIES: PerDocument<String> = PerDocument::new("nav-entries");
-    const NAV_TREE: Whole<Vec<String>> = Whole::new("nav-tree");
+    const NAV_ENTRIES: Collection<String> = Collection::new("nav-entries");
+    const NAV_TREE: Collection<Vec<String>> = Collection::new("nav-tree");
+
+    /// The one entry of a collection a project hook wrote.
+    fn whole<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
+        ctx: &Context,
+        c: &Collection<T>,
+    ) -> PluginResult<T> {
+        let entries = ctx.entries(c)?;
+        match &entries[..] {
+            [one] => Ok(one.value.clone()),
+            other => Err(PluginError::new(format!("{} entries", other.len()))),
+        }
+    }
+
+    /// `[[source, value], ...]` of a collection's entries.
+    fn pairs(ctx: &Context, name: &str) -> PluginResult<Value> {
+        let raw = ctx.entries_value(name)?;
+        Ok(Value::Array(
+            raw.iter()
+                .map(|e| serde_json::json!([e.source, e.value]))
+                .collect(),
+        ))
+    }
 
     /// What `nav/tree` was given, per test.
     static TREE_RUNS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
@@ -1491,7 +1453,7 @@ mod tests {
             out: &mut DocumentOutput,
             _: &Context,
         ) -> PluginResult<()> {
-            out.export(&NAV_ENTRIES, doc.source.clone())
+            out.add(&NAV_ENTRIES, doc.source.clone())
         }
     }
 
@@ -1500,10 +1462,9 @@ mod tests {
     impl<const T: usize> RunProject for Tree<T> {
         async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
             TREE_RUNS[T].fetch_add(1, Ordering::SeqCst);
-            let raw = ctx.read_value("nav-entries")?;
-            TREE_INPUT.lock().unwrap()[T] = Some((*raw).clone());
-            let entries = ctx.read(&NAV_ENTRIES)?;
-            out.export(&NAV_TREE, entries.values().cloned().collect())
+            TREE_INPUT.lock().unwrap()[T] = Some(pairs(ctx, "nav-entries")?);
+            let entries = ctx.entries(&NAV_ENTRIES)?;
+            out.add(&NAV_TREE, entries.iter().map(|e| e.value.clone()).collect())
         }
     }
 
@@ -1516,7 +1477,7 @@ mod tests {
             out: &mut DocumentOutput,
             ctx: &Context,
         ) -> PluginResult<()> {
-            out.set_metadata("nav", &*ctx.read(&NAV_TREE)?)
+            out.set_metadata("nav", whole(ctx, &NAV_TREE)?)
         }
     }
 
@@ -1525,18 +1486,18 @@ mod tests {
             .hook(
                 Hook::document("entries", Stage::Decorate)
                     .reads_metadata(&["title"])
-                    .writes_export(&NAV_ENTRIES),
+                    .writes(&NAV_ENTRIES),
                 Entries,
             )
             .hook(
                 Hook::project("tree", Stage::Decorate)
-                    .reads_export(&NAV_ENTRIES)
-                    .writes_export(&NAV_TREE),
+                    .reads(&NAV_ENTRIES)
+                    .writes(&NAV_TREE),
                 Tree::<T>,
             )
             .hook(
                 Hook::document("apply", Stage::Decorate)
-                    .reads_export(&NAV_TREE)
+                    .reads(&NAV_TREE)
                     .writes_metadata(&["nav"]),
                 Apply,
             )
@@ -1551,7 +1512,11 @@ mod tests {
         assert_eq!(TREE_RUNS[0].load(Ordering::SeqCst), 1);
         assert_eq!(
             TREE_INPUT.lock().unwrap()[0],
-            Some(serde_json::json!({"a.md": "a.md", "b.md": "b.md", "c.md": "c.md"}))
+            Some(serde_json::json!([
+                ["a.md", "a.md"],
+                ["b.md", "b.md"],
+                ["c.md", "c.md"]
+            ]))
         );
         for d in &docs {
             assert_eq!(d.metadata["nav"], serde_json::json!(SOURCES));
@@ -1559,7 +1524,7 @@ mod tests {
         plugins.stop().await;
     }
 
-    const UNUSED: Whole<()> = Whole::new("unused");
+    const UNUSED: Collection<Value> = Collection::new("unused");
 
     /// Reads `nav-tree` from two hooks.
     struct Reader;
@@ -1571,13 +1536,13 @@ mod tests {
             out: &mut DocumentOutput,
             ctx: &Context,
         ) -> PluginResult<()> {
-            out.set_metadata("other", &*ctx.read(&NAV_TREE)?)
+            out.set_metadata("other", whole(ctx, &NAV_TREE)?)
         }
     }
 
     impl RunProject for Reader {
         async fn run(&self, _: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-            ctx.read(&NAV_TREE).map(drop)
+            whole(ctx, &NAV_TREE).map(drop)
         }
     }
 
@@ -1585,23 +1550,22 @@ mod tests {
         Plugin::new("reader", "0")
             .hook(
                 Hook::document("doc", Stage::Decorate)
-                    .reads_export(&NAV_TREE)
+                    .reads(&NAV_TREE)
                     .writes_metadata(&["other"]),
                 Reader,
             )
             .hook(
-                // Writing something keeps it from writing `any`.
                 Hook::project("all", Stage::Decorate)
-                    .reads_export(&NAV_TREE)
-                    .writes_export(&UNUSED),
+                    .reads(&NAV_TREE)
+                    .writes(&UNUSED),
                 Reader,
             )
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn exports_are_delivered_once_per_plugin() {
+    async fn collections_are_delivered_once_per_plugin() {
         let plugins = start(
-            "exports",
+            "collections",
             &[("nav", nav::<1>), ("reader", reader)],
             &SOURCES,
         )
@@ -1633,7 +1597,7 @@ mod tests {
         assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
         assert!(docs.is_empty());
         assert_eq!(TREE_RUNS[2].load(Ordering::SeqCst), 1);
-        assert_eq!(TREE_INPUT.lock().unwrap()[2], Some(serde_json::json!({})));
+        assert_eq!(TREE_INPUT.lock().unwrap()[2], Some(serde_json::json!([])));
         plugins.stop().await;
     }
 
@@ -1641,8 +1605,8 @@ mod tests {
     // generated_documents_flow_downstream
     // ---------------------------------------------------------------
 
-    const SEEN: PerDocument<bool> = PerDocument::new("seen");
-    const ALL: Whole<Vec<String>> = Whole::new("all");
+    const SEEN: Collection<bool> = Collection::new("seen");
+    const ALL: Collection<Vec<String>> = Collection::new("all");
 
     /// Sets the metadata key it writes (its only one) to true.
     struct Mark(&'static str);
@@ -1679,7 +1643,7 @@ mod tests {
             _: &Context,
         ) -> PluginResult<()> {
             out.set_metadata("late", true)?;
-            out.export(&SEEN, true)
+            out.add(&SEEN, true)
         }
     }
 
@@ -1687,8 +1651,8 @@ mod tests {
 
     impl RunProject for Collect {
         async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-            let seen = ctx.read(&SEEN)?;
-            out.export(&ALL, seen.keys().cloned().collect())
+            let seen = ctx.entries(&SEEN)?;
+            out.add(&ALL, seen.iter().filter_map(|e| e.source.clone()).collect())
         }
     }
 
@@ -1701,7 +1665,7 @@ mod tests {
             out: &mut DocumentOutput,
             ctx: &Context,
         ) -> PluginResult<()> {
-            out.set_metadata("all", &*ctx.read(&ALL)?)
+            out.set_metadata("all", whole(ctx, &ALL)?)
         }
     }
 
@@ -1723,19 +1687,19 @@ mod tests {
                 Hook::document("late", Stage::Decorate)
                     .reads_metadata(&["title"])
                     .writes_metadata(&["late"])
-                    .writes_export(&SEEN)
+                    .writes(&SEEN)
                     .after("gen/gen"),
                 Late,
             )
             .hook(
                 Hook::project("collect", Stage::Decorate)
-                    .reads_export(&SEEN)
-                    .writes_export(&ALL),
+                    .reads(&SEEN)
+                    .writes(&ALL),
                 Collect,
             )
             .hook(
                 Hook::document("show", Stage::Decorate)
-                    .reads_export(&ALL)
+                    .reads(&ALL)
                     .writes_metadata(&["all"]),
                 Show,
             )
@@ -1841,9 +1805,9 @@ mod tests {
                 "b.md" => Err(PluginError::new("boom")),
                 "c.md" => {
                     tokio::time::sleep(LIMIT * 4).await;
-                    out.export(&SEEN, true)
+                    out.add(&SEEN, true)
                 }
-                _ => out.export(&SEEN, true),
+                _ => out.add(&SEEN, true),
             }
         }
     }
@@ -1865,13 +1829,13 @@ mod tests {
                     Plugin::new("fails", "0").max_concurrency(8).hook(
                         Hook::document("fail", Stage::Resolve)
                             .reads_metadata(&["title"])
-                            .writes_export(&SEEN),
+                            .writes(&SEEN),
                         Fail,
                     )
                 }),
                 ("waits", || {
                     Plugin::new("waits", "0").hook(
-                        Hook::project("wait", Stage::Decorate).reads_export(&SEEN),
+                        Hook::project("wait", Stage::Decorate).reads(&SEEN),
                         NeverRuns,
                     )
                 }),
@@ -1905,81 +1869,54 @@ mod tests {
     // two_instances_do_not_share_cached_results
     // ---------------------------------------------------------------
 
-    /// A collecting transformer, as an instance `<name>` declares it:
-    /// `read` exports each document's source as `<name>.collected`,
-    /// `conclude` generates `<name>.md` holding everything collected in
-    /// its metadata, and `apply` leaves documents as they are, so a second
-    /// instance's `read` gets the very requests the first's did. Each
-    /// instance is the plugin `collector`; only the export it names
-    /// differs (a builtin cannot see its config name).
-    ///
-    /// `read`: exports the document's source.
-    struct CollectSource(PerDocument<Value>);
+    /// A collecting plugin, as an instance `<name>` declares it: `read`
+    /// writes each document's source to `<name>.collected`, and
+    /// `conclude` generates `<config name>.md` holding everything
+    /// collected in its metadata, so a second instance's `read` gets the
+    /// very requests the first's did. Each instance is the plugin
+    /// `collector`; only the collection it names differs (a builtin cannot
+    /// see its config name).
+    struct CollectSource(Collection<Value>);
 
-    impl RewriteDocument for CollectSource {
+    impl InspectDocument for CollectSource {
         async fn run(
             &self,
-            doc: &mut Document,
-            out: &mut DocumentOutput<Rewrite>,
+            doc: &Document,
+            out: &mut DocumentOutput,
             _: &Context,
         ) -> PluginResult<()> {
-            out.export(&self.0, Value::from(doc.source.clone()))
+            out.add(&self.0, Value::from(doc.source.clone()))
         }
     }
 
-    /// `conclude`: generates `<config name>.md` (or `name`, if given)
-    /// with what `read` collected as `metadata.collected`, and `text` as
-    /// its content if given.
-    struct Conclude {
-        collected: PerDocument<Value>,
-        name: Option<&'static str>,
-        text: Option<&'static str>,
-    }
+    struct Conclude(Collection<Value>);
 
     impl RunProject for Conclude {
         async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-            let source = match self.name {
-                Some(name) => name.to_owned(),
-                None => format!("{}.md", ctx.config().name),
-            };
-            let mut doc = Document::new(source);
-            if let Some(content) = self.text {
-                doc.children.push(text(content));
-            }
-            let collected = ctx.read_value(self.collected.name())?;
+            let mut doc = Document::new(format!("{}.md", ctx.config().name));
             doc.metadata
-                .insert("collected".into(), (*collected).clone());
+                .insert("collected".into(), pairs(ctx, self.0.name())?);
             out.document(doc);
             Ok(())
         }
     }
 
-    /// `apply`: leaves the document as it is.
-    struct Unchanged;
-
-    impl RewriteDocument for Unchanged {
-        async fn run(
-            &self,
-            _: &mut Document,
-            _: &mut DocumentOutput<Rewrite>,
-            _: &Context,
-        ) -> PluginResult<()> {
-            Ok(())
-        }
-    }
-
-    fn collector(export: &'static str) -> Plugin {
-        let collected = PerDocument::new(export);
-        let generate = Conclude {
-            collected,
-            name: None,
-            text: None,
-        };
+    fn collector(name: &'static str) -> Plugin {
+        let collected = Collection::<Value>::new(name);
         Plugin::new("collector", "0")
             .cacheable()
-            .hook(read_hook(&collected), CollectSource(collected))
-            .dynamic_hook(conclude_decl(&collected), ProjectOnly(generate))
-            .hook(apply_hook(Some(&collected)), Unchanged)
+            .hook(
+                Hook::document("read", Stage::Resolve)
+                    .reads_metadata(&["title"])
+                    .writes(&collected),
+                CollectSource(collected),
+            )
+            .hook(
+                Hook::project("conclude", Stage::Resolve)
+                    .reads(&collected)
+                    .writes_documents(),
+                Conclude(collected),
+            )
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1994,16 +1931,14 @@ mod tests {
         )
         .await;
         let cache = new_cache("instances-cache", &plugins);
-        let three = serde_json::json!({"a.md": "a.md", "b.md": "b.md", "c.md": "c.md"});
-        let four =
-            serde_json::json!({"a.md": "a.md", "b.md": "b.md", "c.md": "c.md", "one.md": "one.md"});
+        let three = serde_json::json!([["a.md", "a.md"], ["b.md", "b.md"], ["c.md", "c.md"]]);
         for round in ["cold", "warm"] {
             begin(&cache);
             let mut docs = documents();
             let (result, _) = run_cached(&plugins, &mut docs, &cache).await;
             result.unwrap();
             assert_eq!(doc(&docs, "one.md").metadata["collected"], three, "{round}");
-            assert_eq!(doc(&docs, "two.md").metadata["collected"], four, "{round}");
+            assert_eq!(doc(&docs, "two.md").metadata["collected"], three, "{round}");
         }
         assert!(hits(&cache) > 0);
         plugins.stop().await;
@@ -2013,8 +1948,8 @@ mod tests {
     // unrelated_hook_passes_a_waiting_one
     // ---------------------------------------------------------------
 
-    const E_VALUES: PerDocument<bool> = PerDocument::new("e");
-    const T_VALUE: Whole<usize> = Whole::new("t");
+    const E_VALUES: Collection<bool> = Collection::new("e");
+    const T_VALUE: Collection<usize> = Collection::new("t");
     static FREE_SIGNAL: LazyLock<Notify> = LazyLock::new(Notify::new);
 
     /// On `b.md`, waits until `free/u` has run on `a.md`.
@@ -2030,7 +1965,7 @@ mod tests {
             if doc.source == "b.md" {
                 FREE_SIGNAL.notified().await;
             }
-            out.export(&E_VALUES, true)
+            out.add(&E_VALUES, true)
         }
     }
 
@@ -2038,7 +1973,7 @@ mod tests {
 
     impl RunProject for P {
         async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-            out.export(&T_VALUE, ctx.read(&E_VALUES)?.len())
+            out.add(&T_VALUE, ctx.entries(&E_VALUES)?.len())
         }
     }
 
@@ -2051,7 +1986,7 @@ mod tests {
             out: &mut DocumentOutput,
             ctx: &Context,
         ) -> PluginResult<()> {
-            out.set_metadata("g", *ctx.read(&T_VALUE)?)
+            out.set_metadata("g", whole(ctx, &T_VALUE)?)
         }
     }
 
@@ -2083,18 +2018,18 @@ mod tests {
                         .hook(
                             Hook::document("e", Stage::Decorate)
                                 .reads_metadata(&["title"])
-                                .writes_export(&E_VALUES),
+                                .writes(&E_VALUES),
                             E,
                         )
                         .hook(
                             Hook::project("p", Stage::Decorate)
-                                .reads_export(&E_VALUES)
-                                .writes_export(&T_VALUE),
+                                .reads(&E_VALUES)
+                                .writes(&T_VALUE),
                             P,
                         )
                         .hook(
                             Hook::document("g", Stage::Decorate)
-                                .reads_export(&T_VALUE)
+                                .reads(&T_VALUE)
                                 .writes_metadata(&["g"]),
                             G,
                         )
@@ -2128,79 +2063,13 @@ mod tests {
     }
 
     // ---------------------------------------------------------------
-    // legacy_conclude_generates_documents
-    // ---------------------------------------------------------------
-
-    /// What `gen` collects: nothing (null) per document.
-    const GEN_COLLECTED: PerDocument<Value> = PerDocument::new("gen.collected");
-
-    /// `read` collecting nothing (null) per document.
-    struct CollectNull;
-
-    impl RewriteDocument for CollectNull {
-        async fn run(
-            &self,
-            _: &mut Document,
-            out: &mut DocumentOutput<Rewrite>,
-            _: &Context,
-        ) -> PluginResult<()> {
-            out.export(&GEN_COLLECTED, Value::Null)
-        }
-    }
-
-    /// A transformer collecting null per document in `read`, generating
-    /// `gen.md` in `conclude` and tracing `gen` in `apply`.
-    fn gen_plugin() -> Plugin {
-        let generate = Conclude {
-            collected: GEN_COLLECTED,
-            name: Some("gen.md"),
-            text: Some("generated"),
-        };
-        Plugin::new("gen", "0")
-            .hook(read_hook(&GEN_COLLECTED), CollectNull)
-            .dynamic_hook(conclude_decl(&GEN_COLLECTED), ProjectOnly(generate))
-            .hook(apply_hook(Some(&GEN_COLLECTED)), Trace("gen"))
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn legacy_conclude_generates_documents() {
-        let plugins = start(
-            "conclude",
-            &[
-                ("a", || trace("a")),
-                ("gen", gen_plugin),
-                ("b", || trace("b")),
-            ],
-            &SOURCES,
-        )
-        .await;
-        let mut docs = documents();
-        let (result, report) = run(&plugins, &mut docs).await;
-        result.unwrap();
-        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
-        let sources: Vec<&str> = docs.iter().map(|d| d.source.as_str()).collect();
-        assert_eq!(sources, ["a.md", "b.md", "c.md", "gen.md"]);
-        for d in &docs[..3] {
-            assert_eq!(d.metadata["trace"], serde_json::json!(["a", "gen", "b"]));
-        }
-        let generated = doc(&docs, "gen.md");
-        // Generated after `a`; seen by `gen`'s apply and by `b`.
-        assert_eq!(generated.metadata["trace"], serde_json::json!(["gen", "b"]));
-        assert_eq!(generated.metadata["generated"], serde_json::json!(true));
-        // What `read` collected (null per document: it collects nothing).
-        assert_eq!(
-            generated.metadata["collected"],
-            serde_json::json!({"a.md": null, "b.md": null, "c.md": null})
-        );
-        plugins.stop().await;
-    }
-
-    // ---------------------------------------------------------------
-    // assemble_takes_the_renderers_files_first
+    // assemble_hooks_write_files
     // ---------------------------------------------------------------
 
     /// The pages rendered, which the `files` hook reads.
-    const PAGES: Whole<Vec<RenderedPage>> = Whole::new("pages");
+    const PAGES_READ: Collection<RenderedPage> = Collection::new("pages");
+    /// The files the host writes.
+    const FILES_OUT: Collection<FileEntry> = Collection::new("files");
 
     /// Output files: each `(path, content)`.
     struct Out(&'static [(&'static str, &'static str)]);
@@ -2208,27 +2077,30 @@ mod tests {
     impl RunProject for Out {
         async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
             for (path, text) in self.0 {
-                out.file(OutputFile {
-                    path: (*path).into(),
-                    output: text.as_bytes().to_vec(),
-                });
+                out.add(
+                    &FILES_OUT,
+                    FileEntry {
+                        path: (*path).into(),
+                        content: FileContent::Bytes(text.as_bytes().to_vec()),
+                    },
+                )?;
             }
             Ok(())
         }
     }
 
     /// A plugin `name` writing `files` after rendering, as the hook
-    /// `files` (as the SDK's former `OutputFiles` declared it).
+    /// `files`.
     fn files(name: &str, files: &'static [(&'static str, &'static str)]) -> Plugin {
         Plugin::new(name, "0").hook(
             Hook::project("files", Stage::Assemble)
-                .reads_export(&PAGES)
-                .writes_nothing(),
+                .reads(&PAGES_READ)
+                .writes(&FILES_OUT),
             Out(files),
         )
     }
 
-    /// A renderer whose `files` hook writes `x.txt`.
+    /// A renderer of nothing.
     struct Rend;
 
     impl Renderer for Rend {
@@ -2242,7 +2114,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn assemble_takes_the_renderers_files_first() {
+    async fn assemble_hooks_write_files_in_graph_order() {
         let plugins = start(
             "assemble",
             &[
@@ -2252,54 +2124,46 @@ mod tests {
                 ("rend", || {
                     files("rend", &[("x.txt", "rend")]).renderer(Rend)
                 }),
-                ("two", || {
-                    files("two", &[("y.txt", "two"), ("x.txt", "two")])
-                }),
+                ("two", || files("two", &[("y.txt", "two")])),
             ],
             &[],
         )
         .await;
         let mut report = BuildReport::default();
-        let mut taken: HashSet<String> = ["page.html".to_owned()].into();
-        let files = run_assemble(
+        let provide = BTreeMap::from([(PAGES.to_owned(), Vec::new())]);
+        let mut files = run_assemble(
             &plugins,
-            Vec::new(),
+            provide,
             &Exported::default(),
-            Some(1),
-            &mut taken,
             &None,
             &mut report,
             &root("unused"),
         )
         .await
         .unwrap();
-        let files: Vec<(&str, &[u8])> = files
-            .iter()
-            .map(|f| (f.path.as_str(), f.output.as_slice()))
+        let files: Vec<(String, String)> = files
+            .remove(FILES)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.from, e.value["path"].as_str().unwrap().to_owned()))
             .collect();
-        assert_eq!(files, [("x.txt", &b"rend"[..]), ("y.txt", &b"two"[..])]);
-        let errors: Vec<&str> = report
-            .diagnostics
-            .iter()
-            .map(|d| d.message.as_str())
-            .collect();
-        assert_eq!(
-            errors,
-            [
-                "plugin `one` returned an output file with an invalid or taken path `x.txt`",
-                "plugin `one` returned an output file with an invalid or taken path `page.html`",
-                "plugin `two` returned an output file with an invalid or taken path `x.txt`",
-            ]
-        );
+        let want = [
+            ("one", "x.txt"),
+            ("one", "page.html"),
+            ("rend", "x.txt"),
+            ("two", "y.txt"),
+        ];
+        assert_eq!(files, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
         plugins.stop().await;
     }
 
     // ---------------------------------------------------------------
-    // cached_hooks_are_keyed_on_the_exports_they_read
+    // cached_hooks_are_keyed_on_the_collections_they_read
     // ---------------------------------------------------------------
 
-    const TITLES: PerDocument<String> = PerDocument::new("titles");
-    const TITLE_LIST: Whole<Vec<String>> = Whole::new("title-list");
+    const TITLES: Collection<String> = Collection::new("titles");
+    const TITLE_LIST: Collection<Vec<String>> = Collection::new("title-list");
 
     struct TitleEntries;
 
@@ -2310,7 +2174,7 @@ mod tests {
             out: &mut DocumentOutput,
             _: &Context,
         ) -> PluginResult<()> {
-            out.export(&TITLES, doc.title().unwrap_or_default())
+            out.add(&TITLES, doc.title().unwrap_or_default())
         }
     }
 
@@ -2318,7 +2182,11 @@ mod tests {
 
     impl RunProject for TitleTree {
         async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-            out.export(&TITLE_LIST, ctx.read(&TITLES)?.values().cloned().collect())
+            let titles = ctx.entries(&TITLES)?;
+            out.add(
+                &TITLE_LIST,
+                titles.iter().map(|e| e.value.clone()).collect(),
+            )
         }
     }
 
@@ -2331,7 +2199,7 @@ mod tests {
             out: &mut DocumentOutput,
             ctx: &Context,
         ) -> PluginResult<()> {
-            out.set_metadata("titles", &*ctx.read(&TITLE_LIST)?)
+            out.set_metadata("titles", whole(ctx, &TITLE_LIST)?)
         }
     }
 
@@ -2341,18 +2209,18 @@ mod tests {
             .hook(
                 Hook::document("entries", Stage::Decorate)
                     .reads_metadata(&["title"])
-                    .writes_export(&TITLES),
+                    .writes(&TITLES),
                 TitleEntries,
             )
             .hook(
                 Hook::project("tree", Stage::Decorate)
-                    .reads_export(&TITLES)
-                    .writes_export(&TITLE_LIST),
+                    .reads(&TITLES)
+                    .writes(&TITLE_LIST),
                 TitleTree,
             )
             .hook(
                 Hook::document("apply", Stage::Decorate)
-                    .reads_export(&TITLE_LIST)
+                    .reads(&TITLE_LIST)
                     .writes_metadata(&["titles"]),
                 TitleApply,
             )
@@ -2368,7 +2236,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn cached_hooks_are_keyed_on_the_exports_they_read() {
+    async fn cached_hooks_are_keyed_on_the_collections_they_read() {
         let plugins = start("cached", &[("titles", titles)], &SOURCES).await;
         let cache = new_cache("cached-cache", &plugins);
         let mut hit_counts = Vec::new();
@@ -2382,7 +2250,7 @@ mod tests {
             outputs.push(docs[1].metadata["titles"].clone());
         }
         // Cold; then all 7 results (3 entries, tree, 3 applies); then a.md's
-        // new title misses its entry, the tree (its export changed) and
+        // new title misses its entry, the tree (its collection changed) and
         // every apply (theirs did): only b.md's and c.md's entries hit.
         assert_eq!(hit_counts, [0, 7, 2]);
         assert_eq!(outputs[1], serde_json::json!(["A", "b.md", "c.md"]));
@@ -2391,195 +2259,371 @@ mod tests {
     }
 
     // ---------------------------------------------------------------
-    // Undeclared hooks (wire-only plugins, as 1.0-rc.1 ones are)
+    // Collections: delivery, projection, order, the stash
     // ---------------------------------------------------------------
 
-    /// A hook declared with no `reads` / `writes`: it reads and writes
-    /// `any`.
-    fn undeclared(id: &str, scope: Scope) -> lsdocs_protocol::HookDecl {
-        lsdocs_protocol::HookDecl {
+    /// A hook declaration with collection items `reads` and `writes`, each
+    /// `(name, shape)`; it also reads `title` and writes `meta`, if given.
+    fn decl(
+        id: &str,
+        scope: lsdocs_plugin_sdk::protocol::Scope,
+        reads: &[(&str, Value)],
+        writes: &[(&str, Value)],
+        meta: Option<&str>,
+    ) -> lsdocs_plugin_sdk::protocol::HookDecl {
+        use lsdocs_plugin_sdk::protocol::{CollectionItem, Data};
+        let item = |(name, shape): &(&str, Value)| {
+            Data::Collection(CollectionItem {
+                name: (*name).into(),
+                shape: serde_json::from_value(shape.clone()).unwrap(),
+            })
+        };
+        let mut r: Vec<Data> = reads.iter().map(item).collect();
+        r.push(Data::Metadata("title".into()));
+        let mut w: Vec<Data> = writes.iter().map(item).collect();
+        w.extend(meta.map(|m| Data::Metadata(m.into())));
+        lsdocs_plugin_sdk::protocol::HookDecl {
             id: id.into(),
             scope,
-            stage: Stage::Structure,
-            reads: None,
-            writes: None,
+            stage: Stage::Decorate,
+            reads: r,
+            writes: w,
             before: Vec::new(),
             after: Vec::new(),
         }
     }
 
-    const TOTALS: Whole<Value> = Whole::new("totals");
-    const WORDS: PerDocument<String> = PerDocument::new("words");
-    static WORDS_READ: Mutex<Option<Value>> = Mutex::new(None);
+    /// Lets a document hook handler be given to [`Plugin::dynamic_hook`],
+    /// which takes handlers for every scope.
+    macro_rules! document_only {
+        ($($t:ty),*) => {$(
+            impl RewriteDocument for $t {
+                async fn run(
+                    &self,
+                    _: &mut Document,
+                    _: &mut DocumentOutput<Rewrite>,
+                    _: &Context,
+                ) -> PluginResult<()> {
+                    Err(PluginError::new("an inspecting hook"))
+                }
+            }
 
-    /// Undeclared hooks: they write no export (`any` does not cover
-    /// exports); the document hook marks the tree (for the host to ignore
-    /// when it answers without a `document`).
-    struct Wire;
-
-    impl InspectDocument for Wire {
-        async fn run(&self, _: &Document, _: &mut DocumentOutput, _: &Context) -> PluginResult<()> {
-            Ok(())
-        }
+            impl RunProject for $t {
+                async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+                    Err(PluginError::new("a document hook"))
+                }
+            }
+        )*};
     }
 
-    impl RewriteDocument for Wire {
+    document_only!(WriteValue, Show2, Blob, ReadBlobs);
+
+    /// Writes the value made from the document's source to `name`.
+    struct WriteValue(&'static str, fn(&str) -> Value);
+
+    impl InspectDocument for WriteValue {
         async fn run(
             &self,
-            doc: &mut Document,
-            _: &mut DocumentOutput<Rewrite>,
+            doc: &Document,
+            out: &mut DocumentOutput,
             _: &Context,
         ) -> PluginResult<()> {
-            doc.children.push(text("changed"));
-            Ok(())
+            out.add_value(self.0, (self.1)(&doc.source))
         }
     }
 
-    impl RunProject for Wire {
-        async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
-            Ok(())
-        }
-    }
+    /// Sets metadata `key` to the `[[from, source, value], ...]` of the
+    /// collection `name`.
+    struct Show2(&'static str, &'static str);
 
-    fn wire_conclude() -> Plugin {
-        Plugin::new("wire", "0").dynamic_hook(undeclared("conclude", Scope::Project), Wire)
-    }
-
-    fn wire_read() -> Plugin {
-        Plugin::new("wire", "0").dynamic_hook(undeclared("read", Scope::Document), Wire)
-    }
-
-    /// Reads `totals` per document and `words` once.
-    struct Uses;
-
-    impl InspectDocument for Uses {
+    impl InspectDocument for Show2 {
         async fn run(
             &self,
             _: &Document,
             out: &mut DocumentOutput,
             ctx: &Context,
         ) -> PluginResult<()> {
-            out.set_metadata("totals", &*ctx.read(&TOTALS)?)
+            let raw = ctx.entries_value(self.0)?;
+            let all: Vec<Value> = raw
+                .iter()
+                .map(|e| serde_json::json!([e.from, e.source, e.value]))
+                .collect();
+            out.set_metadata(self.1, all)
         }
     }
 
-    impl RunProject for Uses {
-        async fn run(&self, _: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-            *WORDS_READ.lock().unwrap() = Some((*ctx.read_value("words")?).clone());
-            Ok(())
-        }
-    }
-
-    fn uses() -> Plugin {
-        Plugin::new("uses", "0")
-            .hook(
-                Hook::document("totals", Stage::Resolve)
-                    .reads_export(&TOTALS)
-                    .writes_metadata(&["totals"]),
-                Uses,
-            )
-            .hook(
-                Hook::project("words", Stage::Resolve)
-                    .reads_export(&WORDS)
-                    .writes_nothing(),
-                Uses,
-            )
+    fn record(fields: &[(&str, &str)]) -> Value {
+        let map: serde_json::Map<String, Value> = fields
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), Value::from(*v)))
+            .collect();
+        serde_json::json!({ "record": map })
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_undeclared_hook_writes_no_export() {
+    async fn entries_are_projected_per_reader() {
+        use lsdocs_plugin_sdk::protocol::Scope::Document as Doc;
         let plugins = start(
-            "undeclared-exports",
+            "projected",
             &[
-                ("conclude", wire_conclude),
-                ("read", wire_read),
-                ("uses", uses),
+                ("w", || {
+                    let full =
+                        record(&[("path", "string"), ("kind", "string"), ("order", "integer")]);
+                    Plugin::new("w", "0").dynamic_hook(
+                        decl("w", Doc, &[], &[("assets", full)], None),
+                        WriteValue(
+                            "assets",
+                            |s| serde_json::json!({"path": s, "kind": "css", "order": 1}),
+                        ),
+                    )
+                }),
+                ("a", || {
+                    Plugin::new("a", "0").dynamic_hook(
+                        decl(
+                            "a",
+                            Doc,
+                            &[("assets", record(&[("path", "string")]))],
+                            &[],
+                            Some("a"),
+                        ),
+                        Show2("assets", "a"),
+                    )
+                }),
+                ("b", || {
+                    let shape = record(&[("path", "string"), ("kind", "string")]);
+                    Plugin::new("b", "0").dynamic_hook(
+                        decl("b", Doc, &[("assets", shape)], &[], Some("b")),
+                        Show2("assets", "b"),
+                    )
+                }),
             ],
             &SOURCES,
         )
         .await;
-        // The undeclared hooks precede the readers, but are no writers.
-        {
-            let state = Run::new(&plugins, &None, false, BTreeMap::new());
-            for name in ["totals", "words"] {
-                let node = &state.nodes[state.exports[name]];
-                assert!(node.writers.is_empty(), "{name}");
-                assert_eq!(node.project_writer, None, "{name}");
-            }
-        }
+        let mut docs = documents();
+        let (result, report) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let d = doc(&docs, "b.md");
+        assert_eq!(
+            d.metadata["a"][1],
+            serde_json::json!(["w", "b.md", {"path": "b.md"}])
+        );
+        assert_eq!(
+            d.metadata["b"][1],
+            serde_json::json!(["w", "b.md", {"path": "b.md", "kind": "css"}])
+        );
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn unwritten_collection_is_empty() {
+        use lsdocs_plugin_sdk::protocol::Scope::Document as Doc;
+        let plugins = start(
+            "unwritten",
+            &[("r", || {
+                Plugin::new("r", "0").dynamic_hook(
+                    decl(
+                        "r",
+                        Doc,
+                        &[("nobody", serde_json::json!("any"))],
+                        &[],
+                        Some("seen"),
+                    ),
+                    Show2("nobody", "seen"),
+                )
+            })],
+            &SOURCES,
+        )
+        .await;
         let mut docs = documents();
         let (result, report) = run(&plugins, &mut docs).await;
         result.unwrap();
         assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
         for d in &docs {
-            assert_eq!(d.metadata["totals"], serde_json::json!({}), "{}", d.source);
+            assert_eq!(d.metadata["seen"], serde_json::json!([]));
         }
         plugins.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_undeclared_hook_answering_without_a_document_keeps_it() {
+    async fn entries_are_stamped_and_ordered() {
+        use lsdocs_plugin_sdk::protocol::Scope::{Document as Doc, Project};
         let plugins = start(
-            "undeclared-absent",
-            &[("wire", wire_read), ("uses", uses)],
+            "stamped",
+            &[
+                ("w1", || {
+                    Plugin::new("one", "0").dynamic_hook(
+                        decl("d", Doc, &[], &[("c", serde_json::json!("string"))], None),
+                        WriteValue("c", |s| Value::from(s)),
+                    )
+                }),
+                ("w2", || {
+                    Plugin::new("two", "0").dynamic_hook(
+                        decl("d", Doc, &[], &[("c", serde_json::json!("string"))], None),
+                        WriteValue("c", |s| Value::from(format!("x-{s}"))),
+                    )
+                }),
+                ("r", || {
+                    Plugin::new("r", "0").dynamic_hook(
+                        decl(
+                            "r",
+                            Project,
+                            &[("c", serde_json::json!("string"))],
+                            &[],
+                            None,
+                        ),
+                        Record,
+                    )
+                }),
+            ],
             &SOURCES,
         )
         .await;
-        let mut run = Run::new(&plugins, &None, false, BTreeMap::new());
-        for (i, document) in documents().into_iter().enumerate() {
-            run.parsed_sources.insert(document.source.clone());
-            run.add_document(document, None, (0, i)).unwrap();
+        let mut docs = documents();
+        let (result, report) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(
+            RECORDED.lock().unwrap().clone(),
+            Some(serde_json::json!([
+                ["one", "a.md", "a.md"],
+                ["one", "b.md", "b.md"],
+                ["one", "c.md", "c.md"],
+                ["two", "a.md", "x-a.md"],
+                ["two", "b.md", "x-b.md"],
+                ["two", "c.md", "x-c.md"],
+            ]))
+        );
+        plugins.stop().await;
+    }
+
+    static RECORDED: Mutex<Option<Value>> = Mutex::new(None);
+
+    /// Records `[[from, source, value], ...]` of `c`.
+    struct Record;
+
+    impl RunProject for Record {
+        async fn run(&self, _: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+            let raw = ctx.entries_value("c")?;
+            let all: Vec<Value> = raw
+                .iter()
+                .map(|e| serde_json::json!([e.from, e.source, e.value]))
+                .collect();
+            *RECORDED.lock().unwrap() = Some(Value::Array(all));
+            Ok(())
         }
-        run.all_sources = run.parsed_sources.clone();
-        for d in 0..run.docs.len() {
-            run.advance(d).unwrap();
+    }
+
+    impl InspectDocument for Record {
+        async fn run(&self, _: &Document, _: &mut DocumentOutput, _: &Context) -> PluginResult<()> {
+            Err(PluginError::new("a project hook"))
         }
-        run.fire_ready().unwrap();
-        // Answer as a hook that only inspects may: no `document`. Nothing
-        // orders `uses`' hooks after `wire`'s (they write no export), so
-        // their answers may arrive in between: handle those as `drive` does.
-        let mut stripped = 0;
-        while stripped < SOURCES.len() {
-            let joined = tokio::time::timeout(LIMIT, run.tasks.join_next())
-                .await
-                .unwrap()
-                .unwrap();
-            match joined.unwrap().unwrap() {
-                Done::Document {
-                    doc,
-                    document,
-                    mut result,
-                } => {
-                    // `wire` echoes the document; `uses` only inspects.
-                    if result.document.take().is_some() {
-                        stripped += 1;
-                    }
-                    run.running -= 1;
-                    run.document_done(doc, document, result).unwrap();
-                }
-                Done::Project { node, result } => run.project_done(node, result).unwrap(),
-                Done::Delivered { node, to } => {
-                    if let NodeKind::Export(name) = &run.nodes[node].kind {
-                        run.delivered
-                            .extend(to.into_iter().map(|p| (p, name.clone())));
-                    }
-                    run.fired(node).unwrap();
-                }
+    }
+
+    impl RewriteDocument for Record {
+        async fn run(
+            &self,
+            _: &mut Document,
+            _: &mut DocumentOutput<Rewrite>,
+            _: &Context,
+        ) -> PluginResult<()> {
+            Err(PluginError::new("a project hook"))
+        }
+    }
+
+    /// Writes `<source>.bin` (holding the source) to its stash and the
+    /// file to `blobs`.
+    struct Blob;
+
+    impl InspectDocument for Blob {
+        async fn run(
+            &self,
+            doc: &Document,
+            out: &mut DocumentOutput,
+            ctx: &Context,
+        ) -> PluginResult<()> {
+            let file = ctx
+                .stash()
+                .write(&format!("{}.bin", doc.source), doc.source.as_bytes())?;
+            out.add_value("blobs", serde_json::to_value(file)?)
+        }
+    }
+
+    /// Sets `bytes` to the contents of every `blobs` file, joined.
+    struct ReadBlobs;
+
+    impl InspectDocument for ReadBlobs {
+        async fn run(
+            &self,
+            _: &Document,
+            out: &mut DocumentOutput,
+            ctx: &Context,
+        ) -> PluginResult<()> {
+            let mut all = String::new();
+            for e in ctx.entries_value("blobs")?.iter() {
+                let file: lsdocs_plugin_sdk::shape::File = serde_json::from_value(e.value.clone())?;
+                all.push_str(&String::from_utf8_lossy(&ctx.stash().read(&file)?));
             }
-            run.fire_ready().unwrap();
-            run.start_queued();
+            out.set_metadata("bytes", all)
         }
-        tokio::time::timeout(LIMIT, run.drive())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut docs: Vec<DocState> = std::mem::take(&mut run.docs);
-        docs.sort_by_key(|d| d.key);
-        for (d, source) in docs.iter().zip(SOURCES) {
-            let document = d.document.as_ref().unwrap();
-            assert_eq!(document.children, [text(source)], "{source}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stash_files_survive_cached_results() {
+        use lsdocs_plugin_sdk::protocol::Scope::Document as Doc;
+        let plugins = start(
+            "stash",
+            &[
+                ("blob", || {
+                    Plugin::new("blob", "0").cacheable().dynamic_hook(
+                        decl("w", Doc, &[], &[("blobs", serde_json::json!("file"))], None),
+                        Blob,
+                    )
+                }),
+                ("reads", || {
+                    Plugin::new("reads", "0").cacheable().dynamic_hook(
+                        decl(
+                            "r",
+                            Doc,
+                            &[("blobs", serde_json::json!("file"))],
+                            &[],
+                            Some("bytes"),
+                        ),
+                        ReadBlobs,
+                    )
+                }),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let cache = new_cache("stash-cache", &plugins);
+        let stash = plugins.clients()[0].stash().to_path_buf();
+        let mut hit_counts = Vec::new();
+        for round in 0..3 {
+            if round == 2 {
+                std::fs::write(stash.join("a.md.bin"), "A!").unwrap();
+            }
+            begin(&cache);
+            let mut docs = documents();
+            let (result, report) = run_cached(&plugins, &mut docs, &cache).await;
+            result.unwrap();
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            hit_counts.push(hits(&cache));
+            let want = if round == 2 {
+                "A!b.mdc.md"
+            } else {
+                "a.mdb.mdc.md"
+            };
+            assert_eq!(
+                doc(&docs, "c.md").metadata["bytes"],
+                serde_json::json!(want),
+                "{round}"
+            );
         }
-        assert_eq!(*WORDS_READ.lock().unwrap(), Some(serde_json::json!({})));
+        // Cold; then every result; then the writer's (its documents did
+        // not change) but no reader's: a file it reads changed.
+        assert_eq!(hit_counts, [0, 6, 3]);
         plugins.stop().await;
     }
 }

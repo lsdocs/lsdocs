@@ -5,7 +5,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use lsdocs_config::{Command, Config, Launch, Transport};
 use lsdocs_plugin_sdk::protocol::Stage;
@@ -15,7 +14,7 @@ use lsdocs_plugin_sdk::{
 };
 use lsdocs_protocol::doctree::{Document, Value};
 use lsdocs_protocol::{
-    HookDocumentParams, HookProjectParams, HostParseParams, InitializeParams, ParseParams,
+    Entry, HookDocumentParams, HookProjectParams, HostParseParams, InitializeParams, ParseParams,
     ParseResult,
 };
 use lsdocs_runtime::{Builtins, PluginError, Plugins};
@@ -465,16 +464,23 @@ fn hooks_entry(python: String, args: &[&str]) -> lsdocs_config::Plugin {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn export_then_hook_remote() {
+async fn collection_then_hook_remote() {
     let Some(python) = python() else {
         eprintln!("skipped: no Python found");
         return;
     };
-    let root = root("export-remote");
+    let root = root("collection-remote");
     let plugins = start(&root, vec![hooks_entry(python, &[])]).await;
     let client = &plugins.clients()[0];
     client
-        .send_export("greeting", Arc::new(Value::from("hello")))
+        .send_collection(
+            "greeting",
+            vec![Entry {
+                from: "test".into(),
+                source: None,
+                value: Value::from("hello"),
+            }],
+        )
         .await
         .unwrap();
     let result = client

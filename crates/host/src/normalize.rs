@@ -65,7 +65,7 @@ fn link_target(url: &str, from: &str, documents: &BTreeSet<String>) -> Option<Li
         } if documents.contains(&path) => Some(LinkTarget {
             document: Some(path),
             anchor: fragment,
-            label: None,
+            ..LinkTarget::default()
         }),
         _ => None,
     }
@@ -217,6 +217,50 @@ fn unwrap_pending(nodes: &mut Vec<Node>, diagnostics: &mut Vec<Diagnostic>) {
         }
         if let Some(children) = nodes[i].children_mut() {
             unwrap_pending(children, diagnostics);
+        }
+        i += 1;
+    }
+}
+
+/// Warns of each `directive` and `role` node no plugin handled (codes
+/// `unhandled-directive` and `unhandled-role`). One its parser parsed into
+/// children is replaced by them; one it did not (an unknown directive,
+/// whose body is its raw `content`) is kept whole, for the renderer to
+/// show as written. Run after [`pending_references`].
+pub(crate) fn unhandled_syntax(doc: &mut Document) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    unwrap_syntax(&mut doc.children, &mut diagnostics);
+    diagnostics
+}
+
+fn unwrap_syntax(nodes: &mut Vec<Node>, diagnostics: &mut Vec<Diagnostic>) {
+    let mut i = 0;
+    while i < nodes.len() {
+        let found = match &mut nodes[i] {
+            Node::Directive(d) => Some(("directive", &d.name, d.span, &mut d.children)),
+            Node::Role(r) => Some(("role", &r.name, r.span, &mut r.children)),
+            _ => None,
+        };
+        if let Some((kind, name, span, children)) = found {
+            diagnostics.push(Diagnostic {
+                severity: Severity::Warning,
+                message: format!("no plugin handles the {kind} `{name}`"),
+                span,
+                code: Some(format!("unhandled-{kind}")),
+                ..Diagnostic::default()
+            });
+            if children.is_empty() {
+                // Not parsed: kept as written, for the renderer.
+                i += 1;
+                continue;
+            }
+            // Its children take its place and are looked at next.
+            let children = std::mem::take(children);
+            nodes.splice(i..=i, children);
+            continue;
+        }
+        if let Some(children) = nodes[i].children_mut() {
+            unwrap_syntax(children, diagnostics);
         }
         i += 1;
     }
@@ -405,7 +449,7 @@ mod tests {
             Some(LinkTarget {
                 document: document.map(Into::into),
                 anchor: anchor.map(Into::into),
-                label: None,
+                ..LinkTarget::default()
             })
         };
         assert_eq!(
@@ -456,7 +500,7 @@ mod tests {
         let resolved = Some(LinkTarget {
             document: Some("b.rst".into()),
             anchor: Some("x".into()),
-            label: None,
+            ..LinkTarget::default()
         });
         assert_eq!(targets, [resolved, label]);
     }
@@ -535,5 +579,61 @@ mod tests {
                 .any(|n| matches!(n, Node::PendingReference(_))),
             "{doc:?}"
         );
+    }
+
+    #[test]
+    fn unhandled_directive_is_unwrapped_with_a_warning() {
+        let mut doc = Document::new("a.md");
+        doc.children = vec![Node::Directive(lsdocs_protocol::doctree::Directive {
+            name: "note".into(),
+            span: Some(Span::new(0, 3)),
+            children: vec![Node::Paragraph(Paragraph {
+                children: vec![text("hi")],
+                ..Paragraph::default()
+            })],
+            ..Default::default()
+        })];
+        let diagnostics = unhandled_syntax(&mut doc);
+        assert!(matches!(doc.children[..], [Node::Paragraph(_)]));
+        assert_eq!(diagnostics.len(), 1);
+        let d = &diagnostics[0];
+        assert_eq!(d.code.as_deref(), Some("unhandled-directive"));
+        assert_eq!(d.message, "no plugin handles the directive `note`");
+        assert_eq!(d.span, Some(Span::new(0, 3)));
+    }
+
+    #[test]
+    fn unhandled_role_is_unwrapped_with_a_warning() {
+        let mut doc = Document::new("a.md");
+        doc.children = vec![Node::Paragraph(Paragraph {
+            children: vec![
+                text("see "),
+                Node::Role(lsdocs_protocol::doctree::Role {
+                    name: "kbd".into(),
+                    children: vec![text("Ctrl")],
+                    ..Default::default()
+                }),
+            ],
+            ..Paragraph::default()
+        })];
+        let diagnostics = unhandled_syntax(&mut doc);
+        assert_eq!(doc.children[0].children(), [text("see "), text("Ctrl")]);
+        assert_eq!(diagnostics[0].code.as_deref(), Some("unhandled-role"));
+        assert_eq!(diagnostics[0].message, "no plugin handles the role `kbd`");
+    }
+
+    #[test]
+    fn unparsed_directive_is_kept_with_a_warning() {
+        let mut doc = Document::new("a.rst");
+        let mermaid = Node::Directive(lsdocs_protocol::doctree::Directive {
+            name: "mermaid".into(),
+            content: Some("graph LR; a --> b".into()),
+            ..Default::default()
+        });
+        doc.children = vec![mermaid.clone()];
+        let diagnostics = unhandled_syntax(&mut doc);
+        assert_eq!(doc.children, [mermaid]);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code.as_deref(), Some("unhandled-directive"));
     }
 }

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use lsdocs_config::Config;
 use lsdocs_protocol::{Diagnostic, InitializeParams, Syntax};
 
+use crate::collections::{self, CollectionPlan};
 use crate::definitions::{self, Definer, Resolved};
 use crate::graph::{self, BuildGraph, PluginHooks};
 use crate::plugin::{Events, PluginClient};
@@ -27,6 +28,8 @@ pub struct Plugins {
     resolved: Resolved,
     /// The running clients' hooks, ordered; replaced with `resolved`.
     graph: BuildGraph,
+    /// The running clients' collections; replaced with `resolved`.
+    collections: CollectionPlan,
 }
 
 impl std::fmt::Debug for Plugins {
@@ -52,6 +55,7 @@ impl Plugins {
             clients,
             resolved: Resolved::default(),
             graph: BuildGraph::default(),
+            collections: CollectionPlan::default(),
             events,
             init,
             root: root.to_path_buf(),
@@ -67,14 +71,24 @@ impl Plugins {
     /// hooks. If the definitions clash or the graph cannot be built, every
     /// plugin is stopped (none is left running) and the error is returned.
     async fn settle(&mut self) -> Result<(), PluginError> {
-        let settled = resolve_definitions(&self.entries, &self.clients)
-            .and_then(|resolved| Ok((resolved, hook_graph(&self.entries, &self.clients)?)));
+        let settled = resolve_definitions(&self.entries, &self.clients).and_then(|resolved| {
+            let (graph, plan) = hook_graph(&self.entries, &self.clients)?;
+            Ok((resolved, graph, plan))
+        });
         match settled {
-            Ok((resolved, graph)) => {
+            Ok((resolved, graph, plan)) => {
                 self.events
                     .set_plugins(&self.clients, resolved.syntax.clone());
                 self.resolved = resolved;
                 self.graph = graph;
+                for (i, client) in self.clients.iter().enumerate() {
+                    if let Err(e) = client.initialized(collections::unread_for(&plan, i)).await {
+                        self.collections = plan;
+                        self.stop_all().await;
+                        return Err(e);
+                    }
+                }
+                self.collections = plan;
                 Ok(())
             }
             Err(e) => {
@@ -89,6 +103,7 @@ impl Plugins {
         self.events.set_plugins(&[], Syntax::default());
         self.resolved = Resolved::default();
         self.graph = BuildGraph::default();
+        self.collections = CollectionPlan::default();
         stop_clients(std::mem::take(&mut self.clients)).await;
     }
 
@@ -154,6 +169,10 @@ impl Plugins {
                 }
             }
         }
+        if revived.is_empty() && result.is_ok() {
+            // All were alive: what they define and declare is unchanged.
+            return Ok(revived);
+        }
         // A revived plugin may define other things (or declare other hooks)
         // than it did before, so the definitions are resolved and the graph
         // built again from the running clients, before the error of a
@@ -185,6 +204,11 @@ impl Plugins {
         &self.graph
     }
 
+    /// The running plugins' collections, planned when they were started.
+    pub fn collections(&self) -> &CollectionPlan {
+        &self.collections
+    }
+
     /// What the plugins were told in `initialize`.
     pub fn init(&self) -> &InitializeParams {
         &self.init
@@ -210,7 +234,7 @@ impl Plugins {
 }
 
 /// Resolves what `clients` define (one per entry, in config order) and logs
-/// which overrides won.
+/// each replacement.
 fn resolve_definitions(
     entries: &[lsdocs_config::Plugin],
     clients: &[Arc<PluginClient>],
@@ -222,15 +246,13 @@ fn resolve_definitions(
             config_name: &entry.name,
             defines: &client.capabilities().defines,
             overrides: &entry.overrides,
+            builtins: client.capabilities().parse.as_ref().map(|p| &p.builtins),
         })
         .collect();
     let resolved =
         definitions::resolve(&definers).map_err(|e| PluginError::Config(e.to_string()))?;
-    for note in &resolved.notes {
-        tracing::info!("{note}");
-    }
-    for note in &resolved.quiet_notes {
-        tracing::debug!("{note}");
+    for replacement in &resolved.replaced {
+        tracing::info!("{replacement}");
     }
     for warning in &resolved.unmatched {
         tracing::warn!("{warning}");
@@ -238,11 +260,12 @@ fn resolve_definitions(
     Ok(resolved)
 }
 
-/// Orders the hooks `clients` declared (one per entry, in config order).
+/// Orders the hooks `clients` declared (one per entry, in config order) and
+/// plans their collections.
 fn hook_graph(
     entries: &[lsdocs_config::Plugin],
     clients: &[Arc<PluginClient>],
-) -> Result<BuildGraph, PluginError> {
+) -> Result<(BuildGraph, CollectionPlan), PluginError> {
     let plugins: Vec<_> = entries
         .iter()
         .zip(clients)
@@ -250,13 +273,23 @@ fn hook_graph(
             name: client.plugin_name().to_owned(),
             config_name: entry.name.clone(),
             hooks: client.capabilities().hooks.clone(),
+            render: client
+                .capabilities()
+                .render
+                .as_ref()
+                .map(|r| (r.reads.clone(), r.writes.clone())),
         })
         .collect();
+    let plan =
+        collections::plan_collections(&plugins).map_err(|e| PluginError::Config(e.to_string()))?;
+    for warning in &plan.warnings {
+        tracing::warn!("{warning}");
+    }
     let graph = graph::build_graph(&plugins).map_err(|e| PluginError::Config(e.to_string()))?;
     for warning in &graph.warnings {
         tracing::warn!("{warning}");
     }
-    Ok(graph)
+    Ok((graph, plan))
 }
 
 /// Starts the plugins `entries` describe, in order; if one fails, stops

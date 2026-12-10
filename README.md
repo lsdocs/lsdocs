@@ -11,7 +11,7 @@ plugin), but what it outputs is up to the renderer: a render plugin can
 produce other formats, such as LaTeX or PDF.
 
 This repository holds the host and the `lsdocs` command line tool
-(`build`, `serve`, `init`); the protocol, the SDKs, the parsers and the
+(`build`, `serve`, `init`, `shapes`); the protocol, the SDKs, the parsers and the
 other plugins are the organization's other repositories
 (https://github.com/lsdocs; the map is in ROADMAP.md, "The split").
 Documentation: https://lsdocs.github.io.
@@ -22,6 +22,10 @@ traces each document, and `LSDOCS_LOG` (an `EnvFilter` directive) replaces
 all three. In a terminal, `lsdocs serve` takes single-key commands: `r`
 restarts the plugins and rebuilds, `d` switches debug output on and off,
 `h` lists the keys, and `q` quits.
+
+`lsdocs build --graph` prints the order the plugins' hooks run in, and
+`lsdocs shapes` each collection's writers and readers with the shape each
+declared (`--rust` prints a `#[derive(Shape)]` type for each shape).
 
 The built-in plugins are default features of the `lsdocs` crate, one per
 builtin (`parser-myst`, `render-html`, `apidoc-python`, ...); without

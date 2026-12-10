@@ -9,6 +9,7 @@ use lsdocs_host::{BuildOptions, Builtins};
 mod keys;
 mod log;
 mod serve;
+mod shapes;
 
 /// A documentation processor with language-agnostic plugins.
 #[derive(Debug, Parser)]
@@ -58,6 +59,16 @@ enum Commands {
         /// Print the order the hooks run in and exit; builds nothing.
         #[arg(long)]
         graph: bool,
+    },
+    /// List each collection's writers and readers and the shape each
+    /// declared; builds nothing.
+    Shapes {
+        /// Path to the config file. Paths in it are relative to its directory.
+        #[arg(short, long, default_value = "lsdocs.toml")]
+        config: PathBuf,
+        /// Print a `#[derive(Shape)]` type for each distinct shape instead.
+        #[arg(long)]
+        rust: bool,
     },
     /// Build the project as a website, serve it, and rebuild and reload
     /// pages on changes.
@@ -199,6 +210,7 @@ fn main() -> ExitCode {
             &BuildOptions { cache: !no_cache },
             fail_on_warning,
         )),
+        Commands::Shapes { config, rust } => runtime.block_on(print_shapes(&config, rust)),
         Commands::Serve {
             config,
             source_dir,
@@ -289,6 +301,25 @@ async fn build(
 }
 
 /// Starts the plugins, prints the hook graph, and stops them.
+/// Starts the plugins, prints their collections (see [`shapes`]), and stops
+/// them. A shape mismatch fails the start, and so this.
+async fn print_shapes(config_path: &Path, rust: bool) -> Result<ExitCode, String> {
+    let config = load_config(config_path, Overrides::default())?;
+    let root = project_root(config_path);
+    let options = BuildOptions { cache: false };
+    let session = lsdocs_host::Session::start(config, &root, &builtins(), &options)
+        .await
+        .map_err(|e| e.to_string())?;
+    let plan = session.collections();
+    if rust {
+        print!("{}", shapes::rust(plan));
+    } else {
+        print!("{}", shapes::list(plan, session.graph().plugins()));
+    }
+    session.stop().await;
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn print_graph(
     config_path: &Path,
     cli: Overrides,
