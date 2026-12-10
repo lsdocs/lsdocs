@@ -75,9 +75,13 @@ fn sample_site_output() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
+    // The one warning expected: `reference/rst.rst` shows how a directive
+    // no plugin handles is displayed.
+    let expected = "warning[unhandled-directive]: reference/rst.rst:44:1: no plugin handles the directive `mermaid`";
+    let rest = stderr.replacen(expected, "", 1);
     assert!(
-        !stderr.contains("warning") && !stderr.contains("error"),
-        "the sample site should build cleanly:\n{stderr}"
+        stderr.contains(expected) && !rest.contains("warning") && !rest.contains("error"),
+        "the sample site should build with only the expected warning:\n{stderr}"
     );
 
     let mut built = Vec::new();

@@ -72,9 +72,9 @@ core node kinds.</p>
 <tr><td>rst</td><td>html</td></tr>
 </table>
 </div>
-<div class="lsd-mermaid">
+<div class="lsd-directive" data-name="mermaid">
 <div class="lsd-admonition" data-kind="warning">
-<p class="lsd-admonition-title">Unknown doc tree node &quot;mermaid&quot;</p>
+<p class="lsd-admonition-title">Unknown directive &quot;mermaid&quot;</p>
 <lsd-copy><figure class="lsd-code"><figcaption class="lsd-code-title">content</figcaption><pre><code>graph LR; rst --&gt; html</code></pre></figure></lsd-copy>
 </div>
 </div>
