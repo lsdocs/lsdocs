@@ -222,9 +222,11 @@ fn unwrap_pending(nodes: &mut Vec<Node>, diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
-/// Replaces each `directive` and `role` node no plugin handled by its
-/// children, with a warning (codes `unhandled-directive` and
-/// `unhandled-role`). Run after [`pending_references`].
+/// Warns of each `directive` and `role` node no plugin handled (codes
+/// `unhandled-directive` and `unhandled-role`). One its parser parsed into
+/// children is replaced by them; one it did not (an unknown directive,
+/// whose body is its raw `content`) is kept whole, for the renderer to
+/// show as written. Run after [`pending_references`].
 pub(crate) fn unhandled_syntax(doc: &mut Document) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     unwrap_syntax(&mut doc.children, &mut diagnostics);
@@ -247,6 +249,11 @@ fn unwrap_syntax(nodes: &mut Vec<Node>, diagnostics: &mut Vec<Diagnostic>) {
                 code: Some(format!("unhandled-{kind}")),
                 ..Diagnostic::default()
             });
+            if children.is_empty() {
+                // Not parsed: kept as written, for the renderer.
+                i += 1;
+                continue;
+            }
             // Its children take its place and are looked at next.
             let children = std::mem::take(children);
             nodes.splice(i..=i, children);
@@ -613,5 +620,20 @@ mod tests {
         assert_eq!(doc.children[0].children(), [text("see "), text("Ctrl")]);
         assert_eq!(diagnostics[0].code.as_deref(), Some("unhandled-role"));
         assert_eq!(diagnostics[0].message, "no plugin handles the role `kbd`");
+    }
+
+    #[test]
+    fn unparsed_directive_is_kept_with_a_warning() {
+        let mut doc = Document::new("a.rst");
+        let mermaid = Node::Directive(lsdocs_protocol::doctree::Directive {
+            name: "mermaid".into(),
+            content: Some("graph LR; a --> b".into()),
+            ..Default::default()
+        });
+        doc.children = vec![mermaid.clone()];
+        let diagnostics = unhandled_syntax(&mut doc);
+        assert_eq!(doc.children, [mermaid]);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code.as_deref(), Some("unhandled-directive"));
     }
 }
