@@ -746,7 +746,7 @@ fn graph_flag_prints_order() {
     assert!(!out.exists(), "--graph must not write the output directory");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let first = stdout.lines().next().unwrap();
-    assert!(first.starts_with("1. resolve document sphinx/"), "{first}");
+    assert!(first.starts_with("1. edit document sphinx/"), "{first}");
     assert!(
         stdout.lines().any(|l| l.starts_with("  after: ")),
         "{stdout}"
@@ -832,7 +832,10 @@ fn index_page_comes_after_draft_generated_pages() {
                 "\"\"\"The package.\n\n:index:`Widget factory`\n\"\"\"\n",
             ),
             ("docs/index.md", "# Home\n\nWelcome.\n"),
-            (".config/lsdocs/python/settings.toml", "paths = [\"src/pkg\"]\n"),
+            (
+                ".config/lsdocs/python/settings.toml",
+                "paths = [\"src/pkg\"]\n",
+            ),
         ],
         &[
             ("markdown", "parser-myst"),
