@@ -125,10 +125,11 @@ Every stage is still a barrier.
   sphinx-addons and transform-links use them today.
 - Ordering rule 3 and the startup errors tied to rule 3 and
   `before`/`after` go. These stay:
-  - a hook that reads a collection at an equal or lower priority than a
-    writer of it in its stage, or in an earlier stage. A collection is
-    only read once complete. A tie is an error too, rather than letting
-    config order decide it;
+  - a hook that reads a collection ordered before a writer of it (a
+    later stage, or a lower priority in the same stage). A collection is
+    only read once complete. A tie between hooks of different plugins is
+    an error too, rather than letting config order decide it; within one
+    plugin, the plugin's own hook order decides;
   - a renderer that reads a collection an `index` or `audit` hook
     writes;
   - a hook or renderer that writes `pages`, a hook that reads it outside
@@ -217,7 +218,9 @@ Known constraints:
   unless it wants them; it filters on object directives, so a priority
   that puts every `collect` before every `generate` keeps rc.4's
   behaviour.
-- **sphinx-addons** (the hard case): `collect` and `titles` feed `site`
+- **sphinx-addons** (the hard case; plan decision: `collect`, `titles`
+  and `site` move to `generate`, after apidoc's generators, as apidoc's
+  pipeline does; `apply` stays in `edit` at `early`): `collect` and `titles` feed `site`
   (which writes the index page and `link-targets`), and `site` feeds
   `apply`. Today `after` pins hold this together. With priorities the
   pipeline is `collect`/`titles` < `site` < `apply`. `apply` turns
@@ -254,6 +257,7 @@ Close each issue only when its fix lands, with a test that pins it.
 - `Data::Documents` as a write-only item, or a `generates` flag.
 - How the scheduler represents in-stage project-hook waits (an extension
   of rc.4's barrier nodes is the natural fit).
-- Cache-key impact: a hook's priority changes what it sees, so whether
-  it belongs in the key.
+- Cache keys need no change (plan decision): a hook's key covers the
+  document as it reaches the hook, which already reflects every hook
+  before it.
 - Whether `lsdocs build --graph` groups by stage and priority.
