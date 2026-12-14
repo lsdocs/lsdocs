@@ -5,6 +5,8 @@ Python, on the codec of examples/plugins/txt-parser.
     hook_plugin.py <id> slow           sleeps 0.3 s per request, answers late
     hook_plugin.py <id> fail <marker>  fails if the file <marker> exists
                                        (removing it), else answers at once
+    hook_plugin.py <id> old-stage      declares its hook in `structure`, a
+                                       stage name from before 1.0-rc.4
 
 It handles one request at a time and ignores `$/cancel`, so requests the
 host gave up on are still answered, after it moved on.
@@ -36,7 +38,7 @@ def handle(method, params):
                 "hooks": [{
                     "id": HOOK,
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "structure" if MODE == "old-stage" else "edit",
                     "reads": [{"metadata": "title"}],
                     "writes": [{"metadata": HOOK}],
                 }],

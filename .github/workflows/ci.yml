@@ -51,6 +51,43 @@ jobs:
     permissions:
       contents: read
 
+  # The SDK's toc port tests: each binding's port of transform-toc (Python,
+  # Node.js, Lua) must build the SDK's sample site exactly as the Rust one
+  # does. They run here, with the lsdocs just built and the SDK revision
+  # Cargo.lock pins, not in the SDK's CI: an lsdocs for a breaking SDK
+  # change only exists once lsdocs depends on it (lsdocs-plugin-sdk#46).
+  binding-ports:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: lsdocs/.github/.github/setup-repo@main
+        with:
+          mise-install-args: cargo:nur
+      # Only the builtins the sample site's config names.
+      - run: cargo build -p lsdocs --no-default-features --features parser-myst,parser-rst,sphinx-addons,transform-toc,transform-links,render-html
+      - name: Find the SDK revision Cargo.lock pins
+        id: sdk
+        run: |
+          rev=$(grep -A2 '^name = "lsdocs-plugin-sdk"$' Cargo.lock | grep -oE '#[0-9a-f]{40}' | tr -d '#')
+          test -n "$rev"
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lsdocs/lsdocs-plugin-sdk
+          ref: ${{ steps.sdk.outputs.rev }}
+          path: sdk
+          persist-credentials: false
+      # The SDK's own tools (uv, Node.js, Python, nur).
+      - run: mise install
+        working-directory: sdk
+      - run: nur test ports
+        working-directory: sdk
+        env:
+          LSDOCS_BIN: ${{ github.workspace }}/target/debug/lsdocs
+
   # Each crate on its own rust-version (nur msrv installs the toolchains).
   msrv:
     uses: lsdocs/.github/.github/workflows/msrv.yml@main

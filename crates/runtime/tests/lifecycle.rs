@@ -98,19 +98,19 @@ impl RunProject for Mark {
 fn marks() -> Plugin {
     Plugin::new("marks", "0")
         .hook(
-            Hook::document("mark", Stage::Decorate)
+            Hook::document("mark", Stage::Layout)
                 .reads_metadata(&["title"])
                 .writes_metadata(&["marked"]),
             Mark,
         )
         .hook(
-            Hook::document("headings", Stage::Decorate)
+            Hook::document("headings", Stage::Layout)
                 .reads_nodes([Kind::Heading])
                 .writes_metadata(&["headings"]),
             Mark,
         )
         .hook(
-            Hook::project("generate", Stage::Structure).writes_documents(),
+            Hook::project("generate", Stage::Draft).writes_documents(),
             Mark,
         )
 }
@@ -122,7 +122,7 @@ fn builtins() -> Builtins {
         .with("marks", marks)
         .with("first", || {
             Plugin::new("first", "0").hook(
-                Hook::document("a", Stage::Decorate)
+                Hook::document("a", Stage::Layout)
                     .writes_metadata(&["a"])
                     .after("second/b"),
                 Mark,
@@ -130,7 +130,7 @@ fn builtins() -> Builtins {
         })
         .with("second", || {
             Plugin::new("second", "0").hook(
-                Hook::document("b", Stage::Decorate)
+                Hook::document("b", Stage::Layout)
                     .writes_metadata(&["b"])
                     .after("first/a"),
                 Mark,

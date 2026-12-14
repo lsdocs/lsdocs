@@ -62,11 +62,12 @@ pub enum GraphError {
         /// The writing hook or renderer.
         writer: String,
     },
-    /// A renderer reads a collection an `assemble` hook writes.
-    RenderReadsAssemble {
+    /// A renderer reads a collection a post-render (`index` or `audit`)
+    /// hook writes.
+    RenderReadsPostRender {
         /// The collection.
         name: String,
-        /// The `assemble` hook writing it.
+        /// The post-render hook writing it.
         hook: String,
     },
     /// A `before` / `after` entry is not `<plugin>/<id>` or `<plugin>/*`.
@@ -76,10 +77,12 @@ pub enum GraphError {
         /// The entry.
         reference: String,
     },
-    /// An `assemble` hook that is not `project` scope.
-    ProjectAssembleScope {
+    /// A post-render (`index` or `audit`) hook that is not `project` scope.
+    PostRenderScope {
         /// The hook.
         hook: String,
+        /// Its stage's name.
+        stage: &'static str,
     },
 }
 
@@ -101,17 +104,17 @@ impl fmt::Display for GraphError {
                 f,
                 "hook {reader} reads collection `{name}` but runs before {writer}, which writes it"
             ),
-            Self::RenderReadsAssemble { name, hook } => write!(
+            Self::RenderReadsPostRender { name, hook } => write!(
                 f,
-                "a renderer reads collection `{name}`, which the assemble hook {hook} writes after render"
+                "a renderer reads collection `{name}`, which the hook {hook} writes after render"
             ),
             Self::BadReference { hook, reference } => write!(
                 f,
                 "hook {hook} has the reference {reference:?}; expected \"<plugin>/<id>\" or \"<plugin>/*\""
             ),
-            Self::ProjectAssembleScope { hook } => write!(
+            Self::PostRenderScope { hook, stage } => write!(
                 f,
-                "hook {hook} runs in the assemble stage, so its scope must be project"
+                "hook {hook} runs in the {stage} stage, so its scope must be project"
             ),
         }
     }
@@ -203,11 +206,17 @@ impl BuildGraph {
 
 fn stage_name(s: Stage) -> &'static str {
     match s {
-        Stage::Structure => "structure",
-        Stage::Resolve => "resolve",
-        Stage::Decorate => "decorate",
-        Stage::Assemble => "assemble",
+        Stage::Draft => "draft",
+        Stage::Edit => "edit",
+        Stage::Layout => "layout",
+        Stage::Index => "index",
+        Stage::Audit => "audit",
     }
+}
+
+/// Whether hooks of `s` run after render: `index` and `audit`.
+pub fn post_render(s: Stage) -> bool {
+    matches!(s, Stage::Index | Stage::Audit)
 }
 
 fn label(plugins: &[PluginHooks], h: HookRef) -> String {
@@ -338,8 +347,11 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
     let mut warnings = Vec::new();
     for i in 0..n {
         let d = decl(i);
-        if d.stage == Stage::Assemble && d.scope != Scope::Project {
-            return Err(GraphError::ProjectAssembleScope { hook: name(i) });
+        if post_render(d.stage) && d.scope != Scope::Project {
+            return Err(GraphError::PostRenderScope {
+                hook: name(i),
+                stage: stage_name(d.stage),
+            });
         }
         for (list, is_before) in [(&d.before, true), (&d.after, false)] {
             for reference in list {
@@ -394,10 +406,11 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
 
     let mut edges = Edges::new(n);
 
-    // 1. Stage order between related hooks.
+    // 1. Stage order: stages are barriers, so every hook of an earlier
+    // stage precedes every hook of a later one.
     for a in 0..n {
         for b in (a + 1)..n {
-            if decl(a).stage != decl(b).stage && related(a, b) {
+            if decl(a).stage != decl(b).stage {
                 if decl(a).stage < decl(b).stage {
                     edges.add(a, b);
                 } else {
@@ -465,7 +478,7 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
     }
 
     // 5. Collections: every writer before every reader; renderers run
-    // after every hook but the assemble ones.
+    // after every hook but the post-render ones.
     let mut collections: BTreeSet<&str> = BTreeSet::new();
     for i in 0..n {
         for d in reads[i].iter().chain(writes[i]) {
@@ -494,13 +507,13 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
             continue;
         };
         for i in 0..n {
-            let assemble = decl(i).stage == Stage::Assemble;
+            let post = post_render(decl(i).stage);
             for d in render_reads {
                 if let Data::Collection(c) = d
-                    && assemble
+                    && post
                     && names_collection(writes[i], &c.name)
                 {
-                    return Err(GraphError::RenderReadsAssemble {
+                    return Err(GraphError::RenderReadsPostRender {
                         name: c.name.clone(),
                         hook: name(i),
                     });
@@ -508,7 +521,7 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
             }
             for d in render_writes {
                 if let Data::Collection(c) = d
-                    && !assemble
+                    && !post
                     && names_collection(reads[i], &c.name)
                 {
                     return Err(GraphError::CollectionReadBeforeWritten {
@@ -590,7 +603,7 @@ mod tests {
         h(id, Scope::Document, stage, reads, writes)
     }
     fn all_nodes(id: &str) -> HookDecl {
-        doc(id, Stage::Decorate, &[n("*")], &[n("*")])
+        doc(id, Stage::Layout, &[n("*")], &[n("*")])
     }
     fn p(name: &str, hooks: Vec<HookDecl>) -> PluginHooks {
         PluginHooks {
@@ -607,8 +620,8 @@ mod tests {
     #[test]
     fn stage_orders_related_hooks() {
         let g = build_graph(&[
-            p("a", vec![doc("dec", Stage::Decorate, &[], &[n("section")])]),
-            p("b", vec![doc("st", Stage::Structure, &[], &[n("section")])]),
+            p("a", vec![doc("dec", Stage::Layout, &[], &[n("section")])]),
+            p("b", vec![doc("st", Stage::Draft, &[], &[n("section")])]),
         ])
         .unwrap();
         assert!(g.precedes(r(1, 0), r(0, 0)));
@@ -616,12 +629,46 @@ mod tests {
     }
 
     #[test]
+    fn stage_orders_unrelated_hooks() {
+        let g = build_graph(&[
+            p("a", vec![doc("lay", Stage::Layout, &[], &[m("x")])]),
+            p("b", vec![doc("dr", Stage::Draft, &[], &[m("y")])]),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(1, 0), r(0, 0)));
+    }
+
+    #[test]
+    fn audit_after_index() {
+        let g = build_graph(&[p(
+            "a",
+            vec![
+                h("au", Scope::Project, Stage::Audit, &[], &[]),
+                h("ix", Scope::Project, Stage::Index, &[], &[]),
+            ],
+        )])
+        .unwrap();
+        assert!(g.precedes(r(0, 1), r(0, 0)));
+    }
+
+    #[test]
+    fn audit_must_be_project_scope() {
+        let err = build_graph(&[p("a", vec![doc("x", Stage::Audit, &[], &[])])])
+            .err()
+            .unwrap();
+        assert_eq!(
+            err.to_string(),
+            "hook a/x runs in the audit stage, so its scope must be project"
+        );
+    }
+
+    #[test]
     fn unrelated_hooks_are_unordered() {
         let g = build_graph(&[
-            p("toc", vec![doc("toc", Stage::Decorate, &[], &[m("toc")])]),
+            p("toc", vec![doc("toc", Stage::Layout, &[], &[m("toc")])]),
             p(
                 "hl",
-                vec![doc("hl", Stage::Decorate, &[n("code")], &[n("code")])],
+                vec![doc("hl", Stage::Layout, &[n("code")], &[n("code")])],
             ),
         ])
         .unwrap();
@@ -632,8 +679,8 @@ mod tests {
     #[test]
     fn writer_before_reader_within_a_stage() {
         let g = build_graph(&[
-            p("a", vec![doc("rd", Stage::Decorate, &[m("toc")], &[])]),
-            p("b", vec![doc("wr", Stage::Decorate, &[], &[m("toc")])]),
+            p("a", vec![doc("rd", Stage::Layout, &[m("toc")], &[])]),
+            p("b", vec![doc("wr", Stage::Layout, &[], &[m("toc")])]),
         ])
         .unwrap();
         assert!(g.precedes(r(1, 0), r(0, 0)));
@@ -643,8 +690,8 @@ mod tests {
     fn mutual_writers_fall_back_to_config_order() {
         let both = [n("section")];
         let g = build_graph(&[
-            p("a", vec![doc("x", Stage::Resolve, &both, &both)]),
-            p("b", vec![doc("y", Stage::Resolve, &both, &both)]),
+            p("a", vec![doc("x", Stage::Edit, &both, &both)]),
+            p("b", vec![doc("y", Stage::Edit, &both, &both)]),
         ])
         .unwrap();
         assert!(g.precedes(r(0, 0), r(1, 0)));
@@ -652,11 +699,11 @@ mod tests {
 
     #[test]
     fn before_after_overrides_data_flow() {
-        let mut reader = doc("rd", Stage::Decorate, &[m("toc")], &[]);
+        let mut reader = doc("rd", Stage::Layout, &[m("toc")], &[]);
         reader.before = vec!["w/x".into()];
         let g = build_graph(&[
             p("a", vec![reader]),
-            p("w", vec![doc("x", Stage::Decorate, &[], &[m("toc")])]),
+            p("w", vec![doc("x", Stage::Layout, &[], &[m("toc")])]),
         ])
         .unwrap();
         assert!(g.precedes(r(0, 0), r(1, 0)));
@@ -664,11 +711,11 @@ mod tests {
 
     #[test]
     fn before_against_stage_is_an_error() {
-        let mut late = doc("late", Stage::Decorate, &[], &[]);
+        let mut late = doc("late", Stage::Layout, &[], &[]);
         late.before = vec!["b/early".into()];
         let err = build_graph(&[
             p("a", vec![late]),
-            p("b", vec![doc("early", Stage::Structure, &[], &[])]),
+            p("b", vec![doc("early", Stage::Draft, &[], &[])]),
         ])
         .err()
         .unwrap();
@@ -679,9 +726,9 @@ mod tests {
 
     #[test]
     fn before_after_cycle_is_an_error() {
-        let mut x = doc("x", Stage::Decorate, &[], &[]);
+        let mut x = doc("x", Stage::Layout, &[], &[]);
         x.before = vec!["b/y".into()];
-        let mut y = doc("y", Stage::Decorate, &[], &[]);
+        let mut y = doc("y", Stage::Layout, &[], &[]);
         y.before = vec!["a/x".into()];
         let err = build_graph(&[p("a", vec![x]), p("b", vec![y])])
             .err()
@@ -697,8 +744,8 @@ mod tests {
 
     #[test]
     fn collection_read_before_written_is_an_error() {
-        let reader = h("rd", Scope::Project, Stage::Structure, &[e("e")], &[]);
-        let writer = h("wr", Scope::Project, Stage::Decorate, &[], &[e("e")]);
+        let reader = h("rd", Scope::Project, Stage::Draft, &[e("e")], &[]);
+        let writer = h("wr", Scope::Project, Stage::Layout, &[], &[e("e")]);
         let err = build_graph(&[p("a", vec![reader]), p("b", vec![writer])])
             .err()
             .unwrap();
@@ -726,23 +773,23 @@ mod tests {
         .unwrap();
         assert_eq!(
             g.render(),
-            "1. decorate document a/x\n2. decorate document b/y\n  after: a/x\n\
-             3. decorate document c/z\n  after: b/y\n"
+            "1. layout document a/x\n2. layout document b/y\n  after: a/x\n\
+             3. layout document c/z\n  after: b/y\n"
         );
     }
 
     #[test]
     fn missing_reference_is_ignored() {
-        let mut x = doc("x", Stage::Decorate, &[], &[]);
+        let mut x = doc("x", Stage::Layout, &[], &[]);
         x.after = vec!["absent/*".into()];
         assert!(build_graph(&[p("a", vec![x])]).is_ok());
     }
 
     #[test]
     fn unknown_hook_of_a_configured_plugin_warns() {
-        let mut x = doc("x", Stage::Decorate, &[], &[]);
+        let mut x = doc("x", Stage::Layout, &[], &[]);
         x.after = vec!["b/gone".into(), "b/*".into(), "absent/y".into()];
-        let y = doc("y", Stage::Decorate, &[], &[]);
+        let y = doc("y", Stage::Layout, &[], &[]);
         let g = build_graph(&[p("a", vec![x]), p("b", vec![y])]).unwrap();
         assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
         assert!(g.warnings[0].contains("a/x") && g.warnings[0].contains("b/gone"));
@@ -751,7 +798,7 @@ mod tests {
 
     #[test]
     fn bad_reference_is_an_error() {
-        let mut x = doc("x", Stage::Decorate, &[], &[]);
+        let mut x = doc("x", Stage::Layout, &[], &[]);
         x.after = vec!["nope".into()];
         let err = build_graph(&[p("a", vec![x])]).err().unwrap();
         assert!(matches!(err, GraphError::BadReference { .. }));
@@ -759,9 +806,9 @@ mod tests {
 
     #[test]
     fn reference_matches_every_instance() {
-        let mut x = doc("x", Stage::Decorate, &[], &[]);
+        let mut x = doc("x", Stage::Layout, &[], &[]);
         x.after = vec!["toc/*".into()];
-        let toc = || doc("t", Stage::Decorate, &[], &[m("toc")]);
+        let toc = || doc("t", Stage::Layout, &[], &[m("toc")]);
         let g = build_graph(&[
             p("toc", vec![toc()]),
             p("other", vec![x]),
@@ -777,10 +824,10 @@ mod tests {
         let ps = vec![
             p(
                 "a",
-                vec![all_nodes("x"), doc("y", Stage::Resolve, &[], &[m("k")])],
+                vec![all_nodes("x"), doc("y", Stage::Edit, &[], &[m("k")])],
             ),
-            p("b", vec![doc("z", Stage::Structure, &[m("k")], &[])]),
-            p("c", vec![doc("w", Stage::Decorate, &[n("q")], &[n("q")])]),
+            p("b", vec![doc("z", Stage::Draft, &[m("k")], &[])]),
+            p("c", vec![doc("w", Stage::Layout, &[n("q")], &[n("q")])]),
         ];
         let first = build_graph(&ps).unwrap().order;
         for _ in 0..20 {
@@ -789,11 +836,11 @@ mod tests {
     }
 
     #[test]
-    fn assemble_hooks_must_be_project_scope() {
-        let err = build_graph(&[p("a", vec![doc("x", Stage::Assemble, &[], &[])])])
+    fn index_hooks_must_be_project_scope() {
+        let err = build_graph(&[p("a", vec![doc("x", Stage::Index, &[], &[])])])
             .err()
             .unwrap();
-        assert!(matches!(err, GraphError::ProjectAssembleScope { .. }));
+        assert!(matches!(err, GraphError::PostRenderScope { .. }));
     }
 
     #[test]
@@ -803,23 +850,23 @@ mod tests {
             vec![
                 doc(
                     "entries",
-                    Stage::Decorate,
+                    Stage::Layout,
                     &[n("section"), m("title")],
                     &[e("nav-entries")],
                 ),
                 h(
                     "tree",
                     Scope::Project,
-                    Stage::Decorate,
+                    Stage::Layout,
                     &[e("nav-entries")],
                     &[e("nav-tree")],
                 ),
-                doc("apply", Stage::Decorate, &[e("nav-tree")], &[m("nav")]),
+                doc("apply", Stage::Layout, &[e("nav-tree")], &[m("nav")]),
             ],
         );
         let hl = p(
             "hl",
-            vec![doc("hl", Stage::Decorate, &[n("code")], &[n("code")])],
+            vec![doc("hl", Stage::Layout, &[n("code")], &[n("code")])],
         );
         let g = build_graph(&[nav, hl]).unwrap();
         assert!(g.precedes(r(0, 0), r(0, 1)));
@@ -839,9 +886,9 @@ mod tests {
 
     #[test]
     fn collection_flows_are_ordered_before_other_flows() {
-        let x = doc("x", Stage::Decorate, &[m("r")], &[m("x")]);
-        let rd = doc("r", Stage::Decorate, &[e("e")], &[m("r")]);
-        let w = doc("w", Stage::Decorate, &[m("x")], &[e("e")]);
+        let x = doc("x", Stage::Layout, &[m("r")], &[m("x")]);
+        let rd = doc("r", Stage::Layout, &[e("e")], &[m("r")]);
+        let w = doc("w", Stage::Layout, &[m("x")], &[e("e")]);
         let g = build_graph(&[p("a", vec![x]), p("b", vec![rd]), p("c", vec![w])]).unwrap();
         assert!(g.precedes(r(2, 0), r(1, 0)));
     }
@@ -849,7 +896,7 @@ mod tests {
     #[test]
     fn empty_reference_parts_are_errors() {
         for bad in ["/x", "toc/"] {
-            let mut x = doc("x", Stage::Decorate, &[], &[]);
+            let mut x = doc("x", Stage::Layout, &[], &[]);
             x.after = vec![bad.into()];
             let err = build_graph(&[p("a", vec![x])]).err().unwrap();
             assert!(matches!(err, GraphError::BadReference { .. }), "{bad}");
@@ -859,8 +906,8 @@ mod tests {
     #[test]
     fn star_relates_to_every_node_writer() {
         let g = build_graph(&[
-            p("a", vec![doc("all", Stage::Decorate, &[], &[n("*")])]),
-            p("b", vec![doc("py", Stage::Decorate, &[ro("py:func")], &[])]),
+            p("a", vec![doc("all", Stage::Layout, &[], &[n("*")])]),
+            p("b", vec![doc("py", Stage::Layout, &[ro("py:func")], &[])]),
         ])
         .unwrap();
         assert!(g.precedes(r(0, 0), r(1, 0)));
@@ -869,20 +916,17 @@ mod tests {
     #[test]
     fn role_pattern_relates_to_named_role() {
         let g = build_graph(&[
-            p("a", vec![doc("py", Stage::Decorate, &[ro("py:*")], &[])]),
-            p(
-                "b",
-                vec![doc("func", Stage::Decorate, &[], &[ro("py:func")])],
-            ),
-            p("c", vec![doc("cpp", Stage::Decorate, &[], &[ro("cpp:x")])]),
+            p("a", vec![doc("py", Stage::Layout, &[ro("py:*")], &[])]),
+            p("b", vec![doc("func", Stage::Layout, &[], &[ro("py:func")])]),
+            p("c", vec![doc("cpp", Stage::Layout, &[], &[ro("cpp:x")])]),
         ])
         .unwrap();
         assert!(g.precedes(r(1, 0), r(0, 0)));
         assert!(!g.precedes(r(2, 0), r(0, 0)) && !g.precedes(r(0, 0), r(2, 0)));
         // A directive item is not a role item.
         let g = build_graph(&[
-            p("a", vec![doc("x", Stage::Decorate, &[d("note")], &[])]),
-            p("b", vec![doc("y", Stage::Decorate, &[], &[ro("note")])]),
+            p("a", vec![doc("x", Stage::Layout, &[d("note")], &[])]),
+            p("b", vec![doc("y", Stage::Layout, &[], &[ro("note")])]),
         ])
         .unwrap();
         assert!(!g.precedes(r(1, 0), r(0, 0)));
@@ -893,12 +937,12 @@ mod tests {
         let g = build_graph(&[
             p(
                 "rd",
-                vec![h("rd", Scope::Project, Stage::Decorate, &[e("c")], &[])],
+                vec![h("rd", Scope::Project, Stage::Layout, &[e("c")], &[])],
             ),
-            p("w1", vec![doc("w", Stage::Decorate, &[], &[e("c")])]),
+            p("w1", vec![doc("w", Stage::Layout, &[], &[e("c")])]),
             p(
                 "w2",
-                vec![h("w", Scope::Project, Stage::Decorate, &[], &[e("c")])],
+                vec![h("w", Scope::Project, Stage::Layout, &[], &[e("c")])],
             ),
         ])
         .unwrap();
@@ -907,21 +951,21 @@ mod tests {
     }
 
     #[test]
-    fn render_reading_an_assemble_collection_is_an_error() {
+    fn render_reading_a_post_render_collection_is_an_error() {
         let mut renderer = p("html", vec![]);
         renderer.render = Some((vec![e("c")], vec![]));
         let writer = p(
             "late",
-            vec![h("w", Scope::Project, Stage::Assemble, &[], &[e("c")])],
+            vec![h("w", Scope::Project, Stage::Index, &[], &[e("c")])],
         );
         let err = build_graph(&[renderer.clone(), writer]).err().unwrap();
         assert!(
-            matches!(err, GraphError::RenderReadsAssemble { .. }),
+            matches!(err, GraphError::RenderReadsPostRender { .. }),
             "{err}"
         );
-        // A renderer writing what a decorate hook reads is read too early.
+        // A renderer writing what a layout hook reads is read too early.
         renderer.render = Some((vec![], vec![e("c")]));
-        let reader = p("rd", vec![doc("r", Stage::Decorate, &[e("c")], &[])]);
+        let reader = p("rd", vec![doc("r", Stage::Layout, &[e("c")], &[])]);
         let err = build_graph(&[renderer.clone(), reader]).err().unwrap();
         assert!(
             matches!(err, GraphError::CollectionReadBeforeWritten { .. }),
@@ -929,7 +973,7 @@ mod tests {
         );
         let reader = p(
             "rd",
-            vec![h("r", Scope::Project, Stage::Assemble, &[e("c")], &[])],
+            vec![h("r", Scope::Project, Stage::Index, &[e("c")], &[])],
         );
         build_graph(&[renderer, reader]).unwrap();
     }

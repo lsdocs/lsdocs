@@ -12,18 +12,23 @@
 //!    takes are copied to the output as static assets.
 //! 4. **Normalize** the parsed documents (see the `normalize` module):
 //!    generated ids for sections and headings, and link targets.
-//! 5. **Run the hooks** of the stages before render (`structure`,
-//!    `resolve`, `decorate`) as the build graph orders them (see the
-//!    `schedule` module): each document walks the document hooks on its
-//!    own, a hook skipping documents without a node kind it reads; project
+//! 5. **Run the hooks** of the stages before render (`draft`, `edit`,
+//!    `layout`) as the build graph orders them (see the `schedule`
+//!    module). Each stage is a barrier: no hook of a stage starts on any
+//!    document until every hook of the earlier stages has finished on
+//!    every document. Within a stage each document walks the document
+//!    hooks on its own, a hook skipping documents without a node kind it
+//!    reads; project
 //!    hooks and exports wait only for what they depend on, and documents
 //!    project hooks generate join the walk after them. Link targets are set
 //!    again after a hook that writes links. Then references no plugin
 //!    resolved are replaced by their text, with a warning.
 //! 6. **Render** each document with the first renderer, in its first format.
-//! 7. **Assemble**: the `assemble` hooks read the `pages` export (every
-//!    rendered page) and return files no single page makes; the
+//! 7. **Index, then audit**: the `index` hooks read the `pages` export
+//!    (every rendered page) and return files no single page makes; the
 //!    renderer's are taken first, then the other plugins' in config order.
+//!    The `audit` hooks run after every `index` hook, to check what goes
+//!    out.
 //! 8. **Write** rendered files and assets to the output directory, and
 //!    delete what the last build wrote and this one did not (see the
 //!    `manifest` module).
@@ -697,9 +702,9 @@ async fn run_pipeline(
     }
     drop(phase);
 
-    // The assemble hooks: given `pages` and the collections renderers
-    // wrote, after the entries hooks wrote to them before render.
-    let phase = Phase::start("assemble", format_args!("{} page(s)", pages.len()));
+    // The index and audit hooks: given `pages` and the collections
+    // renderers wrote, after the entries hooks wrote to them before render.
+    let phase = Phase::start("post-render", format_args!("{} page(s)", pages.len()));
     let mut held = exported.held.clone();
     for (name, entries) in rendered {
         held.entry(name).or_default().extend(entries);
@@ -718,9 +723,9 @@ async fn run_pipeline(
         }
         held.insert(PAGES.into(), entries);
     }
-    let mut assembled =
-        schedule::run_assemble(set, held, &exported, &cache, &mut report, root).await?;
-    files.extend(assembled.remove(FILES).unwrap_or_default());
+    let mut after =
+        schedule::run_post_render(set, held, &exported, &cache, &mut report, root).await?;
+    files.extend(after.remove(FILES).unwrap_or_default());
     drop(phase);
 
     // `files`: every entry, after the pages and copied files. A path taken
@@ -963,7 +968,7 @@ mod tests {
             }
         }
 
-        /// The collection a decorate hook writes and [`AssetsTxt`] reads.
+        /// The collection a layout hook writes and [`AssetsTxt`] reads.
         pub const ASSETS: Collection<String> = Collection::new("html-assets");
 
         /// [`Txt`], rendering the `html-assets` entries as each page.
@@ -1001,10 +1006,10 @@ mod tests {
         }
 
         pub fn css() -> Plugin {
-            Plugin::new("css", "0").hook(Hook::project("css", Stage::Decorate).writes(&ASSETS), Css)
+            Plugin::new("css", "0").hook(Hook::project("css", Stage::Layout).writes(&ASSETS), Css)
         }
 
-        /// Writes `early.txt` from a decorate hook.
+        /// Writes `early.txt` from a layout hook.
         pub struct Early;
 
         impl RunProject for Early {
@@ -1020,10 +1025,8 @@ mod tests {
         }
 
         pub fn early() -> Plugin {
-            Plugin::new("early", "0").hook(
-                Hook::project("early", Stage::Decorate).writes(&FILES),
-                Early,
-            )
+            Plugin::new("early", "0")
+                .hook(Hook::project("early", Stage::Layout).writes(&FILES), Early)
         }
 
         /// The pages rendered, which the `files` hook reads.
@@ -1054,7 +1057,7 @@ mod tests {
         /// as the hook `files`.
         pub fn files(name: &str, path: &'static str, tag: &'static str) -> Plugin {
             Plugin::new(name, "0").hook(
-                Hook::project("files", Stage::Assemble)
+                Hook::project("files", Stage::Index)
                     .reads(&PAGES)
                     .writes(&FILES),
                 Files(path, tag),
@@ -1192,6 +1195,54 @@ mod tests {
                     .output()
                     .is_ok_and(|o| o.status.success())
             })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_old_stage_name_fails_start() {
+        let Some(python) = python() else {
+            eprintln!("skipped: no Python found");
+            return;
+        };
+        let root =
+            std::env::temp_dir().join(format!("lsdocs-host-{}-old-stage", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugins/hook_plugin.py");
+        let config = Config {
+            name: None,
+            version: None,
+            title: None,
+            base_url: None,
+            source_dir: "docs".into(),
+            output_dir: "out".into(),
+            plugins: vec![lsdocs_config::Plugin {
+                name: "old".into(),
+                launch: lsdocs_config::Launch::External {
+                    command: lsdocs_config::Command::Program {
+                        program: python,
+                        args: vec![
+                            script.to_string_lossy().into_owned(),
+                            "old".into(),
+                            "old-stage".into(),
+                        ],
+                    },
+                    transport: lsdocs_config::Transport::Stdio,
+                },
+                files: Vec::new(),
+                overrides: Vec::new(),
+            }],
+        };
+        let started = Session::start(
+            config,
+            &root,
+            &Builtins::new(),
+            &BuildOptions { cache: false },
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&root);
+        // Started is wrong too: the empty message fails the assertion.
+        let error = started.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(error.contains("structure"), "{error}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

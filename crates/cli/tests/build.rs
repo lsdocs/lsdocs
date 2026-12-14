@@ -546,6 +546,12 @@ fn included_files_invalidate_cached_results() {
 /// process: the API plugin asks the host to parse docstrings
 /// (`host/parse`), which must work across a connection too.
 fn api_site(transport: Option<&str>) -> BTreeMap<String, Vec<u8>> {
+    api_site_with(transport, false)
+}
+
+/// [`api_site`], with transform-links configured before the API plugin
+/// when `links_first`.
+fn api_site_with(transport: Option<&str>, links_first: bool) -> BTreeMap<String, Vec<u8>> {
     let site = temp_dir(&format!("api-{}", transport.unwrap_or("builtin")));
     write(
         &site.join("src/pkg/__init__.py"),
@@ -560,13 +566,17 @@ fn api_site(transport: Option<&str>) -> BTreeMap<String, Vec<u8>> {
         "paths = [\"src/pkg\"]\n",
     );
     let mut config = String::new();
-    for (name, builtin) in [
+    let mut plugins = vec![
         ("markdown", "parser-myst"),
         ("rst", "parser-rst"),
         ("python", "apidoc-python"),
         ("links", "transform-links"),
         ("html", "render-html"),
-    ] {
+    ];
+    if links_first {
+        plugins.swap(2, 3);
+    }
+    for (name, builtin) in plugins {
         config.push_str(&format!("\n[[plugins]]\nname = \"{name}\"\n"));
         match transport {
             None => config.push_str(&format!("builtin = \"{builtin}\"\n")),
@@ -736,10 +746,149 @@ fn graph_flag_prints_order() {
     assert!(!out.exists(), "--graph must not write the output directory");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let first = stdout.lines().next().unwrap();
-    assert!(first.starts_with("1. resolve document sphinx/"), "{first}");
+    assert!(first.starts_with("1. edit document sphinx/"), "{first}");
     assert!(
         stdout.lines().any(|l| l.starts_with("  after: ")),
         "{stdout}"
     );
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+/// Builds `files` (paths under the site) with the builtins `plugins` in
+/// process, and returns the output files.
+fn small_site(label: &str, files: &[(&str, &str)], plugins: &[(&str, &str)]) -> Output2 {
+    let site = temp_dir(label);
+    for (path, text) in files {
+        write(&site.join(path), text);
+    }
+    let mut config = String::new();
+    for (name, builtin) in plugins {
+        config.push_str(&format!(
+            "\n[[plugins]]\nname = \"{name}\"\nbuiltin = \"{builtin}\"\n"
+        ));
+    }
+    let config_path = site.join("lsdocs.toml");
+    write(&config_path, &config);
+    let config_arg = config_path.to_string_lossy().into_owned();
+    let output = lsdocs(&["build", "--config", config_arg.as_str()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let files = read_tree(&site.join("site"));
+    let _ = std::fs::remove_dir_all(&site);
+    (files, stderr(&output))
+}
+
+/// A built site's files and the build's stderr.
+type Output2 = (BTreeMap<String, Vec<u8>>, String);
+
+fn page(files: &BTreeMap<String, Vec<u8>>, path: &str) -> String {
+    String::from_utf8(files[path].clone()).unwrap()
+}
+
+#[test]
+fn button_refs_resolve_after_expand() {
+    // `expand` (extras) runs in `draft`, before transform-links' stage,
+    // so the link a `button-ref` makes is resolved like any other, even
+    // with transform-links configured first.
+    let (files, stderr) = small_site(
+        "button-ref",
+        &[
+            ("docs/a.md", "(target)=\n# Target page\n\nText.\n"),
+            ("docs/b.md", "# B\n\n```{button-ref} target\n```\n"),
+        ],
+        &[
+            ("markdown", "parser-myst"),
+            ("links", "transform-links"),
+            ("extras", "extras"),
+            ("html", "render-html"),
+        ],
+    );
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let b = page(&files, "b.html");
+    assert!(b.contains("href=\"a.html#target\""), "{b}");
+    assert!(b.contains("Target page"), "{b}");
+}
+
+#[test]
+fn expanded_docstring_refs_resolve() {
+    // A cross-reference in a docstring apidoc expands (in `draft`) is
+    // resolved, even with transform-links configured first.
+    let files = api_site_with(None, true);
+    let page = page(&files, "api/py/pkg.html");
+    assert!(page.contains("see <a"), "{page}");
+    assert!(page.contains("href=\"#py.pkg.run\""), "{page}");
+}
+
+#[test]
+fn index_page_comes_after_draft_generated_pages() {
+    // lsdocs-sphinx-addons#27: a generator in `draft` (apidoc-python,
+    // configured after sphinx-addons) runs before sphinx-addons' `site`
+    // (in `edit`), so its pages are collected and the index page lists
+    // their entries.
+    let (files, stderr) = small_site(
+        "genindex-after-generated",
+        &[
+            (
+                "src/pkg/__init__.py",
+                "\"\"\"The package.\n\n:index:`Widget factory`\n\"\"\"\n",
+            ),
+            ("docs/index.md", "# Home\n\nWelcome.\n"),
+            (
+                ".config/lsdocs/python/settings.toml",
+                "paths = [\"src/pkg\"]\n",
+            ),
+        ],
+        &[
+            ("markdown", "parser-myst"),
+            ("rst", "parser-rst"),
+            ("sphinx", "sphinx-addons"),
+            ("python", "apidoc-python"),
+            ("links", "transform-links"),
+            ("html", "render-html"),
+        ],
+    );
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let genindex = page(&files, "genindex.html");
+    assert!(genindex.contains("Widget factory"), "{genindex}");
+    assert!(genindex.contains("href=\"api/py/pkg.html#"), "{genindex}");
+}
+
+#[test]
+fn every_api_page_is_generated_before_any_apply() {
+    // With two apidoc plugins, each one's `apply` must see the other's
+    // generated pages (a cross-language role in a docstring), so every
+    // `generate` runs in an earlier stage than every `apply`.
+    let site = temp_dir("two-apidoc-graph");
+    write(&site.join("docs/index.md"), "# Home\n");
+    let mut config = String::new();
+    for (name, builtin) in [
+        ("markdown", "parser-myst"),
+        ("python", "apidoc-python"),
+        ("rust", "apidoc-rust"),
+        ("links", "transform-links"),
+    ] {
+        config.push_str(&format!(
+            "\n[[plugins]]\nname = \"{name}\"\nbuiltin = \"{builtin}\"\n"
+        ));
+    }
+    let config_path = site.join("lsdocs.toml");
+    write(&config_path, &config);
+    let output = lsdocs(&[
+        "build",
+        "--graph",
+        "--config",
+        &config_path.to_string_lossy(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    // A hook missing from the graph fails the unwrap.
+    let at = |hook: &str| stdout.lines().position(|l| l.ends_with(hook)).unwrap();
+    for generate in ["python/generate", "rust/generate"] {
+        for apply in ["python/apply", "rust/apply"] {
+            assert!(
+                at(generate) < at(apply),
+                "{generate} after {apply}:\n{stdout}"
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(&site);
 }
