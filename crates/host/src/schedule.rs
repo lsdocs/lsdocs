@@ -21,9 +21,10 @@
 //!   first of its hooks, in graph order, that is not done, whose
 //!   preceding hooks (those of the document's hooks that precede it in the
 //!   graph) are done, and whose gates have fired: every project hook that
-//!   precedes it, every collection it reads and its stage's barrier. So a
-//!   hook waiting for a gate holds up only the hooks it precedes, not
-//!   unrelated later ones. The
+//!   precedes it, every collection it reads and its stage's barrier. A
+//!   stage's document hooks form a chain in priority order, so on one
+//!   document they run one after another; a project hook that a document
+//!   hook neither reads from nor writes for does not hold it up. The
 //!   chosen hook runs if [`PluginClient::hook_wants`] the document as it
 //!   is now, and is skipped (done) if not. A document with nothing it can
 //!   run is parked until a node fires.
@@ -53,8 +54,8 @@
 //! in the run before render: their entries go back to the caller.
 //!
 //! The order of the output does not depend on timing: each document only
-//! changes on its own walk, related hooks in graph order (unrelated ones
-//! touch different data, so their order does not show); entries are
+//! changes on its own walk, its document hooks in graph order (stage,
+//! then priority, then config order, then hook order); entries are
 //! ordered by keys that do not depend on timing; diagnostics are gathered by (graph position, document) and
 //! sorted; generated documents follow the parsed ones in the order of the
 //! hooks that made them; and link targets and generated documents'
@@ -392,7 +393,7 @@ impl<'a> Run<'a> {
         // documents it generates to the latch first). Project hooks need
         // none: every hook of an earlier stage precedes them in the graph.
         let mut barriers = Vec::new();
-        for stage in [Stage::Edit, Stage::Layout] {
+        for stage in [Stage::Draft, Stage::Edit, Stage::Layout] {
             if !doc_hooks.iter().any(|&h| graph.decl(h).stage == stage) {
                 continue;
             }
@@ -1397,8 +1398,9 @@ mod tests {
             &SOURCES,
         )
         .await;
+        // Ordered on each document, but no document waits for another.
         assert!(
-            !plugins
+            plugins
                 .graph()
                 .precedes(plugins.graph().order[0], plugins.graph().order[1])
         );
@@ -1594,12 +1596,14 @@ mod tests {
         Plugin::new("reader", "0")
             .hook(
                 Hook::document("doc", Stage::Layout)
+                    .priority(lsdocs_plugin_sdk::Priority::LAST)
                     .reads(&NAV_TREE)
                     .writes_metadata(&["other"]),
                 Reader,
             )
             .hook(
                 Hook::project("all", Stage::Layout)
+                    .priority(lsdocs_plugin_sdk::Priority::LAST)
                     .reads(&NAV_TREE)
                     .writes(&UNUSED),
                 Reader,
@@ -1731,8 +1735,7 @@ mod tests {
                 Hook::document("late", Stage::Layout)
                     .reads_metadata(&["title"])
                     .writes_metadata(&["late"])
-                    .writes(&SEEN)
-                    .after("gen/gen"),
+                    .writes(&SEEN),
                 Late,
             )
             .hook(
@@ -1954,7 +1957,9 @@ mod tests {
                 CollectSource(collected),
             )
             .hook(
-                Hook::project("conclude", Stage::Edit)
+                // In a later stage, so the other instance's `read` does
+                // not see this instance's generated page.
+                Hook::project("conclude", Stage::Layout)
                     .reads(&collected)
                     .writes_documents(),
                 Conclude(collected),
@@ -1983,124 +1988,6 @@ mod tests {
             assert_eq!(doc(&docs, "two.md").metadata["collected"], three, "{round}");
         }
         assert!(hits(&cache) > 0);
-        plugins.stop().await;
-    }
-
-    // ---------------------------------------------------------------
-    // unrelated_hook_passes_a_waiting_one
-    // ---------------------------------------------------------------
-
-    const E_VALUES: Collection<bool> = Collection::new("e");
-    const T_VALUE: Collection<usize> = Collection::new("t");
-    static FREE_SIGNAL: LazyLock<Notify> = LazyLock::new(Notify::new);
-
-    /// On `b.md`, waits until `free/u` has run on `a.md`.
-    struct E;
-
-    impl InspectDocument for E {
-        async fn run(
-            &self,
-            doc: &Document,
-            out: &mut DocumentOutput,
-            _: &Context,
-        ) -> PluginResult<()> {
-            if doc.source == "b.md" {
-                FREE_SIGNAL.notified().await;
-            }
-            out.add(&E_VALUES, true)
-        }
-    }
-
-    struct P;
-
-    impl RunProject for P {
-        async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-            out.add(&T_VALUE, ctx.entries(&E_VALUES)?.len())
-        }
-    }
-
-    struct G;
-
-    impl InspectDocument for G {
-        async fn run(
-            &self,
-            _: &Document,
-            out: &mut DocumentOutput,
-            ctx: &Context,
-        ) -> PluginResult<()> {
-            out.set_metadata("g", whole(ctx, &T_VALUE)?)
-        }
-    }
-
-    /// On `a.md`, lets `gated/e` finish on `b.md`.
-    struct U;
-
-    impl InspectDocument for U {
-        async fn run(
-            &self,
-            doc: &Document,
-            out: &mut DocumentOutput,
-            _: &Context,
-        ) -> PluginResult<()> {
-            if doc.source == "a.md" {
-                FREE_SIGNAL.notify_one();
-            }
-            out.set_metadata("u", true)
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn unrelated_hook_passes_a_waiting_one() {
-        let plugins = start(
-            "passes",
-            &[
-                ("gated", || {
-                    Plugin::new("gated", "0")
-                        .max_concurrency(8)
-                        .hook(
-                            Hook::document("e", Stage::Layout)
-                                .reads_metadata(&["title"])
-                                .writes(&E_VALUES),
-                            E,
-                        )
-                        .hook(
-                            Hook::project("p", Stage::Layout)
-                                .reads(&E_VALUES)
-                                .writes(&T_VALUE),
-                            P,
-                        )
-                        .hook(
-                            Hook::document("g", Stage::Layout)
-                                .reads(&T_VALUE)
-                                .writes_metadata(&["g"]),
-                            G,
-                        )
-                }),
-                ("free", || {
-                    Plugin::new("free", "0").hook(
-                        Hook::document("u", Stage::Layout)
-                            .reads_metadata(&["title"])
-                            .writes_metadata(&["u"]),
-                        U,
-                    )
-                }),
-            ],
-            &SOURCES,
-        )
-        .await;
-        let graph = plugins.graph();
-        let labels: Vec<String> = graph.order.iter().map(|&h| graph.label(h)).collect();
-        assert_eq!(labels, ["gated/e", "gated/p", "gated/g", "free/u"]);
-        assert!(!graph.precedes(graph.order[2], graph.order[3]));
-        // On a.md, `g` waits for `p`, which waits for `e` on b.md, which
-        // waits for `u` on a.md: only done if `u` may pass `g`.
-        let mut docs = documents();
-        let (result, _) = run(&plugins, &mut docs).await;
-        result.unwrap();
-        for d in &docs {
-            assert_eq!(d.metadata["g"], serde_json::json!(3));
-            assert_eq!(d.metadata["u"], serde_json::json!(true));
-        }
         plugins.stop().await;
     }
 
@@ -2328,10 +2215,14 @@ mod tests {
             id: id.into(),
             scope,
             stage: Stage::Layout,
+            // A reader of a collection runs after its writers.
+            priority: if reads.is_empty() {
+                lsdocs_plugin_sdk::Priority::NORMAL
+            } else {
+                lsdocs_plugin_sdk::Priority::LATE
+            },
             reads: r,
             writes: w,
-            before: Vec::new(),
-            after: Vec::new(),
         }
     }
 
@@ -2701,28 +2592,26 @@ mod tests {
         }
     }
 
-    /// A plugin whose document hook `name` in `stage` is [`Logged`],
-    /// unrelated to every other hook but those named in `after`.
-    fn logged_after<const L: usize>(
+    /// A plugin whose document hook `name` in `stage`, at `priority`, is
+    /// [`Logged`].
+    fn logged_at<const L: usize>(
         name: &'static str,
         stage: Stage,
         slow: &'static str,
-        after: &[&str],
+        priority: u16,
     ) -> Plugin {
-        let mut hook = Hook::document(name, stage)
+        let hook = Hook::document(name, stage)
+            .priority(priority)
             .reads_metadata(&["title"])
             .writes_metadata(&[name]);
-        for a in after {
-            hook = hook.after(a);
-        }
         Plugin::new(name, "0")
             .max_concurrency(8)
             .hook(hook, Logged::<L> { name, slow })
     }
 
-    /// [`logged_after`] nothing.
+    /// [`logged_at`] the default priority.
     fn logged<const L: usize>(name: &'static str, stage: Stage, slow: &'static str) -> Plugin {
-        logged_after::<L>(name, stage, slow, &[])
+        logged_at::<L>(name, stage, slow, lsdocs_plugin_sdk::Priority::NORMAL)
     }
 
     /// Where `entry` is in `LOGS[l]`.
@@ -2762,9 +2651,7 @@ mod tests {
                         Generate,
                     )
                 }),
-                ("slow", || {
-                    logged_after::<1>("draft", Stage::Draft, "gen.md", &["gen/*"])
-                }),
+                ("slow", || logged::<1>("draft", Stage::Draft, "gen.md")),
                 ("late", || logged::<1>("edit", Stage::Edit, "")),
             ],
             &SOURCES,
@@ -2923,6 +2810,226 @@ mod tests {
             .map(|e| e.from)
             .collect();
         assert_eq!(files, ["one", "chk"]);
+        plugins.stop().await;
+    }
+
+    // ---------------------------------------------------------------
+    // priorities and the generate stage
+    // ---------------------------------------------------------------
+
+    /// Sets `saw` to whether the document has the `written` key.
+    struct Saw;
+
+    impl InspectDocument for Saw {
+        async fn run(
+            &self,
+            doc: &Document,
+            out: &mut DocumentOutput,
+            _: &Context,
+        ) -> PluginResult<()> {
+            out.set_metadata("saw", doc.metadata.contains_key("written"))
+        }
+    }
+
+    /// Sets `written`, after a while on `a.md`.
+    struct Write;
+
+    impl InspectDocument for Write {
+        async fn run(
+            &self,
+            doc: &Document,
+            out: &mut DocumentOutput,
+            _: &Context,
+        ) -> PluginResult<()> {
+            if doc.source == "a.md" {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            out.set_metadata("written", true)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn unrelated_hooks_run_in_priority_order_on_a_page() {
+        // The reader is configured first and declares no read of what the
+        // writer writes; only priority orders them.
+        let plugins = start(
+            "priority-order",
+            &[
+                ("reader", || {
+                    Plugin::new("reader", "0").max_concurrency(8).hook(
+                        Hook::document("read", Stage::Edit)
+                            .priority(lsdocs_plugin_sdk::Priority::LATE)
+                            .reads_metadata(&["title"])
+                            .writes_metadata(&["saw"]),
+                        Saw,
+                    )
+                }),
+                ("writer", || {
+                    Plugin::new("writer", "0").max_concurrency(8).hook(
+                        Hook::document("write", Stage::Edit)
+                            .priority(lsdocs_plugin_sdk::Priority::EARLY)
+                            .writes_metadata(&["written"]),
+                        Write,
+                    )
+                }),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        for d in &docs {
+            assert_eq!(d.metadata["saw"], serde_json::json!(true), "{}", d.source);
+        }
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn every_draft_hook_sees_generated_pages() {
+        let plugins = start(
+            "generate-stage",
+            &[
+                ("gen", || {
+                    Plugin::new("gen", "0").hook(
+                        Hook::project("gen", Stage::Generate).writes_documents(),
+                        Generate,
+                    )
+                }),
+                ("scan", || logged::<6>("scan", Stage::Generate, "a.md")),
+                ("draft", || logged::<6>("draft", Stage::Draft, "")),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        for d in &docs {
+            assert_eq!(d.metadata["draft"], serde_json::json!(true), "{}", d.source);
+        }
+        // No draft hook starts before `generate` is done on every page.
+        assert!(log_at(6, "scan a.md") < log_at(6, "draft b.md"));
+        assert!(log_at(6, "scan a.md") < log_at(6, "draft gen.md"));
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn late_page_walks_only_later_hooks() {
+        let plugins = start(
+            "late-page",
+            &[
+                ("gen", || {
+                    Plugin::new("gen", "0").hook(
+                        Hook::project("gen", Stage::Edit).writes_documents(),
+                        Generate,
+                    )
+                }),
+                ("marks", || {
+                    Plugin::new("marks", "0")
+                        .hook(
+                            Hook::document("e300", Stage::Edit)
+                                .priority(300)
+                                .writes_metadata(&["e300"]),
+                            Mark("e300"),
+                        )
+                        .hook(
+                            Hook::document("e700", Stage::Edit)
+                                .priority(700)
+                                .writes_metadata(&["e700"]),
+                            Mark("e700"),
+                        )
+                        .hook(
+                            Hook::document("lay", Stage::Layout).writes_metadata(&["lay"]),
+                            Mark("lay"),
+                        )
+                }),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        let generated = doc(&docs, "gen.md");
+        assert!(!generated.metadata.contains_key("e300"));
+        assert_eq!(generated.metadata["e700"], serde_json::json!(true));
+        assert_eq!(generated.metadata["lay"], serde_json::json!(true));
+        assert_eq!(doc(&docs, "a.md").metadata["e300"], serde_json::json!(true));
+        plugins.stop().await;
+    }
+
+    static PASSED: Notify = Notify::const_new();
+    const UNREAD: Collection<bool> = Collection::new("unread");
+
+    /// A project hook that waits for [`Release`].
+    struct Held;
+
+    impl RunProject for Held {
+        async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            PASSED.notified().await;
+            out.add(&UNREAD, true)
+        }
+    }
+
+    /// Releases [`Held`].
+    struct Release;
+
+    impl InspectDocument for Release {
+        async fn run(
+            &self,
+            _: &Document,
+            out: &mut DocumentOutput,
+            _: &Context,
+        ) -> PluginResult<()> {
+            PASSED.notify_one();
+            out.set_metadata("released", true)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn unrelated_project_hook_is_passed() {
+        let plugins = start(
+            "project-passed",
+            &[("held", || {
+                Plugin::new("held", "0")
+                    .hook(Hook::project("held", Stage::Edit).writes(&UNREAD), Held)
+                    .hook(
+                        Hook::document("release", Stage::Edit)
+                            .priority(lsdocs_plugin_sdk::Priority::LATE)
+                            .writes_metadata(&["released"]),
+                        Release,
+                    )
+            })],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn empty_stages_do_not_hang() {
+        let plugins = start(
+            "empty-stages",
+            &[("marks", || {
+                Plugin::new("marks", "0")
+                    .hook(
+                        Hook::document("g", Stage::Generate).writes_metadata(&["g"]),
+                        Mark("g"),
+                    )
+                    .hook(
+                        Hook::document("l", Stage::Layout).writes_metadata(&["l"]),
+                        Mark("l"),
+                    )
+            })],
+            &[],
+        )
+        .await;
+        let (result, _) = run(&plugins, &mut Vec::new()).await;
+        result.unwrap();
         plugins.stop().await;
     }
 }

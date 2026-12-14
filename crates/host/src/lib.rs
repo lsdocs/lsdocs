@@ -12,13 +12,14 @@
 //!    takes are copied to the output as static assets.
 //! 4. **Normalize** the parsed documents (see the `normalize` module):
 //!    generated ids for sections and headings, and link targets.
-//! 5. **Run the hooks** of the stages before render (`draft`, `edit`,
-//!    `layout`) as the build graph orders them (see the `schedule`
+//! 5. **Run the hooks** of the stages before render (`generate`, `draft`,
+//!    `edit`, `layout`) as the build graph orders them (see the `schedule`
 //!    module). Each stage is a barrier: no hook of a stage starts on any
 //!    document until every hook of the earlier stages has finished on
-//!    every document. Within a stage each document walks the document
-//!    hooks on its own, a hook skipping documents without a node kind it
-//!    reads; project
+//!    every document, so every `draft` hook sees the pages `generate`
+//!    made. Within a stage each document walks the document hooks on its
+//!    own, in priority order (lower first, then config order), a hook
+//!    skipping documents without a node kind it reads; project
 //!    hooks and exports wait only for what they depend on, and documents
 //!    project hooks generate join the walk after them. Link targets are set
 //!    again after a hook that writes links. Then references no plugin
