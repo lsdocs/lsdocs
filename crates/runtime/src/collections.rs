@@ -71,7 +71,7 @@ pub enum CollectionError {
         /// Where and why.
         mismatch: Mismatch,
     },
-    /// A hook or renderer writes `pages`, reads it outside `assemble`, or
+    /// A hook or renderer writes `pages`, reads it outside `index` and `audit`, or
     /// reads `files`.
     Reserved {
         /// The collection.

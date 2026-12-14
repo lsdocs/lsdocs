@@ -8,21 +8,29 @@
 //! task for another task, so nothing can be left waiting on a barrier.
 //!
 //! - **Nodes.** Every project hook is a node, and so is every collection
-//!   someone reads (a collection barrier). A node *fires* once: a project
-//!   hook by running, a collection by being sent (`collection`) to every
-//!   plugin that reads it, each reader's entries reduced to its shape.
+//!   someone reads (a collection barrier), and the start of each stage
+//!   before render that has document hooks, but the first (a stage
+//!   barrier). A node *fires* once: a project hook by running, a
+//!   collection by being sent (`collection`) to every plugin that reads
+//!   it, each reader's entries reduced to its shape, a stage barrier when
+//!   every document is done with the earlier stages' document hooks and
+//!   their project hooks have run. A stage's document hooks wait for its
+//!   barrier; its project hooks need none, as every hook of an earlier
+//!   stage precedes them in the graph.
 //! - **Walk.** Each document runs one hook at a time. Next it runs the
 //!   first of its hooks, in graph order, that is not done, whose
 //!   preceding hooks (those of the document's hooks that precede it in the
 //!   graph) are done, and whose gates have fired: every project hook that
-//!   precedes it and every collection it reads. So a hook waiting for a gate
-//!   holds up only the hooks it precedes, not unrelated later ones. The
+//!   precedes it, every collection it reads and its stage's barrier. So a
+//!   hook waiting for a gate holds up only the hooks it precedes, not
+//!   unrelated later ones. The
 //!   chosen hook runs if [`PluginClient::hook_wants`] the document as it
 //!   is now, and is skipped (done) if not. A document with nothing it can
 //!   run is parked until a node fires.
 //! - **Latches.** A node fires once every node it comes after has fired
 //!   and every document is done with the document hooks it waits for (for
-//!   a project hook, those preceding it; for a collection, its writers). Each
+//!   a project hook, those preceding it; for a collection, its writers;
+//!   for a stage barrier, those of the earlier stages). Each
 //!   document keeps a count per node of those still to do and is counted
 //!   off the node when it reaches zero; the node counts the documents not
 //!   yet counted off.
@@ -63,7 +71,7 @@ use lsdocs_protocol::{
     HookProjectParams, HookProjectResult, PAGES, Scope, Severity, Stage,
 };
 use lsdocs_runtime::collections::{CollectionPlan, HookOrRender};
-use lsdocs_runtime::graph::{BuildGraph, HookRef};
+use lsdocs_runtime::graph::{BuildGraph, HookRef, post_render};
 use lsdocs_runtime::{PluginClient, Plugins, default_concurrency};
 use tokio::task::JoinSet;
 
@@ -71,7 +79,7 @@ use crate::cache::{self, Cache};
 use crate::entries::{self, Writer};
 use crate::{BuildReport, HostError, add_dependencies, is_safe_output_path, normalize};
 
-/// What the pre-render hooks wrote, for render and [`run_assemble`].
+/// What the pre-render hooks wrote, for render and [`run_post_render`].
 #[derive(Debug, Default)]
 pub(crate) struct Exported {
     /// Every collection sent, by name, with a digest of its entries
@@ -116,10 +124,10 @@ pub(crate) async fn run_pre_render(
     })
 }
 
-/// Runs the `assemble` hooks after render with the collections the host
-/// provides (`pages`, and those a renderer wrote), and returns the
-/// entries of the collections the host reads (`files`).
-pub(crate) async fn run_assemble(
+/// Runs the `index` hooks, then the `audit` hooks, after render with the
+/// collections the host provides (`pages`, and those a renderer wrote),
+/// and returns the entries of the collections the host reads (`files`).
+pub(crate) async fn run_post_render(
     plugins: &Plugins,
     provide: BTreeMap<String, Vec<Entry>>,
     exported: &Exported,
@@ -166,6 +174,10 @@ enum Fire {
 enum NodeKind {
     Project(HookRef),
     Collection(String),
+    /// The start of a stage before render: every document done with
+    /// every document hook of the earlier stages, after every project
+    /// hook of those stages.
+    Barrier(Stage),
 }
 
 struct NodeState {
@@ -261,9 +273,9 @@ struct Run<'a> {
     graph: &'a BuildGraph,
     plan: &'a CollectionPlan,
     cache: Option<Arc<Cache>>,
-    /// Whether this is the `assemble` run (no documents; project results
-    /// are kept for the caller).
-    assemble: bool,
+    /// Whether this is the run after render (`index` and `audit`: no
+    /// documents; project results are kept for the caller).
+    after_render: bool,
     /// Each hook's position in the graph order.
     rank: HashMap<HookRef, usize>,
     /// This run's document hooks, in graph order.
@@ -306,11 +318,11 @@ impl<'a> Run<'a> {
     fn new(
         plugins: &'a Plugins,
         cache: &Option<Arc<Cache>>,
-        assemble: bool,
+        after_render: bool,
         mut provided: BTreeMap<String, Provided>,
     ) -> Self {
         let graph = plugins.graph();
-        let in_run = |h: &HookRef| (graph.decl(*h).stage == Stage::Assemble) == assemble;
+        let in_run = |h: &HookRef| post_render(graph.decl(*h).stage) == after_render;
         let rank: HashMap<HookRef, usize> = graph
             .order
             .iter()
@@ -352,7 +364,7 @@ impl<'a> Run<'a> {
                     .writers
                     .iter()
                     .any(|(w, _)| matches!(w, HookOrRender::Render(_)));
-                if name == PAGES || (assemble && rendered) {
+                if name == PAGES || (after_render && rendered) {
                     continue;
                 }
                 node.held = name == FILES || rendered;
@@ -371,6 +383,29 @@ impl<'a> Run<'a> {
                 }
             }
             collections.insert(name, nodes.len());
+            nodes.push(node);
+        }
+
+        // Stage barriers: a stage's document hooks start once every
+        // document is done with every document hook of the earlier stages,
+        // and every project hook of those stages has run (adding the
+        // documents it generates to the latch first). Project hooks need
+        // none: every hook of an earlier stage precedes them in the graph.
+        let mut barriers = Vec::new();
+        for stage in [Stage::Edit, Stage::Layout] {
+            if !doc_hooks.iter().any(|&h| graph.decl(h).stage == stage) {
+                continue;
+            }
+            let mut node = NodeState::new(NodeKind::Barrier(stage), doc_hooks.len());
+            for (i, &h) in doc_hooks.iter().enumerate() {
+                node.latch[i] = graph.decl(h).stage < stage;
+            }
+            node.preds = projects
+                .iter()
+                .filter(|&&(_, q)| graph.decl(q).stage < stage)
+                .map(|&(n, _)| n)
+                .collect();
+            barriers.push((nodes.len(), stage));
             nodes.push(node);
         }
 
@@ -409,6 +444,12 @@ impl<'a> Run<'a> {
                         .filter(|(name, _)| names_collection(&graph.decl(h).reads, name))
                         .map(|(_, &n)| n),
                 );
+                gates.extend(
+                    barriers
+                        .iter()
+                        .filter(|&&(_, stage)| graph.decl(h).stage == stage)
+                        .map(|&(n, _)| n),
+                );
                 gates.sort_unstable();
                 gates
             })
@@ -419,7 +460,7 @@ impl<'a> Run<'a> {
             graph,
             plan,
             cache: cache.clone(),
-            assemble,
+            after_render,
             rank,
             doc_hooks,
             nodes,
@@ -559,6 +600,7 @@ impl<'a> Run<'a> {
             .map(|n| match &n.kind {
                 NodeKind::Project(h) => self.graph.label(*h),
                 NodeKind::Collection(x) => format!("collection `{x}`"),
+                NodeKind::Barrier(stage) => format!("the start of stage {stage:?}"),
             })
             .collect();
         let waiting = self.docs.iter().filter(|d| !d.finished).count();
@@ -667,6 +709,7 @@ impl<'a> Run<'a> {
             let counts = match node.kind {
                 NodeKind::Collection(_) => true,
                 NodeKind::Project(q) => q.plugin == h.plugin,
+                NodeKind::Barrier(_) => false,
             };
             if counts {
                 extra.extend_from_slice(&node.digest);
@@ -833,6 +876,7 @@ impl<'a> Run<'a> {
                 let name = name.clone();
                 self.send_collection(n, name)
             }
+            NodeKind::Barrier(_) => self.fired(n),
         }
     }
 
@@ -890,7 +934,7 @@ impl<'a> Run<'a> {
             self.diagnostics
                 .push(((rank, (usize::MAX, 0), 0), result.diagnostics));
         }
-        if self.assemble {
+        if self.after_render {
             if !documents.is_empty() {
                 tracing::warn!(
                     "hook {} generated documents after render; they are ignored",
@@ -1230,7 +1274,7 @@ mod tests {
     /// A plugin `name` whose one hook applies [`Trace`]`(name)`.
     fn trace(name: &'static str) -> Plugin {
         Plugin::new(name, "0").hook(
-            Hook::document("apply", Stage::Resolve)
+            Hook::document("apply", Stage::Edit)
                 .reads_metadata(&["trace"])
                 .writes_metadata(&["trace"]),
             Trace(name),
@@ -1329,7 +1373,7 @@ mod tests {
 
     fn waiter<const T: usize>() -> Plugin {
         Plugin::new("waiter", "0").max_concurrency(8).hook(
-            Hook::document("wait", Stage::Decorate)
+            Hook::document("wait", Stage::Layout)
                 .reads_metadata(&["title"])
                 .writes_metadata(&["wait"]),
             Wait::<T>,
@@ -1338,7 +1382,7 @@ mod tests {
 
     fn signaller<const T: usize>() -> Plugin {
         Plugin::new("signaller", "0").max_concurrency(8).hook(
-            Hook::document("signal", Stage::Decorate)
+            Hook::document("signal", Stage::Layout)
                 .reads_metadata(&["title"])
                 .writes_metadata(&["signal"]),
             Signal::<T>,
@@ -1484,19 +1528,19 @@ mod tests {
     fn nav<const T: usize>() -> Plugin {
         Plugin::new("nav", "0")
             .hook(
-                Hook::document("entries", Stage::Decorate)
+                Hook::document("entries", Stage::Layout)
                     .reads_metadata(&["title"])
                     .writes(&NAV_ENTRIES),
                 Entries,
             )
             .hook(
-                Hook::project("tree", Stage::Decorate)
+                Hook::project("tree", Stage::Layout)
                     .reads(&NAV_ENTRIES)
                     .writes(&NAV_TREE),
                 Tree::<T>,
             )
             .hook(
-                Hook::document("apply", Stage::Decorate)
+                Hook::document("apply", Stage::Layout)
                     .reads(&NAV_TREE)
                     .writes_metadata(&["nav"]),
                 Apply,
@@ -1549,13 +1593,13 @@ mod tests {
     fn reader() -> Plugin {
         Plugin::new("reader", "0")
             .hook(
-                Hook::document("doc", Stage::Decorate)
+                Hook::document("doc", Stage::Layout)
                     .reads(&NAV_TREE)
                     .writes_metadata(&["other"]),
                 Reader,
             )
             .hook(
-                Hook::project("all", Stage::Decorate)
+                Hook::project("all", Stage::Layout)
                     .reads(&NAV_TREE)
                     .writes(&UNUSED),
                 Reader,
@@ -1672,19 +1716,19 @@ mod tests {
     fn generator() -> Plugin {
         Plugin::new("gen", "0")
             .hook(
-                Hook::document("early", Stage::Structure)
+                Hook::document("early", Stage::Draft)
                     .reads_metadata(&["title"])
                     .writes_metadata(&["early"]),
                 Mark("early"),
             )
             .hook(
-                Hook::project("gen", Stage::Structure)
+                Hook::project("gen", Stage::Draft)
                     .reads_metadata(&["early"])
                     .writes_documents(),
                 Generate,
             )
             .hook(
-                Hook::document("late", Stage::Decorate)
+                Hook::document("late", Stage::Layout)
                     .reads_metadata(&["title"])
                     .writes_metadata(&["late"])
                     .writes(&SEEN)
@@ -1692,13 +1736,13 @@ mod tests {
                 Late,
             )
             .hook(
-                Hook::project("collect", Stage::Decorate)
+                Hook::project("collect", Stage::Layout)
                     .reads(&SEEN)
                     .writes(&ALL),
                 Collect,
             )
             .hook(
-                Hook::document("show", Stage::Decorate)
+                Hook::document("show", Stage::Layout)
                     .reads(&ALL)
                     .writes_metadata(&["all"]),
                 Show,
@@ -1760,7 +1804,7 @@ mod tests {
             &[
                 ("adds", || {
                     Plugin::new("adds", "0").hook(
-                        Hook::document("add", Stage::Structure)
+                        Hook::document("add", Stage::Draft)
                             .reads_metadata(&["title"])
                             .writes_custom(&["x"]),
                         AddX,
@@ -1768,7 +1812,7 @@ mod tests {
                 }),
                 ("sees", || {
                     Plugin::new("sees", "0").hook(
-                        Hook::document("see", Stage::Decorate)
+                        Hook::document("see", Stage::Layout)
                             .reads_custom(&["x"])
                             .writes_metadata(&["seen"]),
                         Mark("seen"),
@@ -1827,17 +1871,15 @@ mod tests {
             &[
                 ("fails", || {
                     Plugin::new("fails", "0").max_concurrency(8).hook(
-                        Hook::document("fail", Stage::Resolve)
+                        Hook::document("fail", Stage::Edit)
                             .reads_metadata(&["title"])
                             .writes(&SEEN),
                         Fail,
                     )
                 }),
                 ("waits", || {
-                    Plugin::new("waits", "0").hook(
-                        Hook::project("wait", Stage::Decorate).reads(&SEEN),
-                        NeverRuns,
-                    )
+                    Plugin::new("waits", "0")
+                        .hook(Hook::project("wait", Stage::Layout).reads(&SEEN), NeverRuns)
                 }),
             ],
             &SOURCES,
@@ -1906,13 +1948,13 @@ mod tests {
         Plugin::new("collector", "0")
             .cacheable()
             .hook(
-                Hook::document("read", Stage::Resolve)
+                Hook::document("read", Stage::Edit)
                     .reads_metadata(&["title"])
                     .writes(&collected),
                 CollectSource(collected),
             )
             .hook(
-                Hook::project("conclude", Stage::Resolve)
+                Hook::project("conclude", Stage::Edit)
                     .reads(&collected)
                     .writes_documents(),
                 Conclude(collected),
@@ -2016,19 +2058,19 @@ mod tests {
                     Plugin::new("gated", "0")
                         .max_concurrency(8)
                         .hook(
-                            Hook::document("e", Stage::Decorate)
+                            Hook::document("e", Stage::Layout)
                                 .reads_metadata(&["title"])
                                 .writes(&E_VALUES),
                             E,
                         )
                         .hook(
-                            Hook::project("p", Stage::Decorate)
+                            Hook::project("p", Stage::Layout)
                                 .reads(&E_VALUES)
                                 .writes(&T_VALUE),
                             P,
                         )
                         .hook(
-                            Hook::document("g", Stage::Decorate)
+                            Hook::document("g", Stage::Layout)
                                 .reads(&T_VALUE)
                                 .writes_metadata(&["g"]),
                             G,
@@ -2036,7 +2078,7 @@ mod tests {
                 }),
                 ("free", || {
                     Plugin::new("free", "0").hook(
-                        Hook::document("u", Stage::Decorate)
+                        Hook::document("u", Stage::Layout)
                             .reads_metadata(&["title"])
                             .writes_metadata(&["u"]),
                         U,
@@ -2063,7 +2105,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------
-    // assemble_hooks_write_files
+    // index_hooks_write_files
     // ---------------------------------------------------------------
 
     /// The pages rendered, which the `files` hook reads.
@@ -2093,7 +2135,7 @@ mod tests {
     /// `files`.
     fn files(name: &str, files: &'static [(&'static str, &'static str)]) -> Plugin {
         Plugin::new(name, "0").hook(
-            Hook::project("files", Stage::Assemble)
+            Hook::project("files", Stage::Index)
                 .reads(&PAGES_READ)
                 .writes(&FILES_OUT),
             Out(files),
@@ -2114,9 +2156,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn assemble_hooks_write_files_in_graph_order() {
+    async fn index_hooks_write_files_in_graph_order() {
         let plugins = start(
-            "assemble",
+            "index",
             &[
                 ("one", || {
                     files("one", &[("x.txt", "one"), ("page.html", "one")])
@@ -2131,7 +2173,7 @@ mod tests {
         .await;
         let mut report = BuildReport::default();
         let provide = BTreeMap::from([(PAGES.to_owned(), Vec::new())]);
-        let mut files = run_assemble(
+        let mut files = run_post_render(
             &plugins,
             provide,
             &Exported::default(),
@@ -2207,19 +2249,19 @@ mod tests {
         Plugin::new("titles", "0")
             .cacheable()
             .hook(
-                Hook::document("entries", Stage::Decorate)
+                Hook::document("entries", Stage::Layout)
                     .reads_metadata(&["title"])
                     .writes(&TITLES),
                 TitleEntries,
             )
             .hook(
-                Hook::project("tree", Stage::Decorate)
+                Hook::project("tree", Stage::Layout)
                     .reads(&TITLES)
                     .writes(&TITLE_LIST),
                 TitleTree,
             )
             .hook(
-                Hook::document("apply", Stage::Decorate)
+                Hook::document("apply", Stage::Layout)
                     .reads(&TITLE_LIST)
                     .writes_metadata(&["titles"]),
                 TitleApply,
@@ -2285,7 +2327,7 @@ mod tests {
         lsdocs_plugin_sdk::protocol::HookDecl {
             id: id.into(),
             scope,
-            stage: Stage::Decorate,
+            stage: Stage::Layout,
             reads: r,
             writes: w,
             before: Vec::new(),
@@ -2624,6 +2666,263 @@ mod tests {
         // Cold; then every result; then the writer's (its documents did
         // not change) but no reader's: a file it reads changed.
         assert_eq!(hit_counts, [0, 6, 3]);
+        plugins.stop().await;
+    }
+
+    // ---------------------------------------------------------------
+    // stage barriers
+    // ---------------------------------------------------------------
+
+    /// One log per barrier test.
+    static LOGS: [Mutex<Vec<String>>; 7] = [const { Mutex::new(Vec::new()) }; 7];
+
+    /// Logs `"<name> <source>"` to `LOGS[L]` when done, after sleeping
+    /// first on the document `slow`.
+    struct Logged<const L: usize> {
+        name: &'static str,
+        slow: &'static str,
+    }
+
+    impl<const L: usize> InspectDocument for Logged<L> {
+        async fn run(
+            &self,
+            doc: &Document,
+            out: &mut DocumentOutput,
+            _: &Context,
+        ) -> PluginResult<()> {
+            if doc.source == self.slow {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            LOGS[L]
+                .lock()
+                .unwrap()
+                .push(format!("{} {}", self.name, doc.source));
+            out.set_metadata(self.name, true)
+        }
+    }
+
+    /// A plugin whose document hook `name` in `stage` is [`Logged`],
+    /// unrelated to every other hook but those named in `after`.
+    fn logged_after<const L: usize>(
+        name: &'static str,
+        stage: Stage,
+        slow: &'static str,
+        after: &[&str],
+    ) -> Plugin {
+        let mut hook = Hook::document(name, stage)
+            .reads_metadata(&["title"])
+            .writes_metadata(&[name]);
+        for a in after {
+            hook = hook.after(a);
+        }
+        Plugin::new(name, "0")
+            .max_concurrency(8)
+            .hook(hook, Logged::<L> { name, slow })
+    }
+
+    /// [`logged_after`] nothing.
+    fn logged<const L: usize>(name: &'static str, stage: Stage, slow: &'static str) -> Plugin {
+        logged_after::<L>(name, stage, slow, &[])
+    }
+
+    /// Where `entry` is in `LOGS[l]`.
+    fn log_at(l: usize, entry: &str) -> usize {
+        let log = LOGS[l].lock().unwrap();
+        log.iter()
+            .position(|e| e == entry)
+            .unwrap_or_else(|| panic!("{entry} is not in {log:?}"))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn barrier_waits_for_every_document() {
+        let plugins = start(
+            "barrier-every",
+            &[
+                ("late", || logged::<0>("edit", Stage::Edit, "")),
+                ("slow", || logged::<0>("draft", Stage::Draft, "a.md")),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(log_at(0, "draft a.md") < log_at(0, "edit b.md"));
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn generated_document_counted_in_barrier() {
+        let plugins = start(
+            "barrier-generated",
+            &[
+                ("gen", || {
+                    Plugin::new("gen", "0").hook(
+                        Hook::project("gen", Stage::Draft).writes_documents(),
+                        Generate,
+                    )
+                }),
+                ("slow", || {
+                    logged_after::<1>("draft", Stage::Draft, "gen.md", &["gen/*"])
+                }),
+                ("late", || logged::<1>("edit", Stage::Edit, "")),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(log_at(1, "draft gen.md") < log_at(1, "edit a.md"));
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn layout_sees_page_generated_in_edit() {
+        let plugins = start(
+            "barrier-edit-generated",
+            &[
+                ("gen", || {
+                    Plugin::new("gen", "0").hook(
+                        Hook::project("gen", Stage::Edit).writes_documents(),
+                        Generate,
+                    )
+                }),
+                ("look", || logged::<2>("layout", Stage::Layout, "")),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        log_at(2, "layout gen.md");
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn empty_stage_does_not_hang() {
+        let plugins = start(
+            "barrier-empty",
+            &[("only", || logged::<3>("layout", Stage::Layout, ""))],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        plugins.stop().await;
+
+        let plugins = start(
+            "barrier-no-documents",
+            &[
+                ("one", || logged::<3>("draft", Stage::Draft, "")),
+                ("two", || logged::<3>("layout", Stage::Layout, "")),
+            ],
+            &[],
+        )
+        .await;
+        let mut docs = Vec::new();
+        let (result, _) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn error_before_barrier_stops_build() {
+        let plugins = start(
+            "barrier-error",
+            &[
+                ("fails", || {
+                    Plugin::new("fails", "0").max_concurrency(8).hook(
+                        Hook::document("fail", Stage::Draft)
+                            .reads_metadata(&["title"])
+                            .writes(&SEEN),
+                        Fail,
+                    )
+                }),
+                ("late", || logged::<4>("edit", Stage::Edit, "")),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, _) = run(&plugins, &mut docs).await;
+        let error = result.expect_err("the build should fail").to_string();
+        assert!(error.contains("boom"), "{error}");
+        assert!(LOGS[4].lock().unwrap().is_empty());
+        plugins.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn cached_documents_count_off_barriers() {
+        let plugins = start(
+            "barrier-cached",
+            &[
+                ("late", || logged::<5>("edit", Stage::Edit, "").cacheable()),
+                ("slow", || {
+                    logged::<5>("draft", Stage::Draft, "a.md").cacheable()
+                }),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let cache = new_cache("barrier-cached-cache", &plugins);
+        begin(&cache);
+        let mut docs = documents();
+        let (result, _) = run_cached(&plugins, &mut docs, &cache).await;
+        result.unwrap();
+
+        LOGS[5].lock().unwrap().clear();
+        begin(&cache);
+        let mut docs = documents();
+        docs[2].children.push(text("changed"));
+        let (result, _) = run_cached(&plugins, &mut docs, &cache).await;
+        result.unwrap();
+        assert!(hits(&cache) > 0);
+        assert_eq!(*LOGS[5].lock().unwrap(), ["draft c.md", "edit c.md"]);
+        plugins.stop().await;
+    }
+
+    fn audit_files(name: &str, files: &'static [(&'static str, &'static str)]) -> Plugin {
+        Plugin::new(name, "0").hook(
+            Hook::project("files", Stage::Audit)
+                .reads(&PAGES_READ)
+                .writes(&FILES_OUT),
+            Out(files),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn audit_runs_after_index() {
+        let plugins = start(
+            "audit",
+            &[
+                ("chk", || audit_files("chk", &[("z.txt", "chk")])),
+                ("one", || files("one", &[("x.txt", "one")])),
+            ],
+            &[],
+        )
+        .await;
+        let mut report = BuildReport::default();
+        let provide = BTreeMap::from([(PAGES.to_owned(), Vec::new())]);
+        let mut files = run_post_render(
+            &plugins,
+            provide,
+            &Exported::default(),
+            &None,
+            &mut report,
+            &root("unused"),
+        )
+        .await
+        .unwrap();
+        let files: Vec<String> = files
+            .remove(FILES)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.from)
+            .collect();
+        assert_eq!(files, ["one", "chk"]);
         plugins.stop().await;
     }
 }

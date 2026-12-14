@@ -185,7 +185,7 @@ mod tests {
         let hook = |id: &str, reads, writes| HookDecl {
             id: id.into(),
             scope: Scope::Project,
-            stage: Stage::Decorate,
+            stage: Stage::Layout,
             reads,
             writes,
             before: vec![],
