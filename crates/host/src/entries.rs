@@ -188,8 +188,7 @@ mod tests {
             stage: Stage::Layout,
             reads,
             writes,
-            before: vec![],
-            after: vec![],
+            priority: lsdocs_protocol::DEFAULT_PRIORITY,
         };
         let plugins = [PluginHooks {
             name: "p".into(),
