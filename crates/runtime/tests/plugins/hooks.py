@@ -17,7 +17,7 @@ import txt_parser  # noqa: E402
 ECHO = {
     "id": "echo",
     "scope": "document",
-    "stage": "decorate",
+    "stage": "layout",
     "reads": [{"collection": {"name": "greeting", "shape": "string"}}],
     "writes": [{"metadata": "echo"}],
 }

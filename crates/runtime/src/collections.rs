@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use lsdocs_protocol::shape::{self, Mismatch};
-use lsdocs_protocol::{Data, FILES, PAGES, Shape, Stage, files_shape, pages_shape};
+use lsdocs_protocol::{Data, FILES, PAGES, Shape, files_shape, pages_shape};
 
-use crate::graph::{HookRef, PluginHooks};
+use crate::graph::{HookRef, PluginHooks, post_render};
 
 /// A hook, or a plugin's renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -97,7 +97,7 @@ impl fmt::Display for CollectionError {
             Self::Reserved { name, hook } if name == PAGES => write!(
                 f,
                 "{hook} uses collection `{PAGES}` wrongly: the host writes it after render, \
-                 and only assemble hooks read it"
+                 and only index and audit hooks read it"
             ),
             Self::Reserved { name, hook } => write!(
                 f,
@@ -147,7 +147,7 @@ pub fn plan_collections(plugins: &[PluginHooks]) -> Result<CollectionPlan, Colle
                 for item in list {
                     if let Data::Collection(c) = item {
                         let misuse = if c.name == PAGES {
-                            writes || decl.stage != Stage::Assemble
+                            writes || !post_render(decl.stage)
                         } else {
                             c.name == FILES && !writes
                         };
@@ -244,7 +244,9 @@ pub fn unread_for(plan: &CollectionPlan, plugin: usize) -> Vec<String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use lsdocs_protocol::{CollectionItem, CompoundShape, Field, HookDecl, NamedShape, Scope};
+    use lsdocs_protocol::{
+        CollectionItem, CompoundShape, Field, HookDecl, NamedShape, Scope, Stage,
+    };
 
     use super::*;
 
@@ -292,12 +294,7 @@ mod tests {
 
     #[test]
     fn mismatch_names_both_plugins_and_the_field() {
-        let w = hook(
-            "w",
-            Stage::Decorate,
-            vec![],
-            vec![c("a", record(&["path"]))],
-        );
+        let w = hook("w", Stage::Layout, vec![], vec![c("a", record(&["path"]))]);
         let mut html = p("html", vec![]);
         html.render = Some((vec![c("a", record(&["path", "kind"]))], vec![]));
         let err = plan_collections(&[p("icons", vec![w]), html]).unwrap_err();
@@ -322,7 +319,7 @@ mod tests {
         let w = |id| {
             hook(
                 id,
-                Stage::Decorate,
+                Stage::Layout,
                 vec![],
                 vec![c("html-assets", record(&["path"]))],
             )
@@ -339,7 +336,7 @@ mod tests {
 
     #[test]
     fn files_is_always_read() {
-        let w = hook("w", Stage::Decorate, vec![], vec![c(FILES, files_shape())]);
+        let w = hook("w", Stage::Layout, vec![], vec![c(FILES, files_shape())]);
         let plan = plan_collections(&[p("icons", vec![w])]).unwrap();
         assert!(plan.warnings.is_empty());
         assert!(unread_for(&plan, 0).is_empty());
@@ -348,14 +345,16 @@ mod tests {
     #[test]
     fn pages_is_reserved() {
         let any = Shape::Named(NamedShape::Any);
-        let w = hook("w", Stage::Assemble, vec![], vec![c(PAGES, any.clone())]);
+        let w = hook("w", Stage::Index, vec![], vec![c(PAGES, any.clone())]);
         let err = plan_collections(&[p("x", vec![w])]).unwrap_err();
         assert!(matches!(err, CollectionError::Reserved { .. }));
-        let early = hook("r", Stage::Decorate, vec![c(PAGES, any.clone())], vec![]);
+        let early = hook("r", Stage::Layout, vec![c(PAGES, any.clone())], vec![]);
         plan_collections(&[p("x", vec![early])]).unwrap_err();
-        let files = hook("r", Stage::Assemble, vec![c(FILES, any.clone())], vec![]);
+        let files = hook("r", Stage::Index, vec![c(FILES, any.clone())], vec![]);
         plan_collections(&[p("x", vec![files])]).unwrap_err();
-        let ok = hook("r", Stage::Assemble, vec![c(PAGES, pages_shape())], vec![]);
+        let ok = hook("r", Stage::Index, vec![c(PAGES, pages_shape())], vec![]);
         plan_collections(&[p("x", vec![ok])]).unwrap();
+        let audit = hook("r", Stage::Audit, vec![c(PAGES, pages_shape())], vec![]);
+        plan_collections(&[p("x", vec![audit])]).unwrap();
     }
 }
