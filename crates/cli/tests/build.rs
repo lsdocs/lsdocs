@@ -851,3 +851,44 @@ fn index_page_comes_after_draft_generated_pages() {
     assert!(genindex.contains("Widget factory"), "{genindex}");
     assert!(genindex.contains("href=\"api/py/pkg.html#"), "{genindex}");
 }
+
+#[test]
+fn every_api_page_is_generated_before_any_apply() {
+    // With two apidoc plugins, each one's `apply` must see the other's
+    // generated pages (a cross-language role in a docstring), so every
+    // `generate` runs in an earlier stage than every `apply`.
+    let site = temp_dir("two-apidoc-graph");
+    write(&site.join("docs/index.md"), "# Home\n");
+    let mut config = String::new();
+    for (name, builtin) in [
+        ("markdown", "parser-myst"),
+        ("python", "apidoc-python"),
+        ("rust", "apidoc-rust"),
+        ("links", "transform-links"),
+    ] {
+        config.push_str(&format!(
+            "\n[[plugins]]\nname = \"{name}\"\nbuiltin = \"{builtin}\"\n"
+        ));
+    }
+    let config_path = site.join("lsdocs.toml");
+    write(&config_path, &config);
+    let output = lsdocs(&[
+        "build",
+        "--graph",
+        "--config",
+        &config_path.to_string_lossy(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    // A hook missing from the graph fails the unwrap.
+    let at = |hook: &str| stdout.lines().position(|l| l.ends_with(hook)).unwrap();
+    for generate in ["python/generate", "rust/generate"] {
+        for apply in ["python/apply", "rust/apply"] {
+            assert!(
+                at(generate) < at(apply),
+                "{generate} after {apply}:\n{stdout}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&site);
+}

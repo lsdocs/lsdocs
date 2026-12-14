@@ -162,7 +162,7 @@ of **Open** into the answered list, pointing at this design.
 | Plugin | Hook | From | To | Why |
 |---|---|---|---|---|
 | apidoc | `collect`, `generate` | structure | `draft` | |
-| apidoc | `apply` (expands its placeholders) | resolve | `draft` | Expanded content has references `edit` must resolve. |
+| apidoc | `apply` (expands its placeholders) | resolve | `edit` | Stays in `edit` (changed after review): in `draft`, one language plugin's `apply` could run before another's `generate` and miss its pages. In `edit`, every `generate` has finished first, and data flow runs `apply` before transform-links. |
 | apidoc language plugins | their hooks | as now | same mapping | |
 | extras | `expand` | resolve | `draft` | Buttons and tabs carry references for `edit`. |
 | sphinx-addons | `apply`, `collect`, `titles`, `site` (generates `genindex`) | resolve | `edit` | `site` stays in `edit`: it writes `sphinx-addons-site` (read by `apply`) and `link-targets` (read by transform-links). Settles sphinx-addons#27: every generator in `draft` finishes first, so the index page comes after them. Pin with a test using a second, `draft`-stage generating plugin. |
