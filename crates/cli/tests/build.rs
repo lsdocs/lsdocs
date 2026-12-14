@@ -817,3 +817,34 @@ fn expanded_docstring_refs_resolve() {
     assert!(page.contains("see <a"), "{page}");
     assert!(page.contains("href=\"#py.pkg.run\""), "{page}");
 }
+
+#[test]
+fn index_page_comes_after_draft_generated_pages() {
+    // lsdocs-sphinx-addons#27: a generator in `draft` (apidoc-python,
+    // configured after sphinx-addons) runs before sphinx-addons' `site`
+    // (in `edit`), so its pages are collected and the index page lists
+    // their entries.
+    let (files, stderr) = small_site(
+        "genindex-after-generated",
+        &[
+            (
+                "src/pkg/__init__.py",
+                "\"\"\"The package.\n\n:index:`Widget factory`\n\"\"\"\n",
+            ),
+            ("docs/index.md", "# Home\n\nWelcome.\n"),
+            (".config/lsdocs/python/settings.toml", "paths = [\"src/pkg\"]\n"),
+        ],
+        &[
+            ("markdown", "parser-myst"),
+            ("rst", "parser-rst"),
+            ("sphinx", "sphinx-addons"),
+            ("python", "apidoc-python"),
+            ("links", "transform-links"),
+            ("html", "render-html"),
+        ],
+    );
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let genindex = page(&files, "genindex.html");
+    assert!(genindex.contains("Widget factory"), "{genindex}");
+    assert!(genindex.contains("href=\"api/py/pkg.html#"), "{genindex}");
+}
