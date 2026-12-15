@@ -238,9 +238,11 @@ Known constraints:
   all fit after the rewriters.
 - **ext-ref:** `objects` and `titles` read final heading text, so they
   go `late` (ext-ref#20). `files` stays in `index`.
-- **extras:** `expand` is in `draft`; extras#21 is fixed when `expand`
-  runs after any `draft` hook that rewrites its directives' inner nodes.
-  `late` in `draft` unless something must follow it.
+- **extras:** `expand` runs in `generate` at 600 (revised after the
+  final review): after the generators (500), before the collectors
+  (700), so sphinx-addons' todo copies hold expanded buttons, as in
+  rc.4. extras#21 is fixed by priority: a hook that rewrites its
+  directives' inner nodes first declares a lower one.
 - **transform-nav, transform-toc, transform-highlight, render-html,
   ext-links:** drop `reads_documents` and `after`, take `normal` unless a
   constraint appears.

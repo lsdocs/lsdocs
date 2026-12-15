@@ -861,8 +861,42 @@ fn page(files: &BTreeMap<String, Vec<u8>>, path: &str) -> String {
 }
 
 #[test]
+fn todolist_copies_expanded_buttons() {
+    // extras' `expand` (generate, 600) runs before sphinx-addons' `collect`
+    // (generate, 700), which copies each todo for `todolist`: the copy
+    // holds the expanded button, not a directive no plugin handles.
+    let (files, stderr) = small_site(
+        "todo-button",
+        &[
+            (
+                ".config/lsdocs/sphinx/settings.toml",
+                "todo_include_todos = true\n",
+            ),
+            (
+                "docs/index.md",
+                "# Home\n\n````{todo}\n```{button-link} https://example.com\nGo\n```\n````\n\n```{todolist}\n```\n",
+            ),
+        ],
+        &[
+            ("markdown", "parser-myst"),
+            ("sphinx", "sphinx-addons"),
+            ("extras", "extras"),
+            ("links", "transform-links"),
+            ("html", "render-html"),
+        ],
+    );
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let index = page(&files, "index.html");
+    assert_eq!(
+        index.matches("https://example.com").count(),
+        2,
+        "the todo and its copy in the list:\n{index}"
+    );
+}
+
+#[test]
 fn button_refs_resolve_after_expand() {
-    // `expand` (extras) runs in `draft`, before transform-links' stage,
+    // `expand` (extras) runs in `generate`, before transform-links' stage,
     // so the link a `button-ref` makes is resolved like any other, even
     // with transform-links configured first.
     let (files, stderr) = small_site(
