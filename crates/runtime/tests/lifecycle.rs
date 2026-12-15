@@ -197,6 +197,7 @@ fn config(plugins: Vec<lsdocs_config::Plugin>) -> Config {
         base_url: None,
         source_dir: "docs".into(),
         output_dir: "site".into(),
+        versioning: None,
         plugins,
     }
 }

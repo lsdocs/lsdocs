@@ -55,6 +55,9 @@
     lsdocs-render-html: [
         lsdocs-render-html
     ],
+    lsdocs-versions: [
+        lsdocs-versions
+    ],
     lsdocs-transform-toc: [
         lsdocs-transform-toc
     ],

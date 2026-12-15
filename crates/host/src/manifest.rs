@@ -4,11 +4,16 @@
 //! (an old hashed theme asset, a page whose source is gone). Within a
 //! session, the host knows this from the build before.
 //!
+//! One output directory can hold several builds, one per output prefix
+//! (`2.1/`, `2.0/`): the manifest keeps the last build of each, so that
+//! building one prefix never deletes another's files, nor a file another
+//! build also wrote (a shared `versions.json`, say).
+//!
 //! The manifest only decides what to delete: files are still compared
-//! with what is on disk before being skipped. It names the output
-//! directory it is for, and is ignored for another one. It is kept with
-//! or without the build cache.
+//! with what is on disk before being skipped. It is kept with or without
+//! the build cache.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -17,15 +22,33 @@ use serde::{Deserialize, Serialize};
 const FILE: &str = "outputs.json";
 
 /// Bumped when the manifest's layout changes; others are ignored.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct Manifest {
     format: u32,
+    /// The last build of each output directory and prefix.
+    builds: Vec<Build>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Build {
     /// The output directory, absolute.
     output_dir: PathBuf,
-    /// The files written, relative to it with `/` separators, sorted.
+    /// The whole output prefix, `""` without one.
+    prefix: String,
+    /// The files written, relative to the output directory with `/`
+    /// separators, sorted.
     files: Vec<String>,
+}
+
+/// What earlier builds wrote to an output directory.
+#[derive(Debug, Default)]
+pub(crate) struct Earlier {
+    /// The files the last build with this prefix wrote.
+    pub files: Vec<String>,
+    /// The files the last builds with other prefixes wrote: never deleted.
+    pub others: HashSet<String>,
 }
 
 /// The manifest's path for the project at `root`.
@@ -37,38 +60,65 @@ fn absolute(dir: &Path) -> PathBuf {
     std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
-/// The files the last build wrote to `output_dir`, or none if there is no
-/// readable manifest for that directory. Paths that would leave the
-/// output directory are dropped.
-pub(crate) fn read(root: &Path, output_dir: &Path) -> Vec<String> {
+fn load(root: &Path) -> Manifest {
     let Ok(bytes) = std::fs::read(path(root)) else {
-        return Vec::new();
+        return Manifest::default();
     };
     match serde_json::from_slice::<Manifest>(&bytes) {
-        Ok(m) if m.format == FORMAT && m.output_dir == absolute(output_dir) => m
-            .files
-            .into_iter()
-            .filter(|f| crate::is_safe_output_path(f))
-            .collect(),
-        Ok(_) => Vec::new(),
+        Ok(m) if m.format == FORMAT => m,
+        Ok(_) => Manifest::default(),
         Err(e) => {
             tracing::debug!("ignoring the output manifest: {e}");
-            Vec::new()
+            Manifest::default()
         }
     }
 }
 
-/// Records `files` as what the last build wrote to `output_dir`. A
-/// failure is logged, not returned: without the manifest, a later session
-/// only prunes less.
-pub(crate) fn write<'a>(root: &Path, output_dir: &Path, files: impl Iterator<Item = &'a String>) {
+/// What the last builds wrote to `output_dir`: with the output `prefix`
+/// (`""` for none), and with others. Paths that would leave the output
+/// directory are dropped.
+pub(crate) fn read(root: &Path, output_dir: &Path, prefix: &str) -> Earlier {
+    let output_dir = absolute(output_dir);
+    let mut earlier = Earlier::default();
+    for build in load(root).builds {
+        if build.output_dir != output_dir {
+            continue;
+        }
+        let files = build
+            .files
+            .into_iter()
+            .filter(|f| crate::is_safe_output_path(f));
+        if build.prefix == prefix {
+            earlier.files.extend(files);
+        } else {
+            earlier.others.extend(files);
+        }
+    }
+    earlier
+}
+
+/// Records `files` as what the last build with the output `prefix` wrote
+/// to `output_dir`, keeping the other builds. A failure is logged, not
+/// returned: without the manifest, a later session only prunes less.
+pub(crate) fn write<'a>(
+    root: &Path,
+    output_dir: &Path,
+    prefix: &str,
+    files: impl Iterator<Item = &'a String>,
+) {
     let mut files: Vec<String> = files.cloned().collect();
     files.sort();
-    let manifest = Manifest {
-        format: FORMAT,
-        output_dir: absolute(output_dir),
+    let output_dir = absolute(output_dir);
+    let mut manifest = load(root);
+    manifest.format = FORMAT;
+    manifest
+        .builds
+        .retain(|b| !(b.output_dir == output_dir && b.prefix == prefix));
+    manifest.builds.push(Build {
+        output_dir,
+        prefix: prefix.to_owned(),
         files,
-    };
+    });
     let path = path(root);
     let result = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| e.to_string())
@@ -109,9 +159,9 @@ mod tests {
         let root = project();
         let out = root.join("_site");
         let files = ["b.html".to_owned(), "a.css".to_owned()];
-        write(&root, &out, files.iter());
-        assert_eq!(read(&root, &out), ["a.css", "b.html"]);
-        assert!(read(&root, &root.join("other")).is_empty());
+        write(&root, &out, "", files.iter());
+        assert_eq!(read(&root, &out, "").files, ["a.css", "b.html"]);
+        assert!(read(&root, &root.join("other"), "").files.is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -119,17 +169,37 @@ mod tests {
     fn drops_paths_outside_the_output_dir_and_bad_manifests() {
         let root = project();
         let out = root.join("_site");
-        assert!(read(&root, &out).is_empty());
+        assert!(read(&root, &out, "").files.is_empty());
         let manifest = Manifest {
             format: FORMAT,
-            output_dir: absolute(&out),
-            files: vec!["../x".into(), "ok.html".into(), "/abs".into()],
+            builds: vec![Build {
+                output_dir: absolute(&out),
+                prefix: String::new(),
+                files: vec!["../x".into(), "ok.html".into(), "/abs".into()],
+            }],
         };
         std::fs::create_dir_all(crate::cache::dir(&root)).unwrap();
         std::fs::write(path(&root), serde_json::to_vec(&manifest).unwrap()).unwrap();
-        assert_eq!(read(&root, &out), ["ok.html"]);
+        assert_eq!(read(&root, &out, "").files, ["ok.html"]);
         std::fs::write(path(&root), b"not json").unwrap();
-        assert!(read(&root, &out).is_empty());
+        assert!(read(&root, &out, "").files.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn keeps_one_build_per_prefix() {
+        let root = project();
+        let out = root.join("_site");
+        let v21 = ["2.1/a.html".to_owned(), "versions.json".to_owned()];
+        let v20 = ["2.0/a.html".to_owned(), "versions.json".to_owned()];
+        write(&root, &out, "2.1", v21.iter());
+        write(&root, &out, "2.0", v20.iter());
+        write(&root, &out, "2.1", v21[..1].iter());
+        let earlier = read(&root, &out, "2.1");
+        assert_eq!(earlier.files, ["2.1/a.html"]);
+        assert!(earlier.others.contains("2.0/a.html"));
+        assert!(earlier.others.contains("versions.json"));
+        assert_eq!(read(&root, &out, "2.0").files, v20);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

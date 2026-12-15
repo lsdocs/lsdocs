@@ -11,6 +11,7 @@ use crate::collections::{self, CollectionPlan};
 use crate::definitions::{self, Definer, Resolved};
 use crate::graph::{self, BuildGraph, PluginHooks};
 use crate::plugin::{Events, PluginClient};
+use crate::prefix::OutputPrefix;
 use crate::{Builtins, PluginError};
 
 /// A project's plugins, started from its config and kept running until
@@ -30,6 +31,8 @@ pub struct Plugins {
     graph: BuildGraph,
     /// The running clients' collections; replaced with `resolved`.
     collections: CollectionPlan,
+    /// The running clients' output prefixes; replaced with `resolved`.
+    output_prefix: OutputPrefix,
 }
 
 impl std::fmt::Debug for Plugins {
@@ -56,6 +59,7 @@ impl Plugins {
             resolved: Resolved::default(),
             graph: BuildGraph::default(),
             collections: CollectionPlan::default(),
+            output_prefix: OutputPrefix::default(),
             events,
             init,
             root: root.to_path_buf(),
@@ -73,22 +77,29 @@ impl Plugins {
     async fn settle(&mut self) -> Result<(), PluginError> {
         let settled = resolve_definitions(&self.entries, &self.clients).and_then(|resolved| {
             let (graph, plan) = hook_graph(&self.entries, &self.clients)?;
-            Ok((resolved, graph, plan))
+            let prefix = output_prefix(&self.clients, &self.init)?;
+            Ok((resolved, graph, plan, prefix))
         });
         match settled {
-            Ok((resolved, graph, plan)) => {
+            Ok((resolved, graph, plan, prefix)) => {
                 self.events
                     .set_plugins(&self.clients, resolved.syntax.clone());
                 self.resolved = resolved;
                 self.graph = graph;
+                let site = prefix.joined().map(|_| prefix.site(&self.init.site));
                 for (i, client) in self.clients.iter().enumerate() {
-                    if let Err(e) = client.initialized(collections::unread_for(&plan, i)).await {
+                    let unread = collections::unread_for(&plan, i);
+                    let sent = client
+                        .initialized(unread, site.clone(), prefix.joined())
+                        .await;
+                    if let Err(e) = sent {
                         self.collections = plan;
                         self.stop_all().await;
                         return Err(e);
                     }
                 }
                 self.collections = plan;
+                self.output_prefix = prefix;
                 Ok(())
             }
             Err(e) => {
@@ -104,6 +115,7 @@ impl Plugins {
         self.resolved = Resolved::default();
         self.graph = BuildGraph::default();
         self.collections = CollectionPlan::default();
+        self.output_prefix = OutputPrefix::default();
         stop_clients(std::mem::take(&mut self.clients)).await;
     }
 
@@ -209,6 +221,11 @@ impl Plugins {
         &self.collections
     }
 
+    /// The output prefixes the running plugins declared.
+    pub fn output_prefix(&self) -> &OutputPrefix {
+        &self.output_prefix
+    }
+
     /// What the plugins were told in `initialize`.
     pub fn init(&self) -> &InitializeParams {
         &self.init
@@ -291,6 +308,39 @@ fn hook_graph(
 
 /// Starts the plugins `entries` describe, in order; if one fails, stops
 /// those started.
+/// The output prefixes the clients declared, in config order. A prefix
+/// that is not a safe output path is an error naming its plugin, and so
+/// is a version request (`project.versioning`) no plugin's prefix is the
+/// version of.
+fn output_prefix(
+    clients: &[Arc<PluginClient>],
+    init: &InitializeParams,
+) -> Result<OutputPrefix, PluginError> {
+    let mut prefix = OutputPrefix::default();
+    for (i, client) in clients.iter().enumerate() {
+        if let Some(segment) = &client.capabilities().output_prefix {
+            if !lsdocs_protocol::shape::is_safe_output_path(segment) {
+                return Err(PluginError::Config(format!(
+                    "plugin `{}` declares the output prefix `{segment}`, which is not a safe \
+                     relative output path",
+                    client.name()
+                )));
+            }
+            prefix.segments.push((i, segment.clone()));
+        }
+    }
+    if init.project.versioning.is_some() {
+        let version = init.project.version.as_deref().unwrap_or_default();
+        if !prefix.has_segment(version) {
+            return Err(PluginError::Config(format!(
+                "no configured plugin builds versions (none declared the output prefix \
+                 `{version}`)"
+            )));
+        }
+    }
+    Ok(prefix)
+}
+
 async fn start_all(
     entries: &[lsdocs_config::Plugin],
     init: &InitializeParams,
@@ -365,6 +415,7 @@ mod tests {
             base_url: None,
             source_dir: "docs".into(),
             output_dir: "site".into(),
+            versioning: None,
             plugins: builtins
                 .iter()
                 .map(|b| lsdocs_config::Plugin {
@@ -397,6 +448,73 @@ mod tests {
             .collect();
         assert_eq!(names, ["one", "two"]);
         assert_eq!(plugins.clients().len(), 2);
+        plugins.stop().await;
+    }
+
+    fn prefixing() -> Builtins {
+        Builtins::new()
+            .with("fr", || {
+                Plugin::new("fr", "0").output_prefix(|_| Ok(Some("fr".into())))
+            })
+            .with("v", || {
+                Plugin::new("v", "0").output_prefix(|s| Ok(s.params.project.version.clone()))
+            })
+            .with("a", || Plugin::new("a", "0"))
+    }
+
+    fn versioned(request: bool) -> InitializeParams {
+        let mut init = InitializeParams::default();
+        init.project.version = Some("2.1".into());
+        init.site.base_url = Some("https://x.org/".into());
+        if request {
+            init.project.versioning = Some(lsdocs_protocol::VersionRequest::default());
+        }
+        init
+    }
+
+    #[tokio::test]
+    async fn start_joins_output_prefixes() {
+        let plugins = Plugins::start(
+            &config(["fr", "a", "v"]),
+            versioned(false),
+            Path::new("."),
+            &prefixing(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(plugins.output_prefix().joined().as_deref(), Some("fr/2.1"));
+        assert_eq!(
+            plugins.output_prefix().outside_base(2).as_deref(),
+            Some("fr")
+        );
+        plugins.stop().await;
+    }
+
+    #[tokio::test]
+    async fn version_request_needs_a_versioning_plugin() {
+        let err = Plugins::start(
+            &config(["fr", "a"]),
+            versioned(true),
+            Path::new("."),
+            &prefixing(),
+        )
+        .await
+        .err()
+        .unwrap();
+        let message = err.to_string();
+        assert!(
+            message.contains("no configured plugin builds versions"),
+            "{message}"
+        );
+        assert!(message.contains("2.1"), "{message}");
+        let plugins = Plugins::start(
+            &config(["fr", "v"]),
+            versioned(true),
+            Path::new("."),
+            &prefixing(),
+        )
+        .await
+        .unwrap();
         plugins.stop().await;
     }
 

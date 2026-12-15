@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `lsdocs build version VERSION`, and the `versions` builtin: versioned
+  docs, each version in its own folder of the output folder
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs/releases/tag/lsdocs/v0.1.0) - 2026-11-23
 
 ### Added

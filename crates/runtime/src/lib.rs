@@ -16,6 +16,7 @@ mod error;
 pub mod graph;
 mod plugin;
 mod plugins;
+pub mod prefix;
 mod project;
 
 pub use error::PluginError;

@@ -14,7 +14,7 @@ use lsdocs_protocol::{
     Capabilities, CollectionParams, Data, Diagnostic, Entry, HookDecl, HookDocumentParams,
     HookDocumentResult, HookProjectParams, HookProjectResult, HostParseParams, InitializeParams,
     InitializedParams, LogLevel, PROTOCOL_VERSION, ParseParams, ParseResult, RenderParams,
-    RenderResult, Syntax, notification, request,
+    RenderResult, SiteInfo, Syntax, notification, request,
 };
 use lsdocs_rpc::transport::{Transport, pipe};
 use lsdocs_rpc::{Options, Peer, Router};
@@ -537,16 +537,27 @@ impl PluginClient {
     }
 
     /// Sends `initialized`, once every plugin has started: `unread` holds
-    /// the collections the plugin writes that no configured plugin reads.
-    /// Only the first call sends it.
-    pub async fn initialized(&self, unread: Vec<String>) -> Result<(), PluginError> {
+    /// the collections the plugin writes that no configured plugin reads;
+    /// `site` and `output_prefix`, the site as the build writes it and the
+    /// whole output prefix, when some plugin declared one. Only the first
+    /// call sends it.
+    pub async fn initialized(
+        &self,
+        unread: Vec<String>,
+        site: Option<SiteInfo>,
+        output_prefix: Option<String>,
+    ) -> Result<(), PluginError> {
         if self
             .initialized
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             return Ok(());
         }
-        let params = InitializedParams { unread };
+        let params = InitializedParams {
+            unread,
+            site,
+            output_prefix,
+        };
         match &self.kind {
             Kind::InProcess { plugin, ctx } => {
                 plugin.initialized(params, ctx);

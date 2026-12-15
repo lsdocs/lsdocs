@@ -27,6 +27,14 @@ restarts the plugins and rebuilds, `d` switches debug output on and off,
 `lsdocs shapes` each collection's writers and readers with the shape each
 declared (`--rust` prints a `#[derive(Shape)]` type for each shape).
 
+`lsdocs build version VERSION [--alias NAME]... [--default] [--title
+TEXT]` builds one version of the docs into its own folder of the output
+folder (`site/2.1/`), next to versions built before: it sets `[project]
+version` and asks every plugin to build that version, which the
+`versions` builtin (https://github.com/lsdocs/lsdocs-versions) does,
+keeping `versions.json` and alias redirects next to the version folders.
+`build`'s options go on either side of `version`.
+
 The built-in plugins are default features of the `lsdocs` crate, one per
 builtin (`parser-myst`, `render-html`, `apidoc-python`, ...); without
 them (`--no-default-features`) lsdocs builds with none.

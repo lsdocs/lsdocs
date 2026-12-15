@@ -49,6 +49,7 @@ lsdocs-apidoc-rust = { workspace = true, optional = true }
 lsdocs-apidoc-clang = { workspace = true, optional = true }
 lsdocs-transform-nav = { workspace = true, optional = true }
 lsdocs-transform-toc = { workspace = true, optional = true }
+lsdocs-versions = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time", "fs"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
@@ -77,6 +78,7 @@ default = [
     "transform-links",
     "transform-nav",
     "transform-toc",
+    "versions",
 ]
 # Each built-in plugin, named as `builtin = "<name>"` names it. Without
 # them lsdocs builds and its unit tests run with no plugins at all.
@@ -92,6 +94,7 @@ transform-highlight = ["dep:lsdocs-transform-highlight"]
 transform-links = ["dep:lsdocs-transform-links"]
 transform-nav = ["dep:lsdocs-transform-nav"]
 transform-toc = ["dep:lsdocs-transform-toc"]
+versions = ["dep:lsdocs-versions"]
 apidoc-python = ["dep:lsdocs-apidoc-python"]
 apidoc-typescript = ["dep:lsdocs-apidoc-typescript"]
 # Needs no more than the workspace's MSRV; using it needs a nightly
