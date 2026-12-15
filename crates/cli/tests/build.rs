@@ -895,11 +895,11 @@ fn expanded_docstring_refs_resolve() {
 }
 
 #[test]
-fn index_page_comes_after_draft_generated_pages() {
-    // lsdocs-sphinx-addons#27: a generator in `draft` (apidoc-python,
-    // configured after sphinx-addons) runs before sphinx-addons' `site`
-    // (in `edit`), so its pages are collected and the index page lists
-    // their entries.
+fn index_page_comes_after_generated_pages() {
+    // lsdocs-sphinx-addons#27: a generator in `generate` (apidoc-python
+    // at 500, configured after sphinx-addons) runs before sphinx-addons'
+    // `collect` (700) and `site` (800), so its pages are collected and
+    // the index page lists their entries.
     let (files, stderr) = small_site(
         "genindex-after-generated",
         &[
