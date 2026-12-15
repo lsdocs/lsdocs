@@ -36,7 +36,7 @@ lsdocs-ext-ref = { git = "https://github.com/lsdocs/lsdocs-ext-ref", branch = "m
 lsdocs-ext-links = { git = "https://github.com/lsdocs/lsdocs-ext-ref", branch = "main", version = "0.1.0" }
 lsdocs-render-html = { git = "https://github.com/lsdocs/lsdocs-render-html", branch = "main", version = "0.1.0" }
 # Repointed to `main` once lsdocs-versions has one.
-lsdocs-versions = { git = "https://github.com/lsdocs/lsdocs-versions", branch = "claude/jolly-volta-m2t89x", version = "0.1.0" }
+lsdocs-versions = { git = "https://github.com/lsdocs/lsdocs-versions", branch = "main", version = "0.1.0" }
 
 # Third-party crates.
 blake3 = { version = "1.8.7", default-features = false, features = ["std", "pure"] }
