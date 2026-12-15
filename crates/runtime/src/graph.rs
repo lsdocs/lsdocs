@@ -1,8 +1,11 @@
-//! The build graph: hooks ordered from their declared reads and writes.
+//! The build graph: hooks ordered by stage and priority.
 //!
 //! [`build_graph`] takes the hooks every configured plugin declared and
-//! orders them by the rules in the wire spec (stage, `before` / `after`,
-//! data flow, config order). The result is fixed at startup and does not
+//! orders them by the rules in the wire spec ("Ordering"): stage, then
+//! priority, then config order, then each plugin's own order of its
+//! hooks. Reads and writes add no order; they decide which hooks a
+//! project hook waits for, and collections are checked to be written
+//! before they are read. The result is fixed at startup and does not
 //! depend on timing.
 
 use std::collections::BTreeSet;
@@ -417,4 +420,458 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
         reach: edges.reach,
         direct: edges.direct,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use lsdocs_protocol::{DEFAULT_PRIORITY, Empty, HookDecl, Scope, Stage};
+
+    fn n(k: &str) -> Data {
+        Data::Node(k.into())
+    }
+    fn m(k: &str) -> Data {
+        Data::Metadata(k.into())
+    }
+    fn e(k: &str) -> Data {
+        Data::Collection(lsdocs_protocol::CollectionItem {
+            name: k.into(),
+            shape: lsdocs_protocol::Shape::Named(lsdocs_protocol::NamedShape::Any),
+        })
+    }
+    fn d(k: &str) -> Data {
+        Data::Directive(k.into())
+    }
+    fn ro(k: &str) -> Data {
+        Data::Role(k.into())
+    }
+    fn docs() -> Data {
+        Data::Documents(Empty {})
+    }
+    fn h(id: &str, scope: Scope, stage: Stage, reads: &[Data], writes: &[Data]) -> HookDecl {
+        HookDecl {
+            id: id.into(),
+            scope,
+            stage,
+            priority: DEFAULT_PRIORITY,
+            reads: reads.to_vec(),
+            writes: writes.to_vec(),
+        }
+    }
+    fn doc(id: &str, stage: Stage, reads: &[Data], writes: &[Data]) -> HookDecl {
+        h(id, Scope::Document, stage, reads, writes)
+    }
+    fn proj(id: &str, stage: Stage, reads: &[Data], writes: &[Data]) -> HookDecl {
+        h(id, Scope::Project, stage, reads, writes)
+    }
+    /// `decl` at `priority`.
+    fn at(mut decl: HookDecl, priority: u16) -> HookDecl {
+        decl.priority = priority;
+        decl
+    }
+    fn p(name: &str, hooks: Vec<HookDecl>) -> PluginHooks {
+        PluginHooks {
+            name: name.into(),
+            config_name: name.into(),
+            hooks,
+            render: None,
+        }
+    }
+    fn r(plugin: usize, hook: usize) -> HookRef {
+        HookRef { plugin, hook }
+    }
+    /// Every pair of the order is consistent with `precedes`.
+    fn order_respects_edges(g: &BuildGraph) {
+        for i in 0..g.order.len() {
+            for j in (i + 1)..g.order.len() {
+                assert!(!g.precedes(g.order[j], g.order[i]));
+            }
+        }
+    }
+
+    #[test]
+    fn stage_orders_hooks() {
+        let g = build_graph(&[
+            p("a", vec![doc("lay", Stage::Layout, &[], &[m("x")])]),
+            p("b", vec![at(doc("ed", Stage::Edit, &[], &[m("y")]), 900)]),
+            p(
+                "c",
+                vec![at(proj("gen", Stage::Generate, &[], &[docs()]), 999)],
+            ),
+            p("d", vec![at(doc("dr", Stage::Draft, &[], &[m("z")]), 0)]),
+        ])
+        .unwrap();
+        assert_eq!(g.order, vec![r(2, 0), r(3, 0), r(1, 0), r(0, 0)]);
+        assert!(g.precedes(r(2, 0), r(3, 0)));
+        assert!(g.precedes(r(3, 0), r(1, 0)));
+        assert!(g.precedes(r(1, 0), r(0, 0)));
+    }
+
+    #[test]
+    fn audit_after_index() {
+        let g = build_graph(&[p(
+            "a",
+            vec![
+                proj("au", Stage::Audit, &[], &[]),
+                proj("ix", Stage::Index, &[], &[]),
+            ],
+        )])
+        .unwrap();
+        assert!(g.precedes(r(0, 1), r(0, 0)));
+    }
+
+    #[test]
+    fn post_render_hooks_must_be_project_scope() {
+        for (stage, name) in [(Stage::Index, "index"), (Stage::Audit, "audit")] {
+            let err = build_graph(&[p("a", vec![doc("x", stage, &[], &[])])])
+                .err()
+                .unwrap();
+            assert_eq!(
+                err.to_string(),
+                format!("hook a/x runs in the {name} stage, so its scope must be project")
+            );
+        }
+    }
+
+    #[test]
+    fn priority_orders_within_a_stage() {
+        let g = build_graph(&[
+            p("a", vec![at(doc("late", Stage::Edit, &[], &[m("x")]), 700)]),
+            p(
+                "b",
+                vec![at(doc("early", Stage::Edit, &[], &[m("y")]), 300)],
+            ),
+        ])
+        .unwrap();
+        assert_eq!(g.order, vec![r(1, 0), r(0, 0)]);
+        assert!(g.precedes(r(1, 0), r(0, 0)));
+    }
+
+    #[test]
+    fn reads_do_not_order() {
+        // The reader is configured, and so runs, before the writer.
+        let g = build_graph(&[
+            p("a", vec![doc("rd", Stage::Layout, &[m("toc")], &[])]),
+            p("b", vec![doc("wr", Stage::Layout, &[], &[m("toc")])]),
+        ])
+        .unwrap();
+        assert_eq!(g.order, vec![r(0, 0), r(1, 0)]);
+    }
+
+    #[test]
+    fn equal_priority_goes_to_config_order_then_hook_order() {
+        let g = build_graph(&[
+            p(
+                "a",
+                vec![
+                    doc("two", Stage::Edit, &[], &[]),
+                    doc("one", Stage::Edit, &[], &[]),
+                ],
+            ),
+            p("b", vec![doc("x", Stage::Edit, &[], &[])]),
+        ])
+        .unwrap();
+        assert_eq!(g.order, vec![r(0, 0), r(0, 1), r(1, 0)]);
+    }
+
+    #[test]
+    fn document_hooks_of_a_stage_form_a_chain() {
+        let g = build_graph(&[
+            p("toc", vec![doc("toc", Stage::Layout, &[], &[m("toc")])]),
+            p(
+                "hl",
+                vec![doc("hl", Stage::Layout, &[n("code")], &[n("code")])],
+            ),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(0, 0), r(1, 0)));
+    }
+
+    #[test]
+    fn project_hook_waits_only_for_what_it_reads() {
+        let g = build_graph(&[
+            p("a", vec![doc("w", Stage::Edit, &[], &[e("c")])]),
+            p("b", vec![doc("other", Stage::Edit, &[], &[m("x")])]),
+            p("c", vec![at(proj("rd", Stage::Edit, &[e("c")], &[]), 600)]),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(0, 0), r(2, 0)));
+        // A document hook it does not read from, and a project hook, do
+        // not hold it up.
+        assert!(!g.precedes(r(1, 0), r(2, 0)));
+        let g = build_graph(&[
+            p("a", vec![proj("unrelated", Stage::Edit, &[], &[m("y")])]),
+            p("b", vec![at(proj("rd", Stage::Edit, &[m("x")], &[]), 600)]),
+        ])
+        .unwrap();
+        assert!(!g.precedes(r(0, 0), r(1, 0)));
+    }
+
+    #[test]
+    fn document_hook_after_project_hook_waits_only_if_it_reads_it() {
+        let g = build_graph(&[
+            p("a", vec![proj("p", Stage::Edit, &[], &[e("c")])]),
+            p("b", vec![at(doc("rd", Stage::Edit, &[e("c")], &[]), 600)]),
+            p("c", vec![at(doc("free", Stage::Edit, &[], &[m("x")]), 600)]),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(0, 0), r(1, 0)));
+        // `free` follows `rd` in the chain, so it waits through it.
+        assert!(g.precedes(r(0, 0), r(2, 0)));
+        let g = build_graph(&[
+            p("a", vec![proj("p", Stage::Edit, &[], &[e("c")])]),
+            p("c", vec![at(doc("free", Stage::Edit, &[], &[m("x")]), 600)]),
+        ])
+        .unwrap();
+        assert!(!g.precedes(r(0, 0), r(1, 0)));
+    }
+
+    #[test]
+    fn generator_precedes_every_later_document_hook() {
+        let g = build_graph(&[
+            p(
+                "a",
+                vec![at(doc("before", Stage::Edit, &[], &[m("x")]), 100)],
+            ),
+            p("b", vec![at(proj("gen", Stage::Edit, &[], &[docs()]), 300)]),
+            p("c", vec![doc("after", Stage::Edit, &[], &[m("y")])]),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(1, 0), r(2, 0)));
+        assert!(!g.precedes(r(1, 0), r(0, 0)));
+    }
+
+    #[test]
+    fn collection_writer_before_reader() {
+        let g = build_graph(&[
+            p(
+                "rd",
+                vec![at(proj("rd", Stage::Layout, &[e("c")], &[]), 600)],
+            ),
+            p("w1", vec![doc("w", Stage::Layout, &[], &[e("c")])]),
+            p("w2", vec![proj("w", Stage::Edit, &[], &[e("c")])]),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(1, 0), r(0, 0)));
+        assert!(g.precedes(r(2, 0), r(0, 0)));
+    }
+
+    #[test]
+    fn collection_reader_before_writer_is_an_error() {
+        // By priority, and by stage.
+        for (reader, writer) in [
+            (
+                doc("rd", Stage::Edit, &[e("c")], &[]),
+                at(proj("w", Stage::Edit, &[], &[e("c")]), 600),
+            ),
+            (
+                at(doc("rd", Stage::Draft, &[e("c")], &[]), 900),
+                at(proj("w", Stage::Edit, &[], &[e("c")]), 100),
+            ),
+        ] {
+            let err = build_graph(&[p("a", vec![writer]), p("b", vec![reader])])
+                .err()
+                .unwrap();
+            assert_eq!(
+                err,
+                GraphError::CollectionReadBeforeWritten {
+                    name: "c".into(),
+                    reader: "b/rd".into(),
+                    writer: "a/w".into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn collection_tie_across_plugins_is_an_error() {
+        // Config order would put the writer first; it does not count.
+        let err = build_graph(&[
+            p("a", vec![proj("w", Stage::Edit, &[], &[e("c")])]),
+            p("b", vec![proj("rd", Stage::Edit, &[e("c")], &[])]),
+        ])
+        .err()
+        .unwrap();
+        assert!(
+            matches!(&err, GraphError::CollectionReadBeforeWritten { reader, writer, .. }
+                if reader == "b/rd" && writer == "a/w"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn collection_tie_within_a_plugin_uses_hook_order() {
+        let g = build_graph(&[p(
+            "a",
+            vec![
+                doc("w", Stage::Edit, &[], &[e("c")]),
+                proj("rd", Stage::Edit, &[e("c")], &[]),
+            ],
+        )])
+        .unwrap();
+        assert!(g.precedes(r(0, 0), r(0, 1)));
+        let err = build_graph(&[p(
+            "a",
+            vec![
+                proj("rd", Stage::Edit, &[e("c")], &[]),
+                doc("w", Stage::Edit, &[], &[e("c")]),
+            ],
+        )])
+        .err()
+        .unwrap();
+        assert!(
+            matches!(err, GraphError::CollectionReadBeforeWritten { .. }),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn priority_out_of_range_is_an_error() {
+        build_graph(&[p("a", vec![at(doc("x", Stage::Edit, &[], &[]), 999)])]).unwrap();
+        let err = build_graph(&[p("a", vec![at(doc("x", Stage::Edit, &[], &[]), 1000)])])
+            .err()
+            .unwrap();
+        assert_eq!(
+            err,
+            GraphError::PriorityOutOfRange {
+                hook: "a/x".into(),
+                priority: 1000,
+            }
+        );
+    }
+
+    #[test]
+    fn documents_in_reads_is_an_error() {
+        let err = build_graph(&[p("a", vec![doc("x", Stage::Edit, &[docs()], &[])])])
+            .err()
+            .unwrap();
+        assert_eq!(err, GraphError::DocumentsRead { hook: "a/x".into() });
+    }
+
+    #[test]
+    fn render_reading_a_post_render_collection_is_an_error() {
+        let mut renderer = p("html", vec![]);
+        renderer.render = Some((vec![e("c")], vec![]));
+        let writer = p("late", vec![proj("w", Stage::Index, &[], &[e("c")])]);
+        let err = build_graph(&[renderer.clone(), writer]).err().unwrap();
+        assert!(
+            matches!(err, GraphError::RenderReadsPostRender { .. }),
+            "{err}"
+        );
+        // A renderer writing what a layout hook reads is read too early.
+        renderer.render = Some((vec![], vec![e("c")]));
+        let reader = p("rd", vec![doc("r", Stage::Layout, &[e("c")], &[])]);
+        let err = build_graph(&[renderer.clone(), reader]).err().unwrap();
+        assert!(
+            matches!(&err, GraphError::CollectionReadBeforeWritten { writer, .. }
+                if writer == "html/render"),
+            "{err}"
+        );
+        let reader = p("rd", vec![proj("r", Stage::Index, &[e("c")], &[])]);
+        build_graph(&[renderer, reader]).unwrap();
+    }
+
+    #[test]
+    fn star_flows_to_a_project_hook() {
+        let g = build_graph(&[
+            p("a", vec![proj("all", Stage::Layout, &[], &[n("*")])]),
+            p(
+                "b",
+                vec![at(proj("py", Stage::Layout, &[ro("py:func")], &[]), 600)],
+            ),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(0, 0), r(1, 0)));
+    }
+
+    #[test]
+    fn role_pattern_flows_from_named_role() {
+        let g = build_graph(&[
+            p(
+                "b",
+                vec![proj("func", Stage::Layout, &[], &[ro("py:func")])],
+            ),
+            p("c", vec![proj("cpp", Stage::Layout, &[], &[ro("cpp:x")])]),
+            p(
+                "a",
+                vec![at(proj("py", Stage::Layout, &[ro("py:*")], &[]), 600)],
+            ),
+        ])
+        .unwrap();
+        assert!(g.precedes(r(0, 0), r(2, 0)));
+        assert!(!g.precedes(r(1, 0), r(2, 0)));
+        // A directive item is not a role item.
+        let g = build_graph(&[
+            p("b", vec![proj("y", Stage::Layout, &[], &[ro("note")])]),
+            p(
+                "a",
+                vec![at(proj("x", Stage::Layout, &[d("note")], &[]), 600)],
+            ),
+        ])
+        .unwrap();
+        assert!(!g.precedes(r(0, 0), r(1, 0)));
+    }
+
+    #[test]
+    fn nav_example() {
+        let nav = p(
+            "nav",
+            vec![
+                doc("entries", Stage::Layout, &[m("title")], &[e("nav-entries")]),
+                at(
+                    proj("tree", Stage::Layout, &[e("nav-entries")], &[e("nav-tree")]),
+                    600,
+                ),
+                at(
+                    doc("apply", Stage::Layout, &[e("nav-tree")], &[m("nav")]),
+                    700,
+                ),
+            ],
+        );
+        let hl = p(
+            "hl",
+            vec![doc("hl", Stage::Layout, &[n("code")], &[n("code")])],
+        );
+        let g = build_graph(&[nav, hl]).unwrap();
+        assert_eq!(g.order, vec![r(0, 0), r(1, 0), r(0, 1), r(0, 2)]);
+        assert!(g.precedes(r(0, 0), r(0, 1)));
+        assert!(g.precedes(r(0, 1), r(0, 2)));
+        // `hl` is in the stage's chain of document hooks, so it runs
+        // before `apply` on a page; `tree` reads nothing it writes, so
+        // `tree` does not wait for it.
+        assert!(g.precedes(r(1, 0), r(0, 2)));
+        assert!(!g.precedes(r(1, 0), r(0, 1)));
+        order_respects_edges(&g);
+        assert_eq!(g.label(r(0, 1)), "nav/tree");
+    }
+
+    #[test]
+    fn render_lists_only_the_closest_predecessors() {
+        let g = build_graph(&[
+            p("a", vec![doc("x", Stage::Layout, &[], &[])]),
+            p("b", vec![at(doc("y", Stage::Layout, &[], &[]), 600)]),
+            p("c", vec![proj("z", Stage::Index, &[], &[])]),
+        ])
+        .unwrap();
+        assert_eq!(
+            g.render(),
+            "1. layout document a/x (priority 500)\n\
+             2. layout document b/y (priority 600)\n  after: a/x\n\
+             3. index project c/z (priority 500)\n  after: b/y\n"
+        );
+    }
+
+    #[test]
+    fn order_is_deterministic() {
+        let plugins = [
+            p("a", vec![doc("x", Stage::Edit, &[], &[m("t")])]),
+            p("b", vec![at(proj("y", Stage::Edit, &[m("t")], &[]), 300)]),
+            p("c", vec![doc("z", Stage::Generate, &[], &[])]),
+        ];
+        let first = build_graph(&plugins).unwrap().order;
+        for _ in 0..10 {
+            assert_eq!(build_graph(&plugins).unwrap().order, first);
+        }
+    }
 }
