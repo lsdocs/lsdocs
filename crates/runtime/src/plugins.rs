@@ -306,8 +306,6 @@ fn hook_graph(
     Ok((graph, plan))
 }
 
-/// Starts the plugins `entries` describe, in order; if one fails, stops
-/// those started.
 /// The output prefixes the clients declared, in config order. A prefix
 /// that is not a safe output path is an error naming its plugin, and so
 /// is a version request (`project.versioning`) no plugin's prefix is the
@@ -341,6 +339,8 @@ fn output_prefix(
     Ok(prefix)
 }
 
+/// Starts the plugins `entries` describe, in order; if one fails, stops
+/// those started.
 async fn start_all(
     entries: &[lsdocs_config::Plugin],
     init: &InitializeParams,
