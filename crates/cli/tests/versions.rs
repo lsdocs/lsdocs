@@ -151,6 +151,67 @@ fn second_version_keeps_the_first() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A rebuild of a version without `--alias` or `--default` keeps both,
+/// with or without the cache of the earlier build (a fresh checkout).
+fn a_rebuild_keeps(tag: &str, fresh: bool) {
+    let root = project(tag, Some("versions"));
+    ok(&lsdocs(
+        &root,
+        &["version", "2.1", "--alias", "latest", "--default"],
+    ));
+    if fresh {
+        std::fs::remove_dir_all(root.join(".lsdocs-cache")).unwrap();
+    }
+    ok(&lsdocs(&root, &["version", "2.1"]));
+    assert_eq!(
+        list(&root),
+        serde_json::json!([{"version": "2.1", "title": "2.1", "aliases": ["latest"]}])
+    );
+    let site = root.join("site");
+    assert!(read(site.join("latest/guide/a.html")).contains("url=../../2.1/guide/a.html"));
+    assert!(read(site.join("index.html")).contains("url=2.1/index.html"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_rebuild_keeps_alias_and_default() {
+    a_rebuild_keeps("keep", false);
+}
+
+#[test]
+fn a_fresh_rebuild_keeps_alias_and_default() {
+    a_rebuild_keeps("keep-fresh", true);
+}
+
+#[test]
+fn a_version_named_like_an_alias_fails() {
+    let root = project("named-alias", Some("versions"));
+    ok(&lsdocs(&root, &["version", "2.1", "--alias", "latest"]));
+    let first = tree(&root.join("site"));
+    let output = lsdocs(&root, &["version", "latest"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("is an alias of 2.1"), "{stderr}");
+    assert_eq!(tree(&root.join("site")), first);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_version_folder_is_left_alone() {
+    let root = project("symlinked", Some("versions"));
+    ok(&lsdocs(&root, &["version", "2.1"]));
+    let site = root.join("site");
+    std::os::unix::fs::symlink(site.join("2.1"), site.join("next")).unwrap();
+    let first = tree(&site.join("2.1"));
+    let output = lsdocs(&root, &["version", "next"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("is a symlink"), "{stderr}");
+    assert_eq!(tree(&site.join("2.1")), first);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn version_without_the_plugin_fails() {
     let root = project("without", None);

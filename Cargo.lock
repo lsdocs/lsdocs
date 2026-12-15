@@ -1387,7 +1387,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-versions"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-versions?branch=claude%2Fjolly-volta-m2t89x#65b121c56cca0a3ce62abefd84c8401068bf2c14"
+source = "git+https://github.com/lsdocs/lsdocs-versions?branch=claude%2Fjolly-volta-m2t89x#11063ad8cd68be89d919e8ce562dd8d632407af3"
 dependencies = [
  "lsdocs-plugin-sdk 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=claude%2Fjolly-volta-m2t89x)",
  "serde",
