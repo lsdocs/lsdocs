@@ -40,7 +40,8 @@ A new first-party plugin, `versions`, in a new repository
   fails.
 - **Its settings**, in `.config/lsdocs/<name>/settings.toml` like every
   lsdocs plugin's: `aliases` (list), `default` (bool), `title` (string,
-  default: the version).
+  default: the version). A version request from the CLI
+  (`project.versioning`, below) replaces each value it carries.
 - **Its prefix**: it declares the output prefix `<version>` at
   startup (protocol change 1), so the build goes to
   `<output_dir>/<version>/`.
@@ -78,14 +79,18 @@ A new first-party plugin, `versions`, in a new repository
 - A subcommand of `build`; `build`'s options (`-c`, `--source-dir`,
   `--output-dir`, `--base-url`, `--no-cache`, `-W`) are accepted on
   either side of `version`. Plain `lsdocs build` is unchanged.
-- It sets `[project] version` and overrides the `versions` plugin's
-  settings. *Call made in writing the plan:* the overrides travel in the
-  protocol (`config.overrides` in `initialize`: top-level settings keys
-  that replace the plugin's own, covered by its cache keys). An earlier
-  draft used environment variables, but builtin plugins run inside the
-  lsdocs process, and setting the process's environment is `unsafe` in
-  Rust 2024, which the workspace denies.
-- It fails if no `versions` plugin is configured.
+- It sets `[project] version` and sends a **version request** to every
+  plugin: `project.versioning` in `initialize` (`{aliases, default,
+  title}`, only what was given). The CLI does not know which plugin
+  builds versions: the builtin `versions` plugin and a third-party
+  replacement read the same request. *Call made in writing the plan,
+  revised with the user:* earlier drafts targeted the plugin with
+  `builtin = "versions"` (by environment variables, then by settings
+  overrides); a plugin replacing the builtin would have been missed.
+- After startup the host checks that some plugin declared a prefix
+  segment equal to the requested version; otherwise the build fails
+  ("no configured plugin builds versions"). An i18n prefix such as `fr`
+  does not count.
 - `--graph` with `version` is rejected.
 
 ### Protocol changes (lsdocs-protocol, next rc)
@@ -107,8 +112,10 @@ A new first-party plugin, `versions`, in a new repository
    writing plugin's own prefix segment sits in. Without a prefix of its
    own, a plugin's `outside` entry is an error (dropped with a
    diagnostic). Clash detection covers `outside` paths too.
-5. **Settings overrides.** `config.overrides` in `initialize`: settings
-   keys from the host's command line that replace the plugin's own.
+5. **Version request.** `project.versioning` in `initialize`:
+   `{aliases, default, title}` from `lsdocs build version`, absent
+   otherwise. It is part of the project info, which the cache keys
+   already cover.
 
 The host applies the prefix to every page, copied file and `files`
 entry; `pages` paths stay relative to the build root (the prefixed

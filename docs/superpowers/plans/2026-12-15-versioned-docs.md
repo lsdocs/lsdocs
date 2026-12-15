@@ -10,11 +10,13 @@ ReadTheDocs') and a repository link.
 **Architecture:** Protocol 1.0-rc.6 lets a plugin declare an output prefix
 at startup, tells every plugin the adjusted site in `initialized`, sends
 the output folder, lets `files` entries be written outside the writer's
-prefix, and carries per-plugin settings overrides. The host applies
+prefix, and carries a version request (`project.versioning`) to every
+plugin. The host applies
 prefixes; the `versions` plugin (new repository) declares `<version>` and
 writes the `versions` collection and the files outside its prefix;
 render-html reads `versions` and draws the picker. `lsdocs build version`
-is sugar over `[project] version` and the plugin's settings overrides.
+sets `[project] version` and the version request; it never names a
+plugin, so a third-party plugin replacing `versions` works the same.
 
 **Tech Stack:** Rust (edition 2024), serde, clap, minijinja (render-html),
 TypeScript compiled with tsc and tested with `node:test` (default theme).
@@ -73,7 +75,7 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
 
 ## Phase 1: Protocol 1.0-rc.6 (lsdocs-protocol)
 
-### Task 1: Prefixes, outside files, output folder, settings overrides
+### Task 1: Prefixes, outside files, output folder, version request
 
 **Files:**
 - Modify: `crates/protocol/src/lib.rs`
@@ -90,8 +92,10 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
   - `PROTOCOL_VERSION = "1.0-rc.6"`
   - `Capabilities.output_prefix: Option<String>` (omitted when none)
   - `ProjectInfo.output_dir: Option<String>` (absolute site root)
-  - `ConfigInfo.overrides: serde_json::Map<String, Value>` (omitted when
-    empty): top-level settings keys that replace the plugin's own
+  - `ProjectInfo.versioning: Option<VersionRequest>`, `pub struct
+    VersionRequest { pub aliases: Option<Vec<String>>, pub default:
+    Option<bool>, pub title: Option<String> }` (each omitted when none:
+    only what the command line gave)
   - `InitializedParams { unread, site: Option<SiteInfo>, output_prefix:
     Option<String> }` (`SiteInfo` gains `Eq` if needed)
   - `FileEntry.base: Option<FileBase>`, `enum FileBase { Outside }`
@@ -102,10 +106,11 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
     non-empty, `/`-separated, no empty, `.` or `..` segment, no `\`, no
     `:`), if not already public under another name: reuse it
 - Produces (lsdocs-config):
-  - `PluginEntry`/`Plugin`: no change in `lsdocs.toml`; `Plugin` gains
-    `settings: serde_json::Map<String, Value>` (empty; set only by the
-    CLI) and `Config::plugin_mut_by_builtin(&mut self, builtin: &str) ->
-    Option<&mut Plugin>`
+  - `Config.versioning: Option<Versioning>`, `pub struct Versioning {
+    pub aliases: Option<Vec<String>>, pub default: Option<bool>, pub
+    title: Option<String> }` (no `lsdocs.toml` key; set by the CLI; the
+    config crate does not depend on the protocol crate, hence its own
+    type)
   - `Overrides::from_env` reads `READTHEDOCS_CANONICAL_URL` as
     `base_url` when `LSDOCS_BASE_URL` is not set
 
@@ -115,6 +120,10 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
     `InitializedParams { unread: vec![], site: Some(SiteInfo { title:
     None, base_url: Some("https://x.org/2.1/".into()) }), output_prefix:
     Some("2.1".into()) }` through `msgpack`; equal.
+  - `version_request_round_trips_and_omits_empty`: `ProjectInfo` with
+    `versioning: Some(VersionRequest { aliases: Some(vec!["latest".into()]),
+    default: None, title: None })` round-trips, and its JSON has no
+    `default` or `title` key.
   - `file_entry_base_defaults_to_none`: decoding `{"path": "a",
     "content": {"bytes": []}}` gives `base == None`;
     `FileEntry::outside("versions.json", c).base == Some(FileBase::Outside)`
@@ -138,8 +147,11 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
   version).
 - [ ] **Step 5: Update `spec/wire.md`:**
   - Versions: a `1.0-rc.6` paragraph listing the five additions.
-  - Lifecycle 1-2: `project.output_dir`; `config.overrides`;
-    `initialized` carries `site` and `output_prefix`.
+  - Lifecycle 1-2: `project.output_dir`; `project.versioning` (a
+    version request from the command line, for whichever plugin builds
+    versions; the host fails the build when no plugin declared a prefix
+    segment equal to `project.version`); `initialized` carries `site`
+    and `output_prefix`.
   - A new "Output prefixes" subsection under Files and the stash: the
     capability; prefixes joined in config order, first outermost; each
     must be an `output-path`, else the host ends the session at
@@ -151,20 +163,17 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
     the folder the writer's own prefix segment sits in; from a plugin
     without a prefix it is dropped with an error diagnostic (code
     `outside-without-prefix`); clashes are checked on the final paths.
-  - Configuration: `overrides`, set by the host's command line, replace
-    top-level keys of the plugin's settings; the host covers them in the
-    plugin's cache keys.
 - [ ] **Step 6: Run** `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, `cargo test --workspace`;
   all pass (the stale-schema test included).
 - [ ] **Step 7: Commit and push**
-  `feat(protocol)!: 1.0-rc.6: output prefixes, outside files, settings overrides`
+  `feat(protocol)!: 1.0-rc.6: output prefixes, outside files, version request`
 
 ---
 
 ## Phase 2: Plugin SDK (lsdocs-plugin-sdk)
 
-### Task 2: Output prefix, adjusted site, outside files, overrides
+### Task 2: Output prefix, adjusted site, outside files
 
 **Files:**
 - Modify: `Cargo.toml` (protocol dep to the branch), `Cargo.lock`
@@ -184,8 +193,6 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
     (an `Err`, or a value that is not an output path, fails
     `initialize` with the message); `capabilities_for` copies it into
     `Capabilities.output_prefix`.
-  - `Plugin::setup` overlays `params.config.overrides` onto the loaded
-    settings (top-level keys replaced; null settings become an object).
   - `Context::site(&self) -> Arc<SiteInfo>`: the `initialized` site when
     one came, else the `initialize` one. (Signature change from
     `&SiteInfo`; update callers in this repository.)
@@ -204,9 +211,6 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
     `https://x.org/`; after `initialized` with site base URL
     `https://x.org/2.1/` and prefix `"2.1"`, `ctx.site().base_url` is
     the latter and `ctx.output_prefix() == Some("2.1".into())`.
-  - `overrides_replace_settings_keys`: settings `{aliases: ["old"], title:
-    "T"}`, overrides `{aliases: ["latest"]}` -> `{aliases: ["latest"],
-    title: "T"}`.
   - `file_entry_shape_matches_files_shape`: the derived shape of
     `FileEntry` equals `files_shape()`.
 - [ ] **Step 2: Run** `cargo test -p lsdocs-plugin-sdk`; expected:
@@ -216,7 +220,7 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
 - [ ] **Step 4: Run** the workspace fmt, clippy and tests; pass. The
   bindings' tests that need an lsdocs binary are not run here.
 - [ ] **Step 5: Commit and push**
-  `feat!: protocol 1.0-rc.6: output prefixes, adjusted site, overrides`
+  `feat!: protocol 1.0-rc.6: output prefixes, adjusted site`
 
 ---
 
@@ -229,12 +233,11 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
 - Modify: `crates/runtime/src/project.rs` (`initialize_params`)
 - Modify: `crates/runtime/src/plugins.rs`, `crates/runtime/src/plugin.rs`
   (`initialized`)
-- Modify: `crates/host/src/cache.rs` (overrides in the key)
 
 **Interfaces:**
 - Produces:
-  - `initialize_params` sets `project.output_dir` (absolute) and each
-    plugin's `config.overrides` from `config::Plugin.settings`.
+  - `initialize_params` sets `project.output_dir` (absolute) and
+    `project.versioning` from `Config.versioning`.
   - `pub struct OutputPrefix { pub segments: Vec<(usize, String)> }` in
     `crates/runtime/src/prefix.rs`: each prefix-declaring plugin's index
     (config order) and its segment; `fn joined(&self) -> Option<String>`;
@@ -248,7 +251,9 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
     output_prefix: Option<String>)`; the site is the init site with
     `base_url` = `<base_url without trailing />/<joined>/` (unset stays
     unset).
-  - Cache keys cover each plugin's `config.overrides`.
+  - Startup fails with `no configured plugin builds versions (none
+    declared the output prefix `<version>`)` when `project.versioning`
+    is set and no declared segment equals `project.version`.
 
 - [ ] **Step 1: Write the failing tests** (runtime unit tests):
   - `prefixes_join_in_config_order`: plugins 0 (`"fr"`), 1 (none), 2
@@ -257,8 +262,11 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
     None`.
   - `adjusted_base_url`: `https://x.org/docs` + `fr/2.1` ->
     `https://x.org/docs/fr/2.1/`; `None` stays `None`.
-  - `plugins_are_told_the_output_dir` (next to
+  - `plugins_are_told_the_output_dir_and_version_request` (next to
     `plugins_are_told_the_project_name_and_version`).
+  - `version_request_needs_a_versioning_plugin`: versioning set, version
+    `2.1`, one plugin declaring `fr` -> startup error naming `2.1`; a
+    plugin declaring `2.1` -> starts.
 - [ ] **Step 2: Run** `cargo test -p lsdocs-runtime`; fail.
 - [ ] **Step 3: Implement**; send `initialized` with the adjusted site
   and prefix to every plugin only when some plugin declared a prefix
@@ -266,7 +274,7 @@ TypeScript compiled with tsc and tested with `node:test` (default theme).
 - [ ] **Step 4: Run** workspace fmt, clippy, tests; pass, snapshots
   unchanged.
 - [ ] **Step 5: Commit and push**
-  `feat(runtime)!: protocol 1.0-rc.6 handshake: output prefixes and overrides`
+  `feat(runtime)!: protocol 1.0-rc.6 handshake: output prefixes, version request`
 
 ### Task 4: Writing under the prefix and outside it
 
@@ -350,8 +358,10 @@ then attach it with `add_repo` and clone it.
   - `#[derive(Deserialize, Default)] #[serde(deny_unknown_fields)] pub
     struct Settings { pub aliases: Vec<String>, pub default: bool, pub
     title: Option<String> }`, read with
-    `config::settings_toml_as::<Settings>` (overrides already applied by
-    the SDK).
+    `config::settings_toml_as::<Settings>`.
+  - `pub fn effective(settings: Settings, request: Option<&VersionRequest>)
+    -> Settings`: each value the request carries replaces the
+    setting's.
   - `pub fn version(setup: &Setup) -> Result<String, String>`:
     `project.version`, checked as one output-path segment (no `/`);
     error messages name `[project] version`.
@@ -365,7 +375,9 @@ then attach it with `add_repo` and clone it.
   rejects missing, `""`, `"."`, `".."`, `"1/2"`, `"a\\b"`, `"c:"`;
   accepts `"2.1"`, `"v2.1.0-rc.1"`; `check_aliases("2.1", ["2.1"])` and
   `(["a/b"])` fail; `setup` with an unknown settings key fails naming
-  the file; capabilities carry `output_prefix == Some("2.1")`.
+  the file; `effective` with settings `{aliases: ["old"], title: "T"}`
+  and a request `{aliases: ["latest"]}` gives aliases `["latest"]`,
+  title `"T"`; checks run on the effective aliases; capabilities carry `output_prefix == Some("2.1")`.
 - [ ] **Step 2: Run** `cargo test -p lsdocs-versions`; fail.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** fmt, clippy, tests; pass.
@@ -469,18 +481,16 @@ then attach it with `add_repo` and clone it.
 - Modify: `README.md`, `crates/cli/CHANGELOG.md`
 
 **Interfaces:**
-- Consumes: `lsdocs_versions::plugin`, `Config::plugin_mut_by_builtin`,
-  `config::Plugin.settings`, `Overrides.version`.
+- Consumes: `lsdocs_versions::plugin`, `Config.versioning`,
+  `Overrides.version`; the host's startup check (Task 3).
 - Produces: `Build` gets `#[command(subcommand)] target:
   Option<BuildTarget>` with `enum BuildTarget { Version { version:
   String, #[arg(long = "alias")] aliases: Vec<String>, #[arg(long)]
   default: bool, #[arg(long)] title: Option<String> } }`; `build`'s own
   options are `global = true` so they work after `version`. `version`:
-  sets `Overrides.version`; on the first plugin with `builtin =
-  "versions"` sets `settings["aliases"]` (only when `--alias` given),
-  `settings["default"]` (only when `--default`), `settings["title"]`
-  (only when `--title`); no such plugin -> error `` `lsdocs build
-  version` needs a plugin with `builtin = "versions"` ``; with `--graph`
+  sets `Overrides.version` and `Config.versioning = Some(Versioning {
+  aliases: (!aliases.is_empty()).then_some(aliases), default:
+  default.then_some(true), title })`; it names no plugin. With `--graph`
   -> error.
 - [ ] **Step 1: Write the failing tests** in `crates/cli/tests/`
   (`versions.rs`, gated on the `versions` feature; a site from
@@ -495,7 +505,12 @@ then attach it with `add_repo` and clone it.
     2.2 --alias latest` -> `versions.json` lists 2.2 (latest), 2.1 (no
     aliases); `out/2.1/` unchanged byte for byte; `latest/` redirects
     into 2.2; then `version 2.1` again keeps the order.
-  - `version_without_the_plugin_fails` and `version_with_graph_fails`.
+  - `version_without_the_plugin_fails` (stderr has `no configured
+    plugin builds versions`) and `version_with_graph_fails`.
+  - `a_replacement_plugin_gets_the_request`: the builtin `versions`
+    configured under another name (`name = "my-versions"`) builds with
+    `version 2.1 --alias latest`; `latest/` exists. (The request reaches
+    every plugin, whatever its name or launch.)
   - `plain_build_unchanged`: the existing snapshot tests still pass.
 - [ ] **Step 2: Run** `cargo test -p lsdocs --test versions`; fail.
 - [ ] **Step 3: Implement.**
