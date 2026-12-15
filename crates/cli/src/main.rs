@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use lsdocs_config::{Config, Overrides};
+use lsdocs_config::{Config, Overrides, Versioning};
 use lsdocs_host::{BuildOptions, Builtins};
 mod keys;
 mod log;
@@ -37,28 +37,31 @@ enum Commands {
     /// Build the project's documentation.
     Build {
         /// Path to the config file. Paths in it are relative to its directory.
-        #[arg(short, long, default_value = "lsdocs.toml")]
+        #[arg(short, long, default_value = "lsdocs.toml", global = true)]
         config: PathBuf,
         /// Override `build.source_dir`.
-        #[arg(long)]
+        #[arg(long, global = true)]
         source_dir: Option<String>,
         /// Override `build.output_dir`.
-        #[arg(long)]
+        #[arg(long, global = true)]
         output_dir: Option<String>,
         /// Override `site.base_url`.
-        #[arg(long)]
+        #[arg(long, global = true)]
         base_url: Option<String>,
         /// Don't reuse or store results in the build cache
         /// (`.lsdocs-cache/` next to the config).
-        #[arg(long)]
+        #[arg(long, global = true)]
         no_cache: bool,
         /// Fail the build if there is any warning (after building
         /// everything).
-        #[arg(short = 'W', long)]
+        #[arg(short = 'W', long, global = true)]
         fail_on_warning: bool,
         /// Print the order the hooks run in and exit; builds nothing.
-        #[arg(long)]
+        #[arg(long, global = true)]
         graph: bool,
+        /// What to build instead of the plain project.
+        #[command(subcommand)]
+        target: Option<BuildTarget>,
     },
     /// List each collection's writers and readers and the shape each
     /// declared; builds nothing.
@@ -110,6 +113,49 @@ enum Commands {
     },
 }
 
+/// What `lsdocs build` builds besides the plain project.
+#[derive(Debug, Subcommand)]
+enum BuildTarget {
+    /// Build one version of the docs into its own folder of the output
+    /// folder (`<output>/<VERSION>/`), next to versions built before. Sets
+    /// `[project] version` and asks every plugin to build that version;
+    /// one must (the `versions` builtin, or a plugin replacing it).
+    Version {
+        /// The version, e.g. `2.1`: one folder name.
+        version: String,
+        /// A name that points at this version, e.g. `latest` (repeatable).
+        #[arg(long = "alias", value_name = "NAME")]
+        aliases: Vec<String>,
+        /// Make the site root lead to this version.
+        #[arg(long)]
+        default: bool,
+        /// The version's label for readers (default: the version).
+        #[arg(long)]
+        title: Option<String>,
+    },
+}
+
+impl BuildTarget {
+    /// The `[project] version` and version request this target sets.
+    fn versioning(self) -> (String, Versioning) {
+        match self {
+            BuildTarget::Version {
+                version,
+                aliases,
+                default,
+                title,
+            } => (
+                version,
+                Versioning {
+                    aliases: (!aliases.is_empty()).then_some(aliases),
+                    default: default.then_some(true),
+                    title,
+                },
+            ),
+        }
+    }
+}
+
 /// The first-party plugins, available as `builtin = "<name>"`.
 fn builtins() -> Builtins {
     let builtins = Builtins::new();
@@ -150,6 +196,8 @@ fn builtins() -> Builtins {
     let builtins = builtins.with("transform-toc", lsdocs_transform_toc::plugin);
     #[cfg(feature = "render-html")]
     let builtins = builtins.with("render-html", lsdocs_render_html::plugin);
+    #[cfg(feature = "versions")]
+    let builtins = builtins.with("versions", lsdocs_versions::plugin);
     builtins
 }
 
@@ -181,16 +229,20 @@ fn main() -> ExitCode {
             no_cache,
             fail_on_warning: _,
             graph,
-        } if graph => runtime.block_on(print_graph(
-            &config,
-            Overrides {
-                source_dir,
-                output_dir,
-                base_url,
-                ..Overrides::default()
-            },
-            &BuildOptions { cache: !no_cache },
-        )),
+            target,
+        } if graph => match target {
+            Some(_) => Err("`--graph` cannot be used with `build version`".into()),
+            None => runtime.block_on(print_graph(
+                &config,
+                Overrides {
+                    source_dir,
+                    output_dir,
+                    base_url,
+                    ..Overrides::default()
+                },
+                &BuildOptions { cache: !no_cache },
+            )),
+        },
         Commands::Build {
             config,
             source_dir,
@@ -199,17 +251,25 @@ fn main() -> ExitCode {
             no_cache,
             fail_on_warning,
             graph: _,
-        } => runtime.block_on(build(
-            &config,
-            Overrides {
-                source_dir,
-                output_dir,
-                base_url,
-                ..Overrides::default()
-            },
-            &BuildOptions { cache: !no_cache },
-            fail_on_warning,
-        )),
+            target,
+        } => {
+            let (version, versioning) = match target.map(BuildTarget::versioning) {
+                Some((version, versioning)) => (Some(version), Some(versioning)),
+                None => (None, None),
+            };
+            runtime.block_on(build(
+                &config,
+                Overrides {
+                    source_dir,
+                    output_dir,
+                    base_url,
+                    version,
+                },
+                versioning,
+                &BuildOptions { cache: !no_cache },
+                fail_on_warning,
+            ))
+        }
         Commands::Shapes { config, rust } => runtime.block_on(print_shapes(&config, rust)),
         Commands::Serve {
             config,
@@ -269,10 +329,14 @@ fn project_root(config_path: &Path) -> PathBuf {
 async fn build(
     config_path: &Path,
     cli: Overrides,
+    versioning: Option<Versioning>,
     options: &BuildOptions,
     fail_on_warning: bool,
 ) -> Result<ExitCode, String> {
-    let config = load_config(config_path, cli)?;
+    let mut config = load_config(config_path, cli)?;
+    if versioning.is_some() {
+        config.versioning = versioning;
+    }
     let root = project_root(config_path);
 
     let report = lsdocs_host::build(&config, &root, &builtins(), options)
@@ -435,6 +499,7 @@ mod tests {
         feature = "transform-links",
         feature = "transform-nav",
         feature = "transform-toc",
+        feature = "versions",
     ))]
     fn builtins_follow_features() {
         assert_eq!(
@@ -457,6 +522,7 @@ mod tests {
                 "transform-links",
                 "transform-nav",
                 "transform-toc",
+                "versions",
             ]
         );
     }
@@ -480,6 +546,7 @@ mod tests {
             feature = "transform-links",
             feature = "transform-nav",
             feature = "transform-toc",
+            feature = "versions",
         )))]
         assert!(super::builtins().names().is_empty());
     }
