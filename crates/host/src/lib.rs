@@ -53,8 +53,8 @@ use std::sync::Arc;
 use lsdocs_config::Config;
 use lsdocs_protocol::doctree::Document;
 use lsdocs_protocol::{
-    Diagnostic, Entry, FILES, FileContent, FileEntry, PAGES, ParseParams, ParseResult, ProgramInfo,
-    RenderParams, RenderedPage, Severity, Syntax,
+    Diagnostic, Entry, FILES, FileBase, FileContent, FileEntry, PAGES, ParseParams, ParseResult,
+    ProgramInfo, RenderParams, RenderedPage, Severity, Syntax,
 };
 
 mod cache;
@@ -315,9 +315,10 @@ pub struct Session {
     cache: Option<Arc<cache::Cache>>,
     /// Digests of the files the last build left in the output directory.
     outputs: HashMap<String, blake3::Hash>,
-    /// The files an earlier session's last build wrote (from the output
-    /// manifest), until a build of this session has pruned against them.
-    earlier: Vec<String>,
+    /// From the output manifest: the files an earlier session's last build
+    /// wrote, until a build of this session has pruned against them, and
+    /// the files of builds with other output prefixes, never deleted.
+    earlier: manifest::Earlier,
     /// The files the last build's results depended on.
     dependencies: std::collections::BTreeSet<PathBuf>,
 }
@@ -348,11 +349,16 @@ impl Session {
         let cache = options
             .cache
             .then(|| Arc::new(cache::Cache::new(cache::dir(root), plugins.init())));
+        let earlier = manifest::read(
+            root,
+            &root.join(&config.output_dir),
+            &plugins.output_prefix().joined().unwrap_or_default(),
+        );
         Ok(Self {
             root: root.to_path_buf(),
             plugins,
             cache,
-            earlier: manifest::read(root, &root.join(&config.output_dir)),
+            earlier,
             outputs: HashMap::new(),
             dependencies: std::collections::BTreeSet::new(),
             config,
@@ -391,10 +397,11 @@ impl Session {
         )
         .await;
         if report.is_ok() {
-            self.earlier.clear();
+            self.earlier.files.clear();
             manifest::write(
                 &self.root,
                 &self.root.join(&self.config.output_dir),
+                &self.plugins.output_prefix().joined().unwrap_or_default(),
                 self.outputs.keys(),
             );
         }
@@ -478,7 +485,7 @@ async fn run_pipeline(
     set: &Plugins,
     cache: Option<Arc<cache::Cache>>,
     previous: &mut HashMap<String, blake3::Hash>,
-    earlier: &[String],
+    earlier: &manifest::Earlier,
 ) -> Result<BuildReport, HostError> {
     let plugins = set.clients();
     let mut report = BuildReport::default();
@@ -604,6 +611,16 @@ async fn run_pipeline(
         add_diagnostics(&mut report, &source, missing);
     }
 
+    // Where the build is written: every path below is final (relative to
+    // the output directory), so under the whole output prefix unless a
+    // `files` entry is `outside`.
+    let prefix = set.output_prefix();
+    let joined = prefix.joined();
+    let under = |rel: &str| match &joined {
+        Some(joined) => format!("{joined}/{rel}"),
+        None => rel.to_owned(),
+    };
+
     // Render, documents in parallel.
     let mut outputs: Vec<(String, Vec<u8>)> = Vec::new();
     let phase = Phase::start("render", format_args!("{} document(s)", documents.len()));
@@ -687,10 +704,10 @@ async fn run_pipeline(
             };
             let path = format!("{stem}.{}", result.extension);
             owners.insert(
-                path.clone(),
+                under(&path),
                 format!("{} (the page of `{source}`)", renderer.name()),
             );
-            outputs.push((path.clone(), result.output));
+            outputs.push((under(&path), result.output));
             if wants_pages {
                 pages.push(RenderedPage {
                     source,
@@ -732,7 +749,7 @@ async fn run_pipeline(
     // `files`: every entry, after the pages and copied files. A path taken
     // twice is an error.
     for rel in &assets {
-        owners.insert(rel.clone(), format!("the copied file `{rel}`"));
+        owners.insert(under(rel), format!("the copied file `{rel}`"));
     }
     for entry in files {
         let file: FileEntry = match serde_json::from_value(entry.value) {
@@ -745,10 +762,29 @@ async fn run_pipeline(
             }
         };
         let writer = format!("`{}`", entry.from);
-        if let Some(earlier) = owners.get(&file.path) {
+        let path = match file.base {
+            None => under(&file.path),
+            Some(FileBase::Outside) => match outside_base(set, prefix, &entry.from) {
+                Some(base) if base.is_empty() => file.path.clone(),
+                Some(base) => format!("{base}/{}", file.path),
+                None => {
+                    report.diagnostics.push(Diagnostic {
+                        severity: Severity::Error,
+                        message: format!(
+                            "{writer} wrote `{}` outside its output prefix, but declares none",
+                            file.path
+                        ),
+                        code: Some("outside-without-prefix".into()),
+                        ..Diagnostic::default()
+                    });
+                    continue;
+                }
+            },
+        };
+        if let Some(earlier) = owners.get(&path) {
             report.diagnostics.push(Diagnostic {
                 severity: Severity::Error,
-                message: format!("`{}` is written by both {earlier} and {writer}", file.path),
+                message: format!("`{path}` is written by both {earlier} and {writer}"),
                 code: Some("output-path-clash".into()),
                 ..Diagnostic::default()
             });
@@ -772,8 +808,8 @@ async fn run_pipeline(
                 }
             },
         };
-        owners.insert(file.path.clone(), writer);
-        outputs.push((file.path, bytes));
+        owners.insert(path.clone(), writer);
+        outputs.push((path, bytes));
     }
 
     // Write what changed, then delete what the last build (of this session,
@@ -792,6 +828,7 @@ async fn run_pipeline(
     for rel in assets {
         let from = source_dir.join(&rel);
         let bytes = std::fs::read(&from).map_err(|e| HostError::io(&from, e))?;
+        let rel = under(&rel);
         if write_if_changed(&output_dir, &rel, &bytes, previous, &mut current)? {
             report.changed.push(rel.clone());
         }
@@ -800,8 +837,8 @@ async fn run_pipeline(
     }
     let mut stale: Vec<&String> = previous
         .keys()
-        .chain(earlier)
-        .filter(|rel| !current.contains_key(*rel))
+        .chain(&earlier.files)
+        .filter(|rel| !current.contains_key(*rel) && !earlier.others.contains(*rel))
         .collect();
     stale.sort();
     stale.dedup();
@@ -816,6 +853,22 @@ async fn run_pipeline(
     *previous = current;
     drop(phase);
     Ok(report)
+}
+
+/// The folder (relative to the output directory) that `outside` files of
+/// the plugin named `from` go in: the one its output prefix sits in.
+/// `None` if it declared no prefix. With several instances of the plugin,
+/// the first that declared one.
+fn outside_base(
+    set: &Plugins,
+    prefix: &lsdocs_runtime::prefix::OutputPrefix,
+    from: &str,
+) -> Option<String> {
+    set.clients()
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.plugin_name() == from)
+        .find_map(|(i, _)| prefix.outside_base(i))
 }
 
 /// Writes `bytes` to `rel` under `output_dir` unless the file already has
@@ -1064,6 +1117,195 @@ mod tests {
         pub fn txt() -> Plugin {
             Plugin::new("txt", "0").parser(Txt).renderer(Txt)
         }
+
+        /// Writes `inside` under the output prefix and `outside` next to
+        /// it, after rendering.
+        pub struct Versioned(pub Option<&'static str>, pub Option<&'static str>);
+
+        impl RunProject for Versioned {
+            async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+                if let Some(path) = self.0 {
+                    out.add(
+                        &FILES,
+                        FileEntry::new(path, FileContent::Bytes(b"in".to_vec())),
+                    )?;
+                }
+                if let Some(path) = self.1 {
+                    out.add(
+                        &FILES,
+                        FileEntry::outside(path, FileContent::Bytes(b"out".to_vec())),
+                    )?;
+                }
+                Ok(())
+            }
+        }
+
+        /// A plugin `name` writing [`Versioned`]`(inside, outside)`, with
+        /// the project's version as its output prefix when `prefix`.
+        pub fn versioned(
+            name: &str,
+            inside: Option<&'static str>,
+            outside: Option<&'static str>,
+            prefix: bool,
+        ) -> Plugin {
+            let plugin = Plugin::new(name, "0").hook(
+                Hook::project("files", Stage::Index).writes(&FILES),
+                Versioned(inside, outside),
+            );
+            if prefix {
+                plugin.output_prefix(|s| Ok(s.params.project.version.clone()))
+            } else {
+                plugin
+            }
+        }
+    }
+
+    /// Builds `root`'s `docs/` (made with `a.txt` if missing) as version
+    /// `version`, with the given builtins in config order; keeps `out/`.
+    async fn build_version(
+        root: &Path,
+        version: &str,
+        builtins: &Builtins,
+        names: &[&str],
+    ) -> BuildReport {
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        if !root.join("docs/a.txt").exists() {
+            std::fs::write(root.join("docs/a.txt"), "a").unwrap();
+        }
+        let config = Config {
+            name: None,
+            version: Some(version.into()),
+            title: None,
+            base_url: None,
+            source_dir: "docs".into(),
+            output_dir: "out".into(),
+            versioning: None,
+            plugins: names
+                .iter()
+                .map(|name| lsdocs_config::Plugin {
+                    name: (*name).into(),
+                    launch: lsdocs_config::Launch::Builtin {
+                        name: (*name).into(),
+                    },
+                    files: Vec::new(),
+                    overrides: Vec::new(),
+                })
+                .collect(),
+        };
+        build(&config, root, builtins, &BuildOptions { cache: false })
+            .await
+            .unwrap()
+    }
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("lsdocs-host-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    #[tokio::test]
+    async fn prefix_moves_every_output() {
+        let root = temp_root("prefix-moves");
+        let builtins = Builtins::new()
+            .with("txt", files::txt)
+            .with("v", || files::versioned("v", Some("extra.txt"), None, true));
+        let report = build_version(&root, "2.1", &builtins, &["txt", "v"]).await;
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert!(root.join("out/2.1/a.txt").is_file());
+        assert!(root.join("out/2.1/extra.txt").is_file());
+        assert!(!root.join("out/a.txt").exists());
+        assert!(
+            report.written.iter().all(|w| w.starts_with("2.1/")),
+            "{:?}",
+            report.written
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn outside_entries_go_next_to_the_prefix() {
+        let root = temp_root("outside");
+        let builtins = Builtins::new().with("txt", files::txt).with("v", || {
+            files::versioned("v", None, Some("versions.json"), true)
+        });
+        let report = build_version(&root, "2.1", &builtins, &["txt", "v"]).await;
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(
+            std::fs::read_to_string(root.join("out/versions.json")).unwrap(),
+            "out"
+        );
+        assert!(!root.join("out/2.1/versions.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn outside_without_prefix_is_an_error_diagnostic() {
+        let root = temp_root("outside-no-prefix");
+        let builtins = Builtins::new().with("txt", files::txt).with("v", || {
+            files::versioned("v", None, Some("versions.json"), false)
+        });
+        let report = build_version(&root, "2.1", &builtins, &["txt", "v"]).await;
+        assert!(!root.join("out/versions.json").exists());
+        let codes: Vec<_> = report
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_deref())
+            .collect();
+        assert_eq!(
+            codes,
+            [Some("outside-without-prefix")],
+            "{:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.diagnostics[0].severity, Severity::Error);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn building_another_prefix_keeps_the_first() {
+        let root = temp_root("keeps-first");
+        let with_extra = Builtins::new()
+            .with("txt", files::txt)
+            .with("v", || files::versioned("v", Some("extra.txt"), None, true));
+        let without = Builtins::new()
+            .with("txt", files::txt)
+            .with("v", || files::versioned("v", None, None, true));
+        build_version(&root, "2.1", &with_extra, &["txt", "v"]).await;
+        build_version(&root, "2.0", &with_extra, &["txt", "v"]).await;
+        assert!(root.join("out/2.1/extra.txt").is_file());
+        assert!(root.join("out/2.0/extra.txt").is_file());
+        build_version(&root, "2.1", &without, &["txt", "v"]).await;
+        assert!(!root.join("out/2.1/extra.txt").exists());
+        assert!(root.join("out/2.1/a.txt").is_file());
+        assert!(root.join("out/2.0/extra.txt").is_file());
+        assert!(root.join("out/2.0/a.txt").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn outside_clash_is_reported() {
+        let root = temp_root("outside-clash");
+        let builtins = Builtins::new().with("txt", files::txt).with("v", || {
+            files::versioned("v", Some("extra.txt"), Some("2.1/extra.txt"), true)
+        });
+        let report = build_version(&root, "2.1", &builtins, &["txt", "v"]).await;
+        let codes: Vec<_> = report
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_deref())
+            .collect();
+        assert_eq!(
+            codes,
+            [Some("output-path-clash")],
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(
+            report.diagnostics[0].message.contains("`2.1/extra.txt`"),
+            "{}",
+            report.diagnostics[0].message
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Builds `docs/a.txt` with the given builtins, in config order.
