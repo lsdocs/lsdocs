@@ -746,11 +746,87 @@ fn graph_flag_prints_order() {
     assert!(!out.exists(), "--graph must not write the output directory");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let first = stdout.lines().next().unwrap();
-    assert!(first.starts_with("1. edit document sphinx/"), "{first}");
+    assert_eq!(first, "1. generate document sphinx/collect (priority 700)");
     assert!(
         stdout.lines().any(|l| l.starts_with("  after: ")),
         "{stdout}"
     );
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+/// The line of `--graph` output listing `hook` (`plugin/id`); a hook
+/// missing from the graph fails the unwrap.
+fn position(graph: &str, hook: &str) -> usize {
+    graph
+        .lines()
+        .position(|l| {
+            l.split_once(". ")
+                .and_then(|(_, rest)| rest.split(' ').nth(2))
+                .is_some_and(|label| label == hook)
+        })
+        .unwrap()
+}
+
+#[test]
+fn every_draft_and_edit_hook_sees_api_pages() {
+    // apidoc's `collect` and `generate` run in the `generate` stage, so
+    // the API pages exist before every `draft` and `edit` hook.
+    let site = temp_dir("apidoc-generate-stage");
+    write(&site.join("docs/index.md"), "# Home\n");
+    let mut config = String::new();
+    for (name, builtin) in [
+        ("markdown", "parser-myst"),
+        ("python", "apidoc-python"),
+        ("rust", "apidoc-rust"),
+        ("extras", "extras"),
+        ("links", "transform-links"),
+    ] {
+        config.push_str(&format!(
+            "\n[[plugins]]\nname = \"{name}\"\nbuiltin = \"{builtin}\"\n"
+        ));
+    }
+    let config_path = site.join("lsdocs.toml");
+    write(&config_path, &config);
+    let output = lsdocs(&[
+        "build",
+        "--graph",
+        "--config",
+        &config_path.to_string_lossy(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stage = |hook: &str| {
+        let line = stdout.lines().nth(position(&stdout, hook)).unwrap();
+        line.split_once(". ")
+            .unwrap()
+            .1
+            .split(' ')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let generators = [
+        "python/collect",
+        "python/generate",
+        "rust/collect",
+        "rust/generate",
+    ];
+    for hook in generators {
+        assert_eq!(stage(hook), "generate", "{hook}:\n{stdout}");
+    }
+    let last = generators
+        .iter()
+        .map(|h| position(&stdout, h))
+        .max()
+        .unwrap();
+    for later in [
+        "extras/expand",
+        "python/apply",
+        "rust/apply",
+        "links/collect",
+    ] {
+        assert!(last < position(&stdout, later), "{later}:\n{stdout}");
+    }
     let _ = std::fs::remove_dir_all(&site);
 }
 
@@ -785,8 +861,42 @@ fn page(files: &BTreeMap<String, Vec<u8>>, path: &str) -> String {
 }
 
 #[test]
+fn todolist_copies_expanded_buttons() {
+    // extras' `expand` (generate, 600) runs before sphinx-addons' `collect`
+    // (generate, 700), which copies each todo for `todolist`: the copy
+    // holds the expanded button, not a directive no plugin handles.
+    let (files, stderr) = small_site(
+        "todo-button",
+        &[
+            (
+                ".config/lsdocs/sphinx/settings.toml",
+                "todo_include_todos = true\n",
+            ),
+            (
+                "docs/index.md",
+                "# Home\n\n````{todo}\n```{button-link} https://example.com\nGo\n```\n````\n\n```{todolist}\n```\n",
+            ),
+        ],
+        &[
+            ("markdown", "parser-myst"),
+            ("sphinx", "sphinx-addons"),
+            ("extras", "extras"),
+            ("links", "transform-links"),
+            ("html", "render-html"),
+        ],
+    );
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let index = page(&files, "index.html");
+    assert_eq!(
+        index.matches("https://example.com").count(),
+        2,
+        "the todo and its copy in the list:\n{index}"
+    );
+}
+
+#[test]
 fn button_refs_resolve_after_expand() {
-    // `expand` (extras) runs in `draft`, before transform-links' stage,
+    // `expand` (extras) runs in `generate`, before transform-links' stage,
     // so the link a `button-ref` makes is resolved like any other, even
     // with transform-links configured first.
     let (files, stderr) = small_site(
@@ -819,11 +929,11 @@ fn expanded_docstring_refs_resolve() {
 }
 
 #[test]
-fn index_page_comes_after_draft_generated_pages() {
-    // lsdocs-sphinx-addons#27: a generator in `draft` (apidoc-python,
-    // configured after sphinx-addons) runs before sphinx-addons' `site`
-    // (in `edit`), so its pages are collected and the index page lists
-    // their entries.
+fn index_page_comes_after_generated_pages() {
+    // lsdocs-sphinx-addons#27: a generator in `generate` (apidoc-python
+    // at 500, configured after sphinx-addons) runs before sphinx-addons'
+    // `collect` (700) and `site` (800), so its pages are collected and
+    // the index page lists their entries.
     let (files, stderr) = small_site(
         "genindex-after-generated",
         &[
@@ -881,7 +991,7 @@ fn every_api_page_is_generated_before_any_apply() {
     assert!(output.status.success(), "{}", stderr(&output));
     let stdout = String::from_utf8(output.stdout).unwrap();
     // A hook missing from the graph fails the unwrap.
-    let at = |hook: &str| stdout.lines().position(|l| l.ends_with(hook)).unwrap();
+    let at = |hook: &str| position(&stdout, hook);
     for generate in ["python/generate", "rust/generate"] {
         for apply in ["python/apply", "rust/apply"] {
             assert!(

@@ -286,9 +286,6 @@ fn hook_graph(
         tracing::warn!("{warning}");
     }
     let graph = graph::build_graph(&plugins).map_err(|e| PluginError::Config(e.to_string()))?;
-    for warning in &graph.warnings {
-        tracing::warn!("{warning}");
-    }
     Ok((graph, plan))
 }
 

@@ -892,12 +892,15 @@ and Known limitations sections), when the workspace was split.
 
 ## Decision: the plugin graph
 
-Plugins declare their hooks (stage, scope, reads, writes, `before` /
-`after`) and the host builds one graph from them at startup. It orders
-the hooks, and schedules a build from that order instead of running the
-transformers one after another. The reasons, the rules and the
-alternatives are in lsdocs-protocol's
-[`spec/proposals/plugin-graph.md`](https://github.com/lsdocs/lsdocs-protocol/blob/main/spec/proposals/plugin-graph.md).
+Plugins declare their hooks (stage, scope, priority, reads, writes) and
+the host builds one graph from them at startup. It orders the hooks by
+stage, then priority (0–999, lower first, default 500), then config
+order, and schedules a build from that order instead of running the
+transformers one after another. Since protocol 1.0-rc.5 priorities
+replace the data-flow ordering and `before` / `after` of the original
+proposal
+([`spec/proposals/plugin-graph.md`](https://github.com/lsdocs/lsdocs-protocol/blob/main/spec/proposals/plugin-graph.md));
+the rules are in lsdocs-protocol's `spec/wire.md` ("Ordering").
 `lsdocs build --graph` prints the order.
 
 ## Open decisions

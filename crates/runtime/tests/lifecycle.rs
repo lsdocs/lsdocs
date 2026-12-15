@@ -115,26 +115,20 @@ fn marks() -> Plugin {
         )
 }
 
+/// Written by `first/a` and read by `second/b` at the same stage and
+/// priority: a startup error, since config order may not decide it.
+const SHARED: lsdocs_plugin_sdk::Collection<String> = lsdocs_plugin_sdk::Collection::new("shared");
+
 fn builtins() -> Builtins {
     Builtins::new()
         .with("asks", || Plugin::new("asks", "0").parser(Asks))
         .with("quiet", || Plugin::new("quiet", "0").parser(Quiet))
         .with("marks", marks)
         .with("first", || {
-            Plugin::new("first", "0").hook(
-                Hook::document("a", Stage::Layout)
-                    .writes_metadata(&["a"])
-                    .after("second/b"),
-                Mark,
-            )
+            Plugin::new("first", "0").hook(Hook::document("a", Stage::Layout).writes(&SHARED), Mark)
         })
         .with("second", || {
-            Plugin::new("second", "0").hook(
-                Hook::document("b", Stage::Layout)
-                    .writes_metadata(&["b"])
-                    .after("first/a"),
-                Mark,
-            )
+            Plugin::new("second", "0").hook(Hook::document("b", Stage::Layout).reads(&SHARED), Mark)
         })
 }
 

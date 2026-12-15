@@ -278,8 +278,7 @@ mod tests {
             stage,
             reads,
             writes,
-            before: vec![],
-            after: vec![],
+            priority: lsdocs_protocol::DEFAULT_PRIORITY,
         }
     }
 
