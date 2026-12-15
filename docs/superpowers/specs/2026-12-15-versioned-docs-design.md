@@ -58,9 +58,11 @@ A new first-party plugin, `versions`, in a new repository
     first; a rebuilt version keeps its place (no version parser; a
     branch mike published keeps its order). An alias moves off any other
     version that had it.
-  - `<alias>/<path>` for every page: for an HTML page a redirect page
-    (`meta refresh`, a link, `rel=canonical` to the target); for other
-    formats a copy of the file.
+  - `<alias>/<path>` for every HTML page: a redirect page
+    (`meta refresh`, a link, `rel=canonical` to the target). *Call made
+    in writing the plan:* other formats get no alias page (one info
+    diagnostic): files are not on disk yet when `index` hooks run, so
+    they cannot be copied there.
   - with `default`, `index.html` redirecting to `<version>/`.
 - **Existing alias folders** are generated output, never authored: before
   writing an alias the plugin removes whatever is at `<alias>/` itself (a
@@ -77,12 +79,12 @@ A new first-party plugin, `versions`, in a new repository
   `--output-dir`, `--base-url`, `--no-cache`, `-W`) are accepted on
   either side of `version`. Plain `lsdocs build` is unchanged.
 - It sets `[project] version` and overrides the `versions` plugin's
-  settings. *Call made in writing this up:* the overrides travel as
-  environment variables the plugin reads over its settings file
-  (`LSDOCS_VERSIONS_ALIASES` comma-separated, `LSDOCS_VERSIONS_DEFAULT`,
-  `LSDOCS_VERSIONS_TITLE`), because plugin settings are files and the
-  host has no channel for per-plugin overrides; the plugin puts them in
-  its cache key. The same variables work without the subcommand (CI).
+  settings. *Call made in writing the plan:* the overrides travel in the
+  protocol (`config.overrides` in `initialize`: top-level settings keys
+  that replace the plugin's own, covered by its cache keys). An earlier
+  draft used environment variables, but builtin plugins run inside the
+  lsdocs process, and setting the process's environment is `unsafe` in
+  Rust 2024, which the workspace denies.
 - It fails if no `versions` plugin is configured.
 - `--graph` with `version` is rejected.
 
@@ -105,6 +107,8 @@ A new first-party plugin, `versions`, in a new repository
    writing plugin's own prefix segment sits in. Without a prefix of its
    own, a plugin's `outside` entry is an error (dropped with a
    diagnostic). Clash detection covers `outside` paths too.
+5. **Settings overrides.** `config.overrides` in `initialize`: settings
+   keys from the host's command line that replace the plugin's own.
 
 The host applies the prefix to every page, copied file and `files`
 entry; `pages` paths stay relative to the build root (the prefixed
