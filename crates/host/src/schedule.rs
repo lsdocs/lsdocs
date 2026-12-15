@@ -1181,6 +1181,7 @@ mod tests {
             base_url: None,
             source_dir: "docs".into(),
             output_dir: "out".into(),
+            versioning: None,
             plugins: plugins
                 .iter()
                 .map(|(name, _)| lsdocs_config::Plugin {
@@ -2008,10 +2009,7 @@ mod tests {
             for (path, text) in self.0 {
                 out.add(
                     &FILES_OUT,
-                    FileEntry {
-                        path: (*path).into(),
-                        content: FileContent::Bytes(text.as_bytes().to_vec()),
-                    },
+                    FileEntry::new(*path, FileContent::Bytes(text.as_bytes().to_vec())),
                 )?;
             }
             Ok(())

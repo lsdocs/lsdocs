@@ -31,6 +31,17 @@ pub fn initialize_params(
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned()),
             files,
+            output_dir: std::path::absolute(root.join(&config.output_dir))
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+            versioning: config
+                .versioning
+                .as_ref()
+                .map(|v| lsdocs_protocol::VersionRequest {
+                    aliases: v.aliases.clone(),
+                    default: v.default,
+                    title: v.title.clone(),
+                }),
         },
         site: SiteInfo {
             title: config.title.clone(),
@@ -109,5 +120,39 @@ version = \"2.1\"
         );
         assert_eq!(params.project.name.as_deref(), Some("My Project"));
         assert_eq!(params.project.version.as_deref(), Some("2.1"));
+    }
+
+    #[test]
+    fn plugins_are_told_the_output_dir_and_version_request() {
+        let mut config = Config::from_toml("[build]\noutput_dir = \"public\"\n").unwrap();
+        let params = initialize_params(
+            &config,
+            Path::new("proj"),
+            Vec::new(),
+            ProgramInfo::default(),
+        );
+        let out = params.project.output_dir.unwrap();
+        assert!(Path::new(&out).is_absolute(), "{out}");
+        assert!(out.ends_with("public"), "{out}");
+        assert_eq!(params.project.versioning, None);
+        config.versioning = Some(lsdocs_config::Versioning {
+            aliases: Some(vec!["latest".into()]),
+            default: None,
+            title: Some("Two".into()),
+        });
+        let params = initialize_params(
+            &config,
+            Path::new("proj"),
+            Vec::new(),
+            ProgramInfo::default(),
+        );
+        assert_eq!(
+            params.project.versioning,
+            Some(lsdocs_protocol::VersionRequest {
+                aliases: Some(vec!["latest".into()]),
+                default: None,
+                title: Some("Two".into()),
+            })
+        );
     }
 }

@@ -903,6 +903,7 @@ mod tests {
             base_url: None,
             source_dir: "docs".into(),
             output_dir: "site".into(),
+            versioning: None,
             plugins: vec![lsdocs_config::Plugin {
                 name: "quiet".into(),
                 launch: lsdocs_config::Launch::Builtin {
@@ -1017,10 +1018,7 @@ mod tests {
             async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
                 out.add(
                     &FILES,
-                    FileEntry {
-                        path: "early.txt".into(),
-                        content: FileContent::Bytes(b"early".to_vec()),
-                    },
+                    FileEntry::new("early.txt", FileContent::Bytes(b"early".to_vec())),
                 )
             }
         }
@@ -1044,12 +1042,10 @@ mod tests {
                 let pages = ctx.entries(&PAGES)?;
                 out.add(
                     &FILES,
-                    FileEntry {
-                        path: self.0.into(),
-                        content: FileContent::Bytes(
-                            format!("{} {}", pages.len(), self.1).into_bytes(),
-                        ),
-                    },
+                    FileEntry::new(
+                        self.0,
+                        FileContent::Bytes(format!("{} {}", pages.len(), self.1).into_bytes()),
+                    ),
                 )
             }
         }
@@ -1087,6 +1083,7 @@ mod tests {
             base_url: None,
             source_dir: "docs".into(),
             output_dir: "out".into(),
+            versioning: None,
             plugins: names
                 .iter()
                 .map(|name| lsdocs_config::Plugin {
@@ -1216,6 +1213,7 @@ mod tests {
             base_url: None,
             source_dir: "docs".into(),
             output_dir: "out".into(),
+            versioning: None,
             plugins: vec![lsdocs_config::Plugin {
                 name: "old".into(),
                 launch: lsdocs_config::Launch::External {
@@ -1285,6 +1283,7 @@ mod tests {
             base_url: None,
             source_dir: "docs".into(),
             output_dir: "out".into(),
+            versioning: None,
             plugins: vec![
                 lsdocs_config::Plugin {
                     name: "txt".into(),
