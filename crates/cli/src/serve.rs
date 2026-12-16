@@ -224,9 +224,7 @@ async fn rebuild(session: &mut Session) -> bool {
 }
 
 fn print_report(report: &BuildReport) {
-    for d in &report.diagnostics {
-        eprintln!("{}", report.format_diagnostic(d));
-    }
+    crate::diagnostics::print(report);
 }
 
 /// Directories the watcher skips: the output directory and the cache.

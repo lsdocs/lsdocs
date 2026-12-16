@@ -126,6 +126,7 @@ fn check_ids(
                 source: Some(source.to_owned()),
                 span: node.span(),
                 code: Some("duplicate-id".into()),
+                ..Default::default()
             });
         }
         let inner = match node {

@@ -169,18 +169,18 @@ pub struct BuildReport {
 }
 
 impl BuildReport {
-    /// Whether any diagnostic is an error.
+    /// Whether any diagnostic is an error (lint findings never count).
     pub fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
-            .any(|d| d.severity == Severity::Error)
+            .any(|d| !d.lint && d.severity == Severity::Error)
     }
 
-    /// Whether any diagnostic is a warning.
+    /// Whether any diagnostic is a warning (lint findings never count).
     pub fn has_warnings(&self) -> bool {
         self.diagnostics
             .iter()
-            .any(|d| d.severity == Severity::Warning)
+            .any(|d| !d.lint && d.severity == Severity::Warning)
     }
 
     /// Formats a diagnostic as `severity[code]: file:line:col: message`.
@@ -936,6 +936,22 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), HostError> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    #[test]
+    fn lint_findings_do_not_fail_the_build() {
+        let lint = |severity| Diagnostic {
+            severity,
+            message: "m".into(),
+            lint: true,
+            ..Diagnostic::default()
+        };
+        let report = BuildReport {
+            diagnostics: vec![lint(Severity::Warning), lint(Severity::Error)],
+            ..BuildReport::default()
+        };
+        assert!(!report.has_errors());
+        assert!(!report.has_warnings());
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -1625,6 +1641,7 @@ mod tests {
             source: Some("a.md".into()),
             span: Some(lsdocs_protocol::doctree::Span::new(5, 6)),
             code: Some("broken-link".into()),
+            ..Default::default()
         };
         assert_eq!(
             report.format_diagnostic(&d),
