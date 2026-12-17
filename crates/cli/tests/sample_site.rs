@@ -165,3 +165,24 @@ fn shapes_lists_writers_readers_and_shapes() {
         "{stdout}"
     );
 }
+
+/// The sample site lints clean but for `mermaid`, there to show how a
+/// directive no plugin handles renders. Another finding is either a page
+/// to fix or a false positive in the linter (#63).
+#[test]
+fn sample_site_lints_clean() {
+    let config = sample_site().join("lsdocs.toml");
+    let output = Command::new(env!("CARGO_BIN_EXE_lsdocs"))
+        .args(["lint", "--no-cache", "-c"])
+        .arg(&config)
+        .env_remove("LSDOCS_LOG")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        out,
+        "warning[unhandled-directive]: reference/rst.rst:44:1: no plugin handles the directive `mermaid`\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
