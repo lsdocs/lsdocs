@@ -8,8 +8,11 @@ use std::process::ExitCode;
 
 use clap::ValueEnum;
 use lsdocs_config::Overrides;
-use lsdocs_host::{BuildOptions, BuildReport};
-use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
+use lsdocs_host::{BuildOptions, BuildReport, Session};
+use lsdocs_plugin_sdk::protocol::{Diagnostic, Fix, Severity};
+
+/// The most passes `--fix` makes: a fix can expose another finding.
+pub(crate) const PASSES: usize = 5;
 
 /// How findings are printed.
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -44,6 +47,8 @@ pub(crate) struct Options {
     pub cache: bool,
     /// Files and directories whose findings are printed; all if empty.
     pub paths: Vec<PathBuf>,
+    /// Apply safe fixes, in passes (see [`PASSES`]).
+    pub fix: bool,
     /// How to print.
     pub format: Format,
     /// The least severity that fails the run.
@@ -77,13 +82,132 @@ async fn lint(options: &Options) -> Result<ExitCode, String> {
         cache: options.cache,
         output: false,
     };
-    let report = lsdocs_host::build(&config, &root, &super::builtins(), &build)
+    let mut session = Session::start(config, &root, &super::builtins(), &build)
         .await
         .map_err(|e| e.to_string())?;
+    let report = passes(&mut session, options, &paths, &source_dir).await;
+    session.stop().await;
+    let report = report?;
     let items = selected(reported(&report), &paths, &source_dir);
     print(&report, &items, options.format);
     summarize(&items);
     Ok(exit_code(&items, options.level))
+}
+
+/// Builds; with `--fix`, applies the safe fixes of the selected items and
+/// builds again, until a pass changes no file or after [`PASSES`] passes.
+/// Returns the last build's report.
+async fn passes(
+    session: &mut Session,
+    options: &Options,
+    paths: &[PathBuf],
+    source_dir: &Path,
+) -> Result<BuildReport, String> {
+    let mut fixed = 0;
+    let mut pass = 0;
+    loop {
+        pass += 1;
+        let report = session.build().await.map_err(|e| e.to_string())?;
+        if !options.fix || pass > PASSES {
+            if fixed > 0 {
+                tracing::info!("fixed {fixed} file(s)");
+            }
+            return Ok(report);
+        }
+        let items = selected(reported(&report), paths, source_dir);
+        let mut written = 0;
+        for (source, fixes) in fixes_by_file(&report, &items) {
+            let Some(text) = report.source_text(source) else {
+                continue;
+            };
+            let (new, applied) = apply(text, &fixes);
+            if applied > 0
+                && write_fixed(&source_dir.join(source), text, &new)
+                    .map_err(|e| format!("{source}: {e}"))?
+            {
+                written += 1;
+            }
+        }
+        if written == 0 {
+            if fixed > 0 {
+                tracing::info!("fixed {fixed} file(s)");
+            }
+            return Ok(report);
+        }
+        fixed += written;
+    }
+}
+
+/// The first safe fix of each item, by the document it is in. Only the
+/// project's own documents (relative sources that were parsed) are
+/// included: never a doc comment's source file.
+pub(crate) fn fixes_by_file<'a>(
+    report: &BuildReport,
+    items: &[&'a Diagnostic],
+) -> std::collections::BTreeMap<&'a str, Vec<&'a Fix>> {
+    let mut out: std::collections::BTreeMap<&str, Vec<&Fix>> = std::collections::BTreeMap::new();
+    for d in items {
+        let Some(source) = d.source.as_deref() else {
+            continue;
+        };
+        if Path::new(source).is_absolute() || report.source_text(source).is_none() {
+            continue;
+        }
+        if let Some(fix) = d.fixes.iter().find(|f| f.safe) {
+            out.entry(source).or_default().push(fix);
+        }
+    }
+    out
+}
+
+/// `text` with `fixes` applied, in order, skipping any fix that overlaps
+/// one applied before it or has an edit off the text (past its end, or
+/// inside a character), and the number of fixes applied.
+pub(crate) fn apply(text: &str, fixes: &[&Fix]) -> (String, usize) {
+    let mut taken: Vec<(usize, usize, &str)> = Vec::new();
+    let mut applied = 0;
+    for fix in fixes {
+        let edits: Vec<(usize, usize, &str)> = fix
+            .edits
+            .iter()
+            .map(|e| (e.span.start as usize, e.span.end as usize, e.text.as_str()))
+            .collect();
+        let fits = edits.iter().all(|&(start, end, _)| {
+            start <= end
+                && end <= text.len()
+                && text.is_char_boundary(start)
+                && text.is_char_boundary(end)
+                && !taken
+                    .iter()
+                    .any(|&(s, e, _)| overlaps((start, end), (s, e)))
+        });
+        if fits {
+            taken.extend(edits);
+            applied += 1;
+        }
+    }
+    taken.sort_by_key(|&(start, end, _)| (start, end));
+    let mut out = text.to_owned();
+    for &(start, end, new) in taken.iter().rev() {
+        out.replace_range(start..end, new);
+    }
+    (out, applied)
+}
+
+/// Whether two byte ranges share a byte, or start at the same place (two
+/// insertions there would be applied in no defined order).
+fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 == b.0 || (a.0 < b.1 && b.0 < a.1)
+}
+
+/// Writes `new` to `path` if it differs from `parsed`, the text the build
+/// parsed, and the file still holds `parsed`; returns whether it wrote.
+pub(crate) fn write_fixed(path: &Path, parsed: &str, new: &str) -> std::io::Result<bool> {
+    if new == parsed || std::fs::read_to_string(path)? != parsed {
+        return Ok(false);
+    }
+    std::fs::write(path, new)?;
+    Ok(true)
 }
 
 /// The lint findings and the parser problems of `report`, sorted by file,
@@ -228,5 +352,77 @@ pub(crate) fn exit_code(items: &[&Diagnostic], level: Level) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use lsdocs_plugin_sdk::protocol::doctree::Span;
+    use lsdocs_plugin_sdk::protocol::{Fix, TextEdit};
+
+    use super::*;
+
+    fn fix(start: u32, end: u32, text: &str) -> Fix {
+        Fix {
+            message: "f".into(),
+            edits: vec![TextEdit {
+                span: Span::new(start, end),
+                text: text.into(),
+            }],
+            safe: true,
+        }
+    }
+
+    #[test]
+    fn apply_skips_overlaps() {
+        let (a, b, c) = (fix(1, 3, "X"), fix(2, 4, "Y"), fix(4, 5, ""));
+        assert_eq!(apply("abcdef", &[&a, &b, &c]), ("aXdf".to_owned(), 2));
+    }
+
+    #[test]
+    fn apply_skips_edits_off_the_text() {
+        let (a, b) = (fix(4, 9, ""), fix(1, 2, "")); // past the end
+        assert_eq!(apply("abcd", &[&a, &b]), ("acd".to_owned(), 1));
+        let c = fix(1, 2, ""); // inside a two-byte character
+        assert_eq!(apply("\u{e9}x", &[&c]), ("\u{e9}x".to_owned(), 0));
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("lsdocs-lint-unit-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("a.rst")
+    }
+
+    #[test]
+    fn fix_skips_changed_files() {
+        let path = temp("changed");
+        std::fs::write(&path, "edited since\n").unwrap();
+        assert!(!write_fixed(&path, "parsed  \n", "parsed\n").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited since\n");
+        std::fs::write(&path, "parsed  \n").unwrap();
+        assert!(write_fixed(&path, "parsed  \n", "parsed\n").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "parsed\n");
+        assert!(!write_fixed(&path, "parsed\n", "parsed\n").unwrap());
+    }
+
+    #[test]
+    fn fix_never_edits_outside_the_source_dir() {
+        let outside = std::env::temp_dir().join("lib.rs");
+        let d = Diagnostic {
+            source: Some(outside.to_string_lossy().into_owned()),
+            fixes: vec![fix(0, 1, "")],
+            lint: true,
+            ..Diagnostic::default()
+        };
+        let unknown = Diagnostic {
+            source: Some("not-parsed.rst".into()),
+            ..d.clone()
+        };
+        let report = BuildReport::default();
+        assert!(fixes_by_file(&report, &[&d, &unknown]).is_empty());
     }
 }

@@ -168,3 +168,49 @@ fn config_error_exits_2() {
     assert!(log.contains("nope"), "{log}");
     assert_eq!(code(&output), 2);
 }
+
+#[test]
+fn fix_rewrites_safe_findings() {
+    let dir = project("fix", &[("index.rst", "Title\n=====\n\nText  \nMore\t\n")]);
+    let output = lsdocs(&dir, &["lint", "--fix"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("docs/index.rst")).unwrap(),
+        "Title\n=====\n\nText\nMore\n"
+    );
+    assert_eq!(stdout(&output), "");
+    assert_eq!(code(&output), 0);
+}
+
+#[test]
+fn fix_leaves_unsafe_fixes() {
+    let text = "Steps:\n- one\n- two\n";
+    let dir = project("fix-unsafe", &[("index.rst", text)]);
+    let output = lsdocs(&dir, &["lint", "--fix"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("docs/index.rst")).unwrap(),
+        text
+    );
+    assert!(
+        stdout(&output).contains("list-in-paragraph"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(code(&output), 1);
+}
+
+#[test]
+fn fix_only_touches_selected_paths() {
+    let dir = project(
+        "fix-paths",
+        &[("index.rst", TRAILING), ("sub/b.rst", TRAILING)],
+    );
+    lsdocs(&dir, &["lint", "--fix", "docs/sub"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("docs/index.rst")).unwrap(),
+        TRAILING
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("docs/sub/b.rst")).unwrap(),
+        "Title\n=====\n\nText\n"
+    );
+}

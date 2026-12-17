@@ -82,6 +82,10 @@ enum Commands {
         /// Don't reuse or store results in the build cache.
         #[arg(long)]
         no_cache: bool,
+        /// Apply the safe fixes to the files (in up to 5 passes), then list
+        /// what is left.
+        #[arg(long)]
+        fix: bool,
         /// Output format.
         #[arg(long, value_enum, default_value_t = lint::Format::Text)]
         format: lint::Format,
@@ -307,6 +311,7 @@ fn main() -> ExitCode {
             config,
             source_dir,
             no_cache,
+            fix,
             format,
             level,
         } => {
@@ -318,6 +323,7 @@ fn main() -> ExitCode {
                 },
                 cache: !no_cache,
                 paths,
+                fix,
                 format,
                 level,
             }));
