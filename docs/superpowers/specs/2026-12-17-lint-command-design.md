@@ -33,9 +33,9 @@ linter spec names, after the language server (phase 3, lsdocs#16).
 ## Anti-goals
 
 - Writing to the output folder. Lint never renders or writes output.
-- Reporting build problems (broken links and the like). Those are
-  `lsdocs build`'s, and mixing them in makes the exit code mean two
-  things.
+- Reporting problems from after parsing (broken links and the like).
+  Those are `lsdocs build`'s. Problems a parser reports are in scope (see
+  "What is reported").
 - Applying a fix that changes meaning (`list-in-paragraph`) without being
   asked.
 
@@ -79,8 +79,28 @@ It takes the flags `build` shares with its subcommands (`--config`,
   `source` resolved as the build resolves it: a document's source is
   relative to the source directory, and a doc comment's is absolute.
   Default: every finding.
-- Only `lint: true` diagnostics are printed. Others are dropped, except
-  that a pipeline failure is reported (see the exit codes).
+- What is printed is set out under "What is reported".
+
+### What is reported
+
+The user's call, for parity with `rst-linter` (which reports docutils
+messages as rule `parser` and fails on them at warning or error): a CI
+job running `lsdocs lint` must fail on a file whose markup is broken.
+
+- Lint findings: every `lint: true` diagnostic, from wherever it came
+  (parse stage or a hook's parsing, doc comments included).
+- Parser problems: every non-lint diagnostic produced while parsing a
+  document in the parse stage (a parser's syntax errors, unknown roles
+  and directives, a file that is not valid UTF-8), at its own severity.
+  They count for `--level` and the exit code like findings. In JSON a
+  problem without a `code` gets rule `parser`.
+- Not reported: diagnostics from hooks, render or later (broken links,
+  missing link targets, duplicate ids). Those are `lsdocs build`'s.
+
+The host must say which diagnostics came from the parse stage: the
+report keeps them apart, or each carries its stage (the builder's
+choice). Parse results replayed from the cache keep their diagnostics,
+so the split must hold for cached documents too.
 
 ### Host: stop before render
 
@@ -111,7 +131,8 @@ changes.
 
 The same as the `rst-linter` binary:
 
-- 1 when any printed finding is at or above `--level` (default warning).
+- 1 when any printed finding or parser problem is at or above `--level`
+  (default warning).
 - 0 otherwise.
 - 2 when the pipeline fails: bad config, a plugin crash, or a build error
   that stops the pipeline. The error is printed as `lsdocs build` prints
