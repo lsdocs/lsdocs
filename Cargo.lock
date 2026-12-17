@@ -1069,7 +1069,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#88fe45ea54487f59de58bd2d54cb5c10c35b95d9"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#11b20819b962672cf7963c756fd60df0dee24575"
 dependencies = [
  "clang",
  "clang-sys",
