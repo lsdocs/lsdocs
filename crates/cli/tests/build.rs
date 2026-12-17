@@ -1002,3 +1002,29 @@ fn every_api_page_is_generated_before_any_apply() {
     }
     let _ = std::fs::remove_dir_all(&site);
 }
+
+#[test]
+fn docstring_lint_findings_point_into_python_files() {
+    // Line 4 of the file ends in two spaces, inside run's docstring.
+    let module = "\"\"\"The package.\"\"\"\n\ndef run() -> None:\n    \"\"\"Run it.  \n\n    More.\n    \"\"\"\n";
+    let (_, stderr) = small_site(
+        "docstring-lint",
+        &[
+            ("src/pkg/__init__.py", module),
+            ("docs/index.md", "# Home\n"),
+            (
+                ".config/lsdocs/python/settings.toml",
+                "paths = [\"src/pkg\"]\n",
+            ),
+        ],
+        &[
+            ("markdown", "parser-myst"),
+            ("rst", "parser-rst"),
+            ("python", "apidoc-python"),
+            ("html", "render-html"),
+        ],
+    );
+    let finding = stderr.lines().find(|l| l.contains("trailing-whitespace"));
+    let finding = finding.unwrap_or_default().replace('\\', "/");
+    assert!(finding.contains("src/pkg/__init__.py:4:15"), "{stderr}");
+}
