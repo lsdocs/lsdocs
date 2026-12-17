@@ -241,7 +241,10 @@ fn main() -> ExitCode {
                     base_url,
                     ..Overrides::default()
                 },
-                &BuildOptions { cache: !no_cache },
+                &BuildOptions {
+                    cache: !no_cache,
+                    ..BuildOptions::default()
+                },
             )),
         },
         Commands::Build {
@@ -267,7 +270,10 @@ fn main() -> ExitCode {
                     version,
                 },
                 versioning,
-                &BuildOptions { cache: !no_cache },
+                &BuildOptions {
+                    cache: !no_cache,
+                    ..BuildOptions::default()
+                },
                 fail_on_warning,
             ))
         }
@@ -292,7 +298,10 @@ fn main() -> ExitCode {
                 &builtins(),
                 &serve::ServeOptions {
                     addr: (host, port).into(),
-                    build: BuildOptions { cache: !no_cache },
+                    build: BuildOptions {
+                        cache: !no_cache,
+                        ..BuildOptions::default()
+                    },
                 },
             ))
             .map(|()| ExitCode::SUCCESS),
@@ -369,7 +378,10 @@ async fn build(
 async fn print_shapes(config_path: &Path, rust: bool) -> Result<ExitCode, String> {
     let config = load_config(config_path, Overrides::default())?;
     let root = project_root(config_path);
-    let options = BuildOptions { cache: false };
+    let options = BuildOptions {
+        cache: false,
+        ..BuildOptions::default()
+    };
     let session = lsdocs_host::Session::start(config, &root, &builtins(), &options)
         .await
         .map_err(|e| e.to_string())?;
