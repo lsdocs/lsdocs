@@ -82,30 +82,14 @@ async fn lint(options: &Options) -> Result<ExitCode, String> {
         cache: options.cache,
         output: false,
     };
-    let builtins = super::builtins();
-    // Fix passes store nothing in the cache: a re-parse in the same plugin
-    // process can lack problems a plugin reports once per process, and the
-    // listing below must not replay that.
-    let passes_build = BuildOptions {
-        cache: build.cache && !options.fix,
-        output: false,
-    };
-    let mut session = Session::start(config.clone(), &root, &builtins, &passes_build)
+    let mut session = Session::start(config, &root, &super::builtins(), &build)
         .await
         .map_err(|e| e.to_string())?;
     let result = passes(&mut session, options, &paths, &source_dir).await;
     session.stop().await;
-    let (mut report, fixed) = result?;
+    let (report, fixed) = result?;
     if fixed > 0 {
         tracing::info!("fixed {fixed} file(s)");
-        // Plugins report some problems once per process (parser-rst, a
-        // settings file's): list from fresh ones, as a plain run would.
-        let mut session = Session::start(config, &root, &builtins, &build)
-            .await
-            .map_err(|e| e.to_string())?;
-        let result = session.build().await.map_err(|e| e.to_string());
-        session.stop().await;
-        report = result?;
     }
     let items = selected(reported(&report), &paths, &source_dir);
     print(&report, &items, options.format, &source_dir);

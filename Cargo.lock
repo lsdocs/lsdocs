@@ -1228,7 +1228,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#b4e1527aedd38e034c6554914922b0e116d13735"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#c009ca816692e662317c63a0f7a3ac1a35146435"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-rst",
@@ -1307,7 +1307,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#b4e1527aedd38e034c6554914922b0e116d13735"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#c009ca816692e662317c63a0f7a3ac1a35146435"
 dependencies = [
  "serde",
  "unicode-normalization",
@@ -1994,7 +1994,7 @@ dependencies = [
 [[package]]
 name = "rst-linter"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#b4e1527aedd38e034c6554914922b0e116d13735"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#c009ca816692e662317c63a0f7a3ac1a35146435"
 dependencies = [
  "clap",
  "globset",
