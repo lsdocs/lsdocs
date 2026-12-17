@@ -82,8 +82,10 @@ enum Commands {
         /// Don't reuse or store results in the build cache.
         #[arg(long)]
         no_cache: bool,
-        /// Apply the safe fixes to the files (in up to 5 passes), then list
-        /// what is left.
+        /// Apply the safe fixes to the files, then list what is left. Each
+        /// pass of fixes builds the project again (up to render), until a
+        /// pass changes nothing or after 5 passes; when files changed, one
+        /// more build lists what is left.
         #[arg(long)]
         fix: bool,
         /// Output format.

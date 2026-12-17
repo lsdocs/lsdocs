@@ -137,11 +137,17 @@ async fn passes(
                 continue;
             };
             let (new, applied) = apply(text, &fixes);
-            if applied > 0
-                && write_fixed(&source_dir.join(source), text, &new)
-                    .map_err(|e| format!("{source}: {e}"))?
+            if applied == 0 {
+                continue;
+            }
+            match write_fixed(&source_dir.join(source), text, &new)
+                .map_err(|e| format!("{source}: {e}"))?
             {
-                written += 1;
+                Written::Done => written += 1,
+                Written::Changed => {
+                    tracing::warn!("{source}: changed since it was linted; not fixed");
+                }
+                Written::Same => {}
             }
         }
         if written == 0 {
@@ -185,13 +191,14 @@ pub(crate) fn apply(text: &str, fixes: &[&Fix]) -> (String, usize) {
             .iter()
             .map(|e| (e.span.start as usize, e.span.end as usize, e.text.as_str()))
             .collect();
-        let fits = edits.iter().all(|&(start, end, _)| {
+        let fits = edits.iter().enumerate().all(|(i, &(start, end, _))| {
             start <= end
                 && end <= text.len()
                 && text.is_char_boundary(start)
                 && text.is_char_boundary(end)
                 && !taken
                     .iter()
+                    .chain(&edits[..i])
                     .any(|&(s, e, _)| overlaps((start, end), (s, e)))
         });
         if fits {
@@ -213,14 +220,29 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
     a.0 == b.0 || (a.0 < b.1 && b.0 < a.1)
 }
 
+/// What [`write_fixed`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Written {
+    /// Wrote the fixed text.
+    Done,
+    /// Wrote nothing: the file no longer holds the text the build parsed
+    /// (edited, deleted, or no longer UTF-8).
+    Changed,
+    /// Wrote nothing: the fixes change nothing.
+    Same,
+}
+
 /// Writes `new` to `path` if it differs from `parsed`, the text the build
-/// parsed, and the file still holds `parsed`; returns whether it wrote.
-pub(crate) fn write_fixed(path: &Path, parsed: &str, new: &str) -> std::io::Result<bool> {
-    if new == parsed || std::fs::read_to_string(path)? != parsed {
-        return Ok(false);
+/// parsed, and the file still holds `parsed`.
+pub(crate) fn write_fixed(path: &Path, parsed: &str, new: &str) -> std::io::Result<Written> {
+    if new == parsed {
+        return Ok(Written::Same);
+    }
+    if std::fs::read_to_string(path).ok().as_deref() != Some(parsed) {
+        return Ok(Written::Changed);
     }
     std::fs::write(path, new)?;
-    Ok(true)
+    Ok(Written::Done)
 }
 
 /// The lint findings and the parser problems of `report`, sorted by file,
@@ -344,7 +366,9 @@ fn shown_path(d: &Diagnostic, source_dir: &Path) -> String {
 
 /// One item as `rst-linter --format json` writes it.
 fn json(report: &BuildReport, d: &Diagnostic, source_dir: &Path) -> serde_json::Value {
-    let (line, column) = report.position(d).unwrap_or_default();
+    // From 1, as rst-linter's: a problem with no place (a file that is
+    // not UTF-8) is at the start of its file.
+    let (line, column) = report.position(d).unwrap_or((1, 1));
     let fixes: Vec<serde_json::Value> = d
         .fixes
         .iter()
@@ -447,15 +471,63 @@ mod tests {
     }
 
     #[test]
+    fn apply_skips_a_fix_whose_own_edits_overlap() {
+        let mut both = fix(1, 3, "X");
+        both.edits.push(TextEdit {
+            span: Span::new(2, 4),
+            text: "Y".into(),
+        });
+        let after = fix(5, 6, "");
+        assert_eq!(apply("abcdef", &[&both, &after]), ("abcde".to_owned(), 1));
+    }
+
+    #[test]
+    fn json_positions_start_at_one() {
+        let d = Diagnostic {
+            source: Some("a.rst".into()),
+            message: "file is not valid UTF-8".into(),
+            ..Diagnostic::default()
+        };
+        let item = json(&BuildReport::default(), &d, Path::new("/docs"));
+        assert_eq!(
+            (item["line"].clone(), item["column"].clone()),
+            (1.into(), 1.into())
+        );
+    }
+
+    #[test]
+    fn fix_skips_missing_and_unreadable_files() {
+        let path = temp("missing");
+        assert_eq!(
+            write_fixed(&path, "a  \n", "a\n").unwrap(),
+            Written::Changed
+        );
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert_eq!(
+            write_fixed(&path, "a  \n", "a\n").unwrap(),
+            Written::Changed
+        );
+    }
+
+    #[test]
     fn fix_skips_changed_files() {
         let path = temp("changed");
         std::fs::write(&path, "edited since\n").unwrap();
-        assert!(!write_fixed(&path, "parsed  \n", "parsed\n").unwrap());
+        assert_eq!(
+            write_fixed(&path, "parsed  \n", "parsed\n").unwrap(),
+            Written::Changed
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited since\n");
         std::fs::write(&path, "parsed  \n").unwrap();
-        assert!(write_fixed(&path, "parsed  \n", "parsed\n").unwrap());
+        assert_eq!(
+            write_fixed(&path, "parsed  \n", "parsed\n").unwrap(),
+            Written::Done
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "parsed\n");
-        assert!(!write_fixed(&path, "parsed\n", "parsed\n").unwrap());
+        assert_eq!(
+            write_fixed(&path, "parsed\n", "parsed\n").unwrap(),
+            Written::Same
+        );
     }
 
     #[test]
