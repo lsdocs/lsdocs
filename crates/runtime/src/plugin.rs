@@ -920,6 +920,7 @@ mod tests {
                 origin: Some(Origin {
                     source: "/src/lib.rs".into(),
                     offset: 7,
+                    ..Default::default()
                 }),
                 ..params(Some("b"), "txt")
             })
