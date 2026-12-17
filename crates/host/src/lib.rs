@@ -197,13 +197,28 @@ impl BuildReport {
             .map(|c| format!("[{c}]"))
             .unwrap_or_default();
         let location = match (&d.source, d.span) {
-            (Some(source), Some(span)) => match self.sources.get(source) {
-                Some(text) => {
-                    let (line, col) = line_col(text, span.start as usize);
-                    format!("{source}:{line}:{col}: ")
+            (Some(source), Some(span)) => {
+                // A file that isn't a document (a doc comment's source
+                // file, named absolutely) is read to place the span.
+                let read = || {
+                    Path::new(source)
+                        .is_absolute()
+                        .then(|| std::fs::read_to_string(source).ok())
+                        .flatten()
+                };
+                let text = self
+                    .sources
+                    .get(source)
+                    .map(|t| std::borrow::Cow::Borrowed(t.as_str()))
+                    .or_else(|| read().map(std::borrow::Cow::Owned));
+                match text {
+                    Some(text) => {
+                        let (line, col) = line_col(&text, span.start as usize);
+                        format!("{source}:{line}:{col}: ")
+                    }
+                    None => format!("{source}: "),
                 }
-                None => format!("{source}: "),
-            },
+            }
             (Some(source), None) => format!("{source}: "),
             _ => String::new(),
         };
@@ -1652,5 +1667,25 @@ mod tests {
             ..Diagnostic::default()
         };
         assert_eq!(report.format_diagnostic(&bare), "error: plugin crashed");
+    }
+
+    #[test]
+    fn diagnostics_in_other_files_are_located() {
+        let dir = std::env::temp_dir().join(format!("lsdocs-host-locate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("m.py");
+        std::fs::write(&file, "a\nbc  \n").unwrap();
+        let source = file.to_string_lossy().into_owned();
+        let d = Diagnostic {
+            severity: Severity::Info,
+            message: "trailing whitespace".into(),
+            source: Some(source.clone()),
+            span: Some(lsdocs_protocol::doctree::Span::new(4, 6)),
+            lint: true,
+            ..Default::default()
+        };
+        let shown = BuildReport::default().format_diagnostic(&d);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(shown, format!("info: {source}:2:3: trailing whitespace"));
     }
 }
