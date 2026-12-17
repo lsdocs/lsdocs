@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use lsdocs_config::{Config, Overrides, Versioning};
 use lsdocs_host::{BuildOptions, Builtins};
+mod diagnostics;
 mod keys;
 mod log;
 mod serve;
@@ -342,9 +343,7 @@ async fn build(
     let report = lsdocs_host::build(&config, &root, &builtins(), options)
         .await
         .map_err(|e| e.to_string())?;
-    for d in &report.diagnostics {
-        eprintln!("{}", report.format_diagnostic(d));
-    }
+    diagnostics::print(&report);
     let cached = match report.cached {
         0 => String::new(),
         n => format!(" ({n} result(s) from the cache)"),
