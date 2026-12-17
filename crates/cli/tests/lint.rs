@@ -142,7 +142,7 @@ fn json_output() {
     let items: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
     let item = &items[0];
-    assert_eq!(item["path"], "index.rst");
+    assert_eq!(item["path"], "docs/index.rst");
     assert_eq!(item["line"], 4);
     assert_eq!(item["column"], 5);
     assert_eq!(item["severity"], "warning");
@@ -213,4 +213,40 @@ fn fix_only_touches_selected_paths() {
         std::fs::read_to_string(dir.join("docs/sub/b.rst")).unwrap(),
         "Title\n=====\n\nText\n"
     );
+}
+
+#[test]
+fn unknown_directives_are_reported() {
+    let dir = project(
+        "unknown-directive",
+        &[("index.rst", ".. nosuch::\n\nText\n")],
+    );
+    let output = lsdocs(&dir, &["lint"]);
+    let out = stdout(&output);
+    assert!(out.contains("unhandled-directive"), "{out}");
+    assert_eq!(code(&output), 1);
+}
+
+#[test]
+fn fix_keeps_config_problems() {
+    let dir = project("fix-config", &[("index.rst", TRAILING)]);
+    std::fs::write(dir.join("rst-linter.toml"), "nosuchkey = 1\n").unwrap();
+    let output = lsdocs(&dir, &["lint", "--fix"]);
+    let out = stdout(&output);
+    assert!(out.contains("unknown key `nosuchkey`"), "{out}");
+    assert_eq!(code(&output), 1);
+}
+
+#[test]
+fn json_paths_are_relative_to_the_current_directory() {
+    let dir = project("json-paths", &[("sub/b.rst", TRAILING)]);
+    let output = lsdocs(&dir, &["lint", "--format", "json"]);
+    let items: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(items[0]["path"], "docs/sub/b.rst");
+    let output = lsdocs(
+        &dir.join("docs"),
+        &["lint", "-c", "../lsdocs.toml", "--format", "json"],
+    );
+    let items: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(items[0]["path"], "sub/b.rst");
 }

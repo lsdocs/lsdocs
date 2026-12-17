@@ -82,37 +82,53 @@ async fn lint(options: &Options) -> Result<ExitCode, String> {
         cache: options.cache,
         output: false,
     };
-    let mut session = Session::start(config, &root, &super::builtins(), &build)
+    let builtins = super::builtins();
+    // Fix passes store nothing in the cache: a re-parse in the same plugin
+    // process can lack problems a plugin reports once per process, and the
+    // listing below must not replay that.
+    let passes_build = BuildOptions {
+        cache: build.cache && !options.fix,
+        output: false,
+    };
+    let mut session = Session::start(config.clone(), &root, &builtins, &passes_build)
         .await
         .map_err(|e| e.to_string())?;
-    let report = passes(&mut session, options, &paths, &source_dir).await;
+    let result = passes(&mut session, options, &paths, &source_dir).await;
     session.stop().await;
-    let report = report?;
+    let (mut report, fixed) = result?;
+    if fixed > 0 {
+        tracing::info!("fixed {fixed} file(s)");
+        // Plugins report some problems once per process (parser-rst, a
+        // settings file's): list from fresh ones, as a plain run would.
+        let mut session = Session::start(config, &root, &builtins, &build)
+            .await
+            .map_err(|e| e.to_string())?;
+        let result = session.build().await.map_err(|e| e.to_string());
+        session.stop().await;
+        report = result?;
+    }
     let items = selected(reported(&report), &paths, &source_dir);
-    print(&report, &items, options.format);
+    print(&report, &items, options.format, &source_dir);
     summarize(&items);
     Ok(exit_code(&items, options.level))
 }
 
 /// Builds; with `--fix`, applies the safe fixes of the selected items and
 /// builds again, until a pass changes no file or after [`PASSES`] passes.
-/// Returns the last build's report.
+/// Returns the last build's report and the number of files fixed.
 async fn passes(
     session: &mut Session,
     options: &Options,
     paths: &[PathBuf],
     source_dir: &Path,
-) -> Result<BuildReport, String> {
+) -> Result<(BuildReport, usize), String> {
     let mut fixed = 0;
     let mut pass = 0;
     loop {
         pass += 1;
         let report = session.build().await.map_err(|e| e.to_string())?;
         if !options.fix || pass > PASSES {
-            if fixed > 0 {
-                tracing::info!("fixed {fixed} file(s)");
-            }
-            return Ok(report);
+            return Ok((report, fixed));
         }
         let items = selected(reported(&report), paths, source_dir);
         let mut written = 0;
@@ -129,10 +145,7 @@ async fn passes(
             }
         }
         if written == 0 {
-            if fixed > 0 {
-                tracing::info!("fixed {fixed} file(s)");
-            }
-            return Ok(report);
+            return Ok((report, fixed));
         }
         fixed += written;
     }
@@ -216,13 +229,26 @@ pub(crate) fn reported(report: &BuildReport) -> Vec<&Diagnostic> {
     let parsed = report.parser_diagnostics();
     let mut items: Vec<&Diagnostic> = parsed
         .iter()
-        .chain(report.diagnostics[parsed.len()..].iter().filter(|d| d.lint))
+        .chain(
+            report.diagnostics[parsed.len()..]
+                .iter()
+                .filter(|d| d.lint || is_unhandled(d)),
+        )
         .collect();
     items.sort_by(|a, b| {
         let key = |d: &Diagnostic| (d.source.clone(), d.span.map(|s| s.start), d.code.clone());
         key(a).cmp(&key(b))
     });
     items
+}
+
+/// Whether `d` is the host's report of a directive or role no plugin
+/// handled: a parser problem, though reported after the hooks (which may
+/// handle it).
+fn is_unhandled(d: &Diagnostic) -> bool {
+    d.code
+        .as_deref()
+        .is_some_and(|c| c.starts_with("unhandled-"))
 }
 
 /// `path` with `.` dropped and `..` taking off the part before it.
@@ -279,7 +305,12 @@ fn severity_name(severity: Severity) -> &'static str {
 }
 
 /// Prints `items` to stdout.
-pub(crate) fn print(report: &BuildReport, items: &[&Diagnostic], format: Format) {
+pub(crate) fn print(
+    report: &BuildReport,
+    items: &[&Diagnostic],
+    format: Format,
+    source_dir: &Path,
+) {
     match format {
         Format::Text => {
             for d in items {
@@ -287,14 +318,32 @@ pub(crate) fn print(report: &BuildReport, items: &[&Diagnostic], format: Format)
             }
         }
         Format::Json => {
-            let list: Vec<serde_json::Value> = items.iter().map(|d| json(report, d)).collect();
+            let list: Vec<serde_json::Value> =
+                items.iter().map(|d| json(report, d, source_dir)).collect();
             println!("{}", serde_json::Value::Array(list));
         }
     }
 }
 
+/// `d`'s file as `rst-linter` names it: relative to the current directory
+/// when under it (with `/`), else absolute.
+fn shown_path(d: &Diagnostic, source_dir: &Path) -> String {
+    let Some(file) = file_of(d, source_dir) else {
+        return String::new();
+    };
+    let cwd = std::env::current_dir().ok().map(|c| clean(&c));
+    match cwd.as_deref().and_then(|c| file.strip_prefix(c).ok()) {
+        Some(rel) => rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        None => file.to_string_lossy().into_owned(),
+    }
+}
+
 /// One item as `rst-linter --format json` writes it.
-fn json(report: &BuildReport, d: &Diagnostic) -> serde_json::Value {
+fn json(report: &BuildReport, d: &Diagnostic, source_dir: &Path) -> serde_json::Value {
     let (line, column) = report.position(d).unwrap_or_default();
     let fixes: Vec<serde_json::Value> = d
         .fixes
@@ -310,7 +359,7 @@ fn json(report: &BuildReport, d: &Diagnostic) -> serde_json::Value {
         })
         .collect();
     serde_json::json!({
-        "path": d.source.as_deref().unwrap_or_default(),
+        "path": shown_path(d, source_dir),
         "line": line,
         "column": column,
         "severity": severity_name(d.severity),
