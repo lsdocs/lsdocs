@@ -136,11 +136,19 @@ pub struct BuildOptions {
     /// Reuse parse and render results from earlier builds, kept in
     /// [`CACHE_DIR`] at the project root. On by default.
     pub cache: bool,
+    /// Render and write the output. When false, the build stops after the
+    /// hooks that run before render: nothing is written to (or deleted from)
+    /// the output directory, no renderer is needed, and cache entries the
+    /// build did not use are kept. On by default.
+    pub output: bool,
 }
 
 impl Default for BuildOptions {
     fn default() -> Self {
-        Self { cache: true }
+        Self {
+            cache: true,
+            output: true,
+        }
     }
 }
 
@@ -166,6 +174,8 @@ pub struct BuildReport {
     pub dependencies: std::collections::BTreeSet<PathBuf>,
     /// Source text of each parsed document, for locating diagnostics.
     sources: HashMap<String, String>,
+    /// How many of the first `diagnostics` came from the parse stage.
+    parsed: usize,
 }
 
 impl BuildReport {
@@ -196,33 +206,39 @@ impl BuildReport {
             .as_deref()
             .map(|c| format!("[{c}]"))
             .unwrap_or_default();
-        let location = match (&d.source, d.span) {
-            (Some(source), Some(span)) => {
-                // A file that isn't a document (a doc comment's source
-                // file, named absolutely) is read to place the span.
-                let read = || {
-                    Path::new(source)
-                        .is_absolute()
-                        .then(|| std::fs::read_to_string(source).ok())
-                        .flatten()
-                };
-                let text = self
-                    .sources
-                    .get(source)
-                    .map(|t| std::borrow::Cow::Borrowed(t.as_str()))
-                    .or_else(|| read().map(std::borrow::Cow::Owned));
-                match text {
-                    Some(text) => {
-                        let (line, col) = line_col(&text, span.start as usize);
-                        format!("{source}:{line}:{col}: ")
-                    }
-                    None => format!("{source}: "),
-                }
-            }
+        let location = match (&d.source, self.position(d)) {
+            (Some(source), Some((line, col))) => format!("{source}:{line}:{col}: "),
             (Some(source), None) => format!("{source}: "),
             _ => String::new(),
         };
         format!("{severity}{code}: {location}{}", d.message)
+    }
+
+    /// The diagnostics a parser reported while parsing a document in the
+    /// parse stage (and "file is not valid UTF-8"), cached results
+    /// included; they are also the first of [`diagnostics`](Self::diagnostics).
+    pub fn parser_diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics[..self.parsed.min(self.diagnostics.len())]
+    }
+
+    /// The one-based line and column (in characters) where `d`'s span
+    /// starts: in a parsed document, or in a file named absolutely (a doc
+    /// comment's source file), read from disk.
+    pub fn position(&self, d: &Diagnostic) -> Option<(usize, usize)> {
+        let (source, span) = (d.source.as_ref()?, d.span?);
+        let text = match self.sources.get(source) {
+            Some(text) => std::borrow::Cow::Borrowed(text.as_str()),
+            None if Path::new(source).is_absolute() => {
+                std::borrow::Cow::Owned(std::fs::read_to_string(source).ok()?)
+            }
+            None => return None,
+        };
+        Some(line_col(&text, span.start as usize))
+    }
+
+    /// The text a document was parsed from, by its source path.
+    pub fn source_text(&self, source: &str) -> Option<&str> {
+        self.sources.get(source).map(String::as_str)
     }
 }
 
@@ -334,6 +350,8 @@ pub struct Session {
     /// wrote, until a build of this session has pruned against them, and
     /// the files of builds with other output prefixes, never deleted.
     earlier: manifest::Earlier,
+    /// Whether builds render and write the output ([`BuildOptions::output`]).
+    output: bool,
     /// The files the last build's results depended on.
     dependencies: std::collections::BTreeSet<PathBuf>,
 }
@@ -375,6 +393,7 @@ impl Session {
             cache,
             earlier,
             outputs: HashMap::new(),
+            output: options.output,
             dependencies: std::collections::BTreeSet::new(),
             config,
         })
@@ -407,11 +426,10 @@ impl Session {
             &self.plugins.init().project.files,
             &self.plugins,
             self.cache.clone(),
-            &mut self.outputs,
-            &self.earlier,
+            self.output.then_some((&mut self.outputs, &self.earlier)),
         )
         .await;
-        if report.is_ok() {
+        if report.is_ok() && self.output {
             self.earlier.files.clear();
             manifest::write(
                 &self.root,
@@ -424,7 +442,9 @@ impl Session {
             && let Some(cache) = &self.cache
         {
             report.cached = cache.hits();
-            cache.prune();
+            if self.output {
+                cache.prune();
+            }
         }
         // Diagnostics plugins sent as notifications, during this build.
         let notified = self.plugins.take_diagnostics();
@@ -499,8 +519,9 @@ async fn run_pipeline(
     files: &[String],
     set: &Plugins,
     cache: Option<Arc<cache::Cache>>,
-    previous: &mut HashMap<String, blake3::Hash>,
-    earlier: &manifest::Earlier,
+    // The digests of the files the last build wrote, and the earlier
+    // manifest; `None` builds without output (see [`BuildOptions::output`]).
+    output: Option<(&mut HashMap<String, blake3::Hash>, &manifest::Earlier)>,
 ) -> Result<BuildReport, HostError> {
     let plugins = set.clients();
     let mut report = BuildReport::default();
@@ -598,6 +619,8 @@ async fn run_pipeline(
         }
     }
 
+    report.parsed = report.diagnostics.len();
+
     // Normalize: generated ids and link targets, the same for every parser.
     let problems = normalize::normalize(&mut documents);
     report.diagnostics.extend(problems);
@@ -625,6 +648,12 @@ async fn run_pipeline(
         let source = document.source.clone();
         add_diagnostics(&mut report, &source, missing);
     }
+
+    // A build without output (`lsdocs lint`) stops here: before render.
+    let Some((previous, earlier)) = output else {
+        report.documents = documents.len();
+        return Ok(report);
+    };
 
     // Where the build is written: every path below is final (relative to
     // the output directory), so under the whole output prefix unless a
@@ -997,7 +1026,10 @@ mod tests {
                 overrides: Vec::new(),
             }],
         };
-        let options = BuildOptions { cache: false };
+        let options = BuildOptions {
+            cache: false,
+            ..BuildOptions::default()
+        };
         let mut session = Session::start(config, &root, &builtins, &options)
             .await
             .unwrap();
@@ -1149,6 +1181,39 @@ mod tests {
             Plugin::new("txt", "0").parser(Txt).renderer(Txt)
         }
 
+        /// [`Txt`]'s parser alone, with no renderer.
+        pub fn txt_parser() -> Plugin {
+            Plugin::new("txt", "0").parser(Txt)
+        }
+
+        /// A `.txt` parser reporting one warning per document.
+        pub struct Warn;
+
+        impl Parser for Warn {
+            fn extensions(&self) -> Vec<String> {
+                vec!["txt".into()]
+            }
+            fn builtins(&self) -> Builtins {
+                Builtins::default()
+            }
+            async fn parse(&self, params: ParseParams, _: &Context) -> PluginResult<ParseResult> {
+                Ok(ParseResult {
+                    document: lsdocs_plugin_sdk::doctree::Document::new(params.source),
+                    diagnostics: vec![lsdocs_plugin_sdk::protocol::Diagnostic {
+                        severity: lsdocs_plugin_sdk::protocol::Severity::Warning,
+                        message: "parsed".into(),
+                        ..Default::default()
+                    }],
+                    ..ParseResult::default()
+                })
+            }
+        }
+
+        /// [`Warn`] with [`Txt`]'s renderer.
+        pub fn warn() -> Plugin {
+            Plugin::new("txt", "0").parser(Warn).renderer(Txt)
+        }
+
         /// Writes `inside` under the output prefix and `outside` next to
         /// it, after rendering.
         pub struct Versioned(pub Option<&'static str>, pub Option<&'static str>);
@@ -1223,9 +1288,17 @@ mod tests {
                 })
                 .collect(),
         };
-        build(&config, root, builtins, &BuildOptions { cache: false })
-            .await
-            .unwrap()
+        build(
+            &config,
+            root,
+            builtins,
+            &BuildOptions {
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .await
+        .unwrap()
     }
 
     fn temp_root(tag: &str) -> std::path::PathBuf {
@@ -1369,9 +1442,17 @@ mod tests {
                 })
                 .collect(),
         };
-        let report = build(&config, &root, &builtins, &BuildOptions { cache: false })
-            .await
-            .unwrap();
+        let report = build(
+            &config,
+            &root,
+            &builtins,
+            &BuildOptions {
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .await
+        .unwrap();
         (root, report)
     }
 
@@ -1508,7 +1589,10 @@ mod tests {
             config,
             &root,
             &Builtins::new(),
-            &BuildOptions { cache: false },
+            &BuildOptions {
+                cache: false,
+                ..BuildOptions::default()
+            },
         )
         .await;
         let _ = std::fs::remove_dir_all(&root);
@@ -1570,9 +1654,17 @@ mod tests {
         };
         let builtins = Builtins::new().with("txt", files::txt);
         let limit = std::time::Duration::from_secs(20);
-        let mut session = Session::start(config, &root, &builtins, &BuildOptions { cache: false })
-            .await
-            .unwrap();
+        let mut session = Session::start(
+            config,
+            &root,
+            &builtins,
+            &BuildOptions {
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .await
+        .unwrap();
 
         let first = tokio::time::timeout(limit, session.build()).await.unwrap();
         let error = first.unwrap_err().to_string();
@@ -1634,6 +1726,130 @@ mod tests {
         ] {
             assert!(!is_safe_output_path(bad), "{bad}");
         }
+    }
+
+    /// A config building `docs/` into `out/` with the given builtins.
+    fn config_of(names: &[&str]) -> Config {
+        Config {
+            name: None,
+            version: None,
+            title: None,
+            base_url: None,
+            source_dir: "docs".into(),
+            output_dir: "out".into(),
+            versioning: None,
+            plugins: names
+                .iter()
+                .map(|name| lsdocs_config::Plugin {
+                    name: (*name).into(),
+                    launch: lsdocs_config::Launch::Builtin {
+                        name: (*name).into(),
+                    },
+                    files: Vec::new(),
+                    overrides: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    /// `temp_root(tag)` with `docs/a.txt` and `docs/b.txt`.
+    fn txt_project(tag: &str) -> std::path::PathBuf {
+        let root = temp_root(tag);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.txt"), "a").unwrap();
+        std::fs::write(root.join("docs/b.txt"), "b").unwrap();
+        root
+    }
+
+    const NO_OUTPUT: BuildOptions = BuildOptions {
+        cache: false,
+        output: false,
+    };
+
+    #[tokio::test]
+    async fn no_output_writes_nothing() {
+        let root = txt_project("no-output");
+        let builtins = Builtins::new().with("txt", files::txt);
+        let report = build(&config_of(&["txt"]), &root, &builtins, &NO_OUTPUT)
+            .await
+            .unwrap();
+        assert!(report.written.is_empty(), "{:?}", report.written);
+        assert!(report.changed.is_empty(), "{:?}", report.changed);
+        assert!(!root.join("out").exists());
+        assert_eq!(report.documents, 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn no_output_needs_no_renderer() {
+        let root = txt_project("no-renderer");
+        let builtins = Builtins::new().with("txt", files::txt_parser);
+        let config = config_of(&["txt"]);
+        build(&config, &root, &builtins, &NO_OUTPUT).await.unwrap();
+        let full = BuildOptions {
+            cache: false,
+            ..BuildOptions::default()
+        };
+        let error = build(&config, &root, &builtins, &full).await.unwrap_err();
+        assert!(matches!(error, HostError::NoRenderer), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn parser_diagnostics_are_the_parse_stage_ones() {
+        let root = txt_project("parser-diagnostics");
+        std::fs::remove_file(root.join("docs/b.txt")).unwrap();
+        std::fs::write(root.join("docs/bad.txt"), [0xff, 0xfe]).unwrap();
+        let builtins = Builtins::new()
+            .with("txt", || files::warn().cacheable())
+            .with("v", || {
+                files::versioned("v", None, Some("versions.json"), false)
+            });
+        let config = config_of(&["txt", "v"]);
+        let mut session = Session::start(config, &root, &builtins, &BuildOptions::default())
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let report = session.build().await.unwrap();
+            let messages: Vec<_> = report
+                .parser_diagnostics()
+                .iter()
+                .map(|d| (d.source.as_deref(), d.message.as_str()))
+                .collect();
+            assert_eq!(
+                messages,
+                [
+                    (Some("a.txt"), "parsed"),
+                    (Some("bad.txt"), "file is not valid UTF-8")
+                ]
+            );
+            assert_eq!(report.diagnostics.len(), 3, "{:?}", report.diagnostics);
+        }
+        assert!(session.cache.as_ref().unwrap().hits() > 0);
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn lint_run_keeps_render_cache() {
+        let root = txt_project("keeps-render-cache");
+        let builtins = Builtins::new().with("txt", || files::txt().cacheable());
+        let config = config_of(&["txt"]);
+        let full = BuildOptions::default();
+        let report = build(&config, &root, &builtins, &full).await.unwrap();
+        assert_eq!(report.cached, 0);
+        let report = build(&config, &root, &builtins, &full).await.unwrap();
+        let cached = report.cached;
+        assert_eq!(cached, 4, "two parses and two renders");
+        let lint = BuildOptions {
+            output: false,
+            ..BuildOptions::default()
+        };
+        build(&config, &root, &builtins, &lint).await.unwrap();
+        let report = build(&config, &root, &builtins, &full).await.unwrap();
+        assert_eq!(report.cached, cached);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

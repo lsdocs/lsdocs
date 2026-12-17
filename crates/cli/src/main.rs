@@ -8,6 +8,7 @@ use lsdocs_config::{Config, Overrides, Versioning};
 use lsdocs_host::{BuildOptions, Builtins};
 mod diagnostics;
 mod keys;
+mod lint;
 mod log;
 mod serve;
 mod shapes;
@@ -63,6 +64,36 @@ enum Commands {
         /// What to build instead of the plain project.
         #[command(subcommand)]
         target: Option<BuildTarget>,
+    },
+    /// List the project's lint findings and parser problems, at their own
+    /// severity. Runs the build up to render; writes no output. Exits with
+    /// 1 when something at `--level` or above is listed, 2 when the build
+    /// fails.
+    Lint {
+        /// Files and directories whose findings are listed (and fixed).
+        /// Default: the whole project.
+        paths: Vec<PathBuf>,
+        /// Path to the config file. Paths in it are relative to its directory.
+        #[arg(short, long, default_value = "lsdocs.toml")]
+        config: PathBuf,
+        /// Override `build.source_dir`.
+        #[arg(long)]
+        source_dir: Option<String>,
+        /// Don't reuse or store results in the build cache.
+        #[arg(long)]
+        no_cache: bool,
+        /// Apply the safe fixes to the files, then list what is left. Each
+        /// pass of fixes builds the project again (up to render), until a
+        /// pass changes nothing or after 5 passes; when files changed, one
+        /// more build lists what is left.
+        #[arg(long)]
+        fix: bool,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = lint::Format::Text)]
+        format: lint::Format,
+        /// Exit with 1 when something at this severity or above is listed.
+        #[arg(long, value_enum, default_value_t = lint::Level::Warning)]
+        level: lint::Level,
     },
     /// List each collection's writers and readers and the shape each
     /// declared; builds nothing.
@@ -241,7 +272,10 @@ fn main() -> ExitCode {
                     base_url,
                     ..Overrides::default()
                 },
-                &BuildOptions { cache: !no_cache },
+                &BuildOptions {
+                    cache: !no_cache,
+                    ..BuildOptions::default()
+                },
             )),
         },
         Commands::Build {
@@ -267,9 +301,34 @@ fn main() -> ExitCode {
                     version,
                 },
                 versioning,
-                &BuildOptions { cache: !no_cache },
+                &BuildOptions {
+                    cache: !no_cache,
+                    ..BuildOptions::default()
+                },
                 fail_on_warning,
             ))
+        }
+        Commands::Lint {
+            paths,
+            config,
+            source_dir,
+            no_cache,
+            fix,
+            format,
+            level,
+        } => {
+            return runtime.block_on(lint::run(lint::Options {
+                config,
+                overrides: Overrides {
+                    source_dir,
+                    ..Overrides::default()
+                },
+                cache: !no_cache,
+                paths,
+                fix,
+                format,
+                level,
+            }));
         }
         Commands::Shapes { config, rust } => runtime.block_on(print_shapes(&config, rust)),
         Commands::Serve {
@@ -292,7 +351,10 @@ fn main() -> ExitCode {
                 &builtins(),
                 &serve::ServeOptions {
                     addr: (host, port).into(),
-                    build: BuildOptions { cache: !no_cache },
+                    build: BuildOptions {
+                        cache: !no_cache,
+                        ..BuildOptions::default()
+                    },
                 },
             ))
             .map(|()| ExitCode::SUCCESS),
@@ -369,7 +431,10 @@ async fn build(
 async fn print_shapes(config_path: &Path, rust: bool) -> Result<ExitCode, String> {
     let config = load_config(config_path, Overrides::default())?;
     let root = project_root(config_path);
-    let options = BuildOptions { cache: false };
+    let options = BuildOptions {
+        cache: false,
+        ..BuildOptions::default()
+    };
     let session = lsdocs_host::Session::start(config, &root, &builtins(), &options)
         .await
         .map_err(|e| e.to_string())?;
