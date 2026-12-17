@@ -8,6 +8,7 @@ use lsdocs_config::{Config, Overrides, Versioning};
 use lsdocs_host::{BuildOptions, Builtins};
 mod diagnostics;
 mod keys;
+mod lint;
 mod log;
 mod serve;
 mod shapes;
@@ -63,6 +64,30 @@ enum Commands {
         /// What to build instead of the plain project.
         #[command(subcommand)]
         target: Option<BuildTarget>,
+    },
+    /// List the project's lint findings and parser problems, at their own
+    /// severity. Runs the build up to render; writes no output. Exits with
+    /// 1 when something at `--level` or above is listed, 2 when the build
+    /// fails.
+    Lint {
+        /// Files and directories whose findings are listed (and fixed).
+        /// Default: the whole project.
+        paths: Vec<PathBuf>,
+        /// Path to the config file. Paths in it are relative to its directory.
+        #[arg(short, long, default_value = "lsdocs.toml")]
+        config: PathBuf,
+        /// Override `build.source_dir`.
+        #[arg(long)]
+        source_dir: Option<String>,
+        /// Don't reuse or store results in the build cache.
+        #[arg(long)]
+        no_cache: bool,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = lint::Format::Text)]
+        format: lint::Format,
+        /// Exit with 1 when something at this severity or above is listed.
+        #[arg(long, value_enum, default_value_t = lint::Level::Warning)]
+        level: lint::Level,
     },
     /// List each collection's writers and readers and the shape each
     /// declared; builds nothing.
@@ -276,6 +301,26 @@ fn main() -> ExitCode {
                 },
                 fail_on_warning,
             ))
+        }
+        Commands::Lint {
+            paths,
+            config,
+            source_dir,
+            no_cache,
+            format,
+            level,
+        } => {
+            return runtime.block_on(lint::run(lint::Options {
+                config,
+                overrides: Overrides {
+                    source_dir,
+                    ..Overrides::default()
+                },
+                cache: !no_cache,
+                paths,
+                format,
+                level,
+            }));
         }
         Commands::Shapes { config, rust } => runtime.block_on(print_shapes(&config, rust)),
         Commands::Serve {
