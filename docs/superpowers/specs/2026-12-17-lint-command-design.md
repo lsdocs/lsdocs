@@ -99,9 +99,11 @@ changes.
   the finding's own severity, not downgraded to info as the build does.
   Lines go to stdout, sorted by file, then position, then rule.
 - **JSON (`--format json`):** an array with one object per finding,
-  using the same field names as `rst-linter --format json`: file, line,
-  column, severity, rule, message, and fixes (each with message, edits
-  and `safe`).
+  exactly as `rst-linter --format json` writes it: `path`, `line` and
+  `column` (from 1, the column in characters), `severity`, `rule`,
+  `message`, and `fixes` (each with `message`, `safe` and `edits` as
+  `{start, end, text}` byte offsets). Author's call: one shape for both
+  tools' consumers.
 - A summary line goes to stderr at info ("12 findings in 4 files, 9
   fixable with --fix"), not shown with `-q`.
 
