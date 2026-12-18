@@ -1205,6 +1205,7 @@ dependencies = [
 name = "lsdocs-lsp"
 version = "0.1.0"
 dependencies = [
+ "lsdocs-protocol",
  "serde",
  "serde_json",
  "tokio",
