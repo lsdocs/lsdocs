@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lsdocs_lsp::transport::{Message, RequestId, read_message, write_message};
-use lsdocs_plugin_sdk::doctree::{Document, Span};
+use lsdocs_plugin_sdk::doctree::{Document, Link, LinkTarget, Node, Section, Span};
 use lsdocs_plugin_sdk::protocol::{
     Builtins as Syntax, ContentSyntax, Diagnostic, DirectiveSyntax, Fix, ParseParams, ParseResult,
     Severity, Stage, TextEdit,
 };
 use lsdocs_plugin_sdk::{
     Context, DocumentOutput, Hook, InspectDocument, Parser, Plugin, PluginResult, ProjectOutput,
-    RunProject,
+    Rewrite, RewriteDocument, RunProject,
 };
 use serde_json::{Value, json};
 use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf};
@@ -56,6 +56,7 @@ impl Parser for Todo {
             })
             .collect();
         let mut document = Document::new(params.source);
+        document.children = nodes(&text);
         if let Some(at) = text.find("[[") {
             document.metadata.insert("link_at".into(), json!(at));
         }
@@ -64,6 +65,62 @@ impl Parser for Todo {
             diagnostics,
             ..ParseResult::default()
         })
+    }
+}
+
+/// A section per `# id` line and a link per `<<label>>`, labels unresolved.
+fn nodes(text: &str) -> Vec<Node> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let span = Some(Span::new(at as u32, (at + line.len()) as u32));
+        if let Some(id) = line.strip_prefix("# ") {
+            out.push(Node::Section(Section {
+                span,
+                id: Some(id.trim().to_owned()),
+                ..Section::default()
+            }));
+        }
+        let mut rest = line;
+        while let (Some(open), Some(close)) = (rest.find("<<"), rest.find(">>")) {
+            let start = at + (line.len() - rest.len()) + open;
+            let label = &rest[open + 2..close];
+            out.push(Node::Link(Link {
+                span: Some(Span::new(start as u32, (start + label.len() + 4) as u32)),
+                target: Some(LinkTarget {
+                    label: Some(label.to_owned()),
+                    ..LinkTarget::default()
+                }),
+                ..Link::default()
+            }));
+            rest = &rest[close + 2..];
+        }
+        at += line.len();
+    }
+    out
+}
+
+/// Resolves link labels `doc#anchor` (`#anchor`: this document).
+struct Resolve;
+
+impl RewriteDocument for Resolve {
+    async fn run(
+        &self,
+        doc: &mut Document,
+        _: &mut DocumentOutput<Rewrite>,
+        _: &Context,
+    ) -> PluginResult<()> {
+        for node in &mut doc.children {
+            if let Node::Link(link) = node
+                && let Some(target) = &mut link.target
+                && let Some(label) = target.label.take()
+            {
+                let (document, anchor) = label.split_once('#').unwrap_or((&label, ""));
+                target.document = (!document.is_empty()).then(|| document.to_owned());
+                target.anchor = (!anchor.is_empty()).then(|| anchor.to_owned());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -123,6 +180,12 @@ impl RunProject for Gate {
 
 fn builtins() -> lsdocs_host::Builtins {
     lsdocs_host::Builtins::new()
+        .with("resolve", || {
+            Plugin::new("resolve", "0").hook(
+                Hook::document("resolve", Stage::Draft).writes_all_nodes(),
+                Resolve,
+            )
+        })
         .with("gate", || {
             Plugin::new("gate", "0").hook(Hook::project("gate", Stage::Draft), Gate)
         })
@@ -136,6 +199,7 @@ fn builtins() -> lsdocs_host::Builtins {
 }
 
 const CONFIG: &str = "[[plugins]]\nname = \"todo\"\nbuiltin = \"todo\"\n\n\
+                      [[plugins]]\nname = \"resolve\"\nbuiltin = \"resolve\"\n\n\
                       [[plugins]]\nname = \"links\"\nbuiltin = \"links\"\n";
 
 /// A fresh directory for test `name`.
@@ -638,5 +702,40 @@ async fn completion_during_a_build() {
     assert!(list.is_ok(), "completion answers during the build");
     assert_eq!(list.unwrap()["items"][0]["label"], "note");
     RELEASE.notify_one();
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn definition_across_documents() {
+    let root = dir("definition");
+    let a_text = "see <<b.txt#intro>> and <<nowhere>>\n";
+    project(
+        &root,
+        &[("a.txt", a_text), ("b.txt", "text\n# intro\nmore\n")],
+    );
+    let (a, b) = (root.join("docs/a.txt"), root.join("docs/b.txt"));
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, a_text).await;
+    let at = |character: u32| json!({"textDocument": {"uri": uri(&a)}, "position": {"line": 0, "character": character}});
+    // After the first build.
+    let mut found = Value::Null;
+    for _ in 0..100 {
+        found = client.request("textDocument/definition", at(8)).await;
+        if !found.is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(found["uri"], uri(&b), "{found}");
+    assert_eq!(found["range"]["start"], json!({"line": 1, "character": 0}));
+    // An unresolved label, and plain text.
+    assert_eq!(
+        client.request("textDocument/definition", at(28)).await,
+        Value::Null
+    );
+    assert_eq!(
+        client.request("textDocument/definition", at(1)).await,
+        Value::Null
+    );
     assert!(client.stop().await.is_ok());
 }

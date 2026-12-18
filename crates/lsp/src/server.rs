@@ -240,7 +240,7 @@ impl Server {
             }
             "textDocument/completion" => Ok(self.completion(params)),
             "textDocument/hover" => Ok(self.hover(params)),
-            "textDocument/definition" => Ok(Value::Null),
+            "textDocument/definition" => Ok(self.definition(params)),
             "textDocument/codeAction" => Ok(self.code_actions(params)),
             _ => Err(error(METHOD_NOT_FOUND, &format!("no method {method}"))),
         }
@@ -284,6 +284,55 @@ impl Server {
                 complete::hover(&syntax, &target)
             })
             .unwrap_or(Value::Null)
+    }
+
+    /// Where the cross-reference under the cursor points, from the last
+    /// build (positions are not mapped through edits since).
+    fn definition(&self, value: Value) -> Value {
+        let Some(p) = params::<types::DefinitionParams>(value) else {
+            return Value::Null;
+        };
+        let Some(doc) = self.docs.get(&p.text_document.uri) else {
+            return Value::Null;
+        };
+        let Some(project) = doc.project.map(|id| &self.projects[id]) else {
+            return Value::Null;
+        };
+        let Some(source) = project.source_of(&doc.path) else {
+            return Value::Null;
+        };
+        let index = LineIndex::new(&doc.text);
+        let Some(offset) = index.offset(&doc.text, p.position, self.encoding) else {
+            return Value::Null;
+        };
+        let tree = |source: &str| project.trees.iter().find(|t| t.source == source);
+        let Some(target) = tree(&source).and_then(|t| crate::definition::target_at(t, offset))
+        else {
+            return Value::Null;
+        };
+        let document = target.document.clone().unwrap_or(source);
+        let Some(target_tree) = tree(&document) else {
+            return Value::Null;
+        };
+        let span = target
+            .anchor
+            .as_deref()
+            .and_then(|a| crate::definition::anchor_span(target_tree, a));
+        let path = project.file_of(Some(&document));
+        let open = self.docs.iter().find(|(_, d)| d.path == path);
+        let text = match open {
+            Some((_, d)) => d.text.clone(),
+            None => std::fs::read_to_string(&path).unwrap_or_default(),
+        };
+        let index = LineIndex::new(&text);
+        let (start, end) = span.map_or((0, 0), |s| (s.start as usize, s.end as usize));
+        json!({
+            "uri": open.map_or_else(|| from_path(&path), |(uri, _)| uri.clone()),
+            "range": {
+                "start": index.position(&text, start, self.encoding),
+                "end": index.position(&text, end, self.encoding),
+            },
+        })
     }
 
     /// Code actions for an open document of a project.

@@ -7,6 +7,7 @@
 pub mod types;
 pub mod actions;
 pub mod complete;
+pub mod definition;
 pub mod diagnostics;
 pub mod text;
 pub mod transport;
