@@ -264,3 +264,39 @@ fn sigint_waits_for_the_command() {
     assert_eq!(rest, "after\n");
     assert_eq!(status.code(), Some(0));
 }
+
+/// Ctrl+C in a terminal reaches the whole process group: a plugin that
+/// does not handle it dies, and lsdocs exits quietly with 130 (128 +
+/// SIGINT), as a shell expects of an interrupted program.
+#[cfg(unix)]
+#[test]
+fn sigint_to_the_group_exits_130() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt;
+
+    let dir = project("sigint-group", &entry("test"));
+    let mut child = Command::new(LSDOCS)
+        .arg("echo-line")
+        .current_dir(&dir)
+        .env_remove("LSDOCS_LOG")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let group = format!("-{}", child.id());
+    let sent = Command::new("kill")
+        .args(["-INT", "--", &group])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(130), "{stderr}");
+    assert!(!stderr.contains("error"), "{stderr}");
+}
