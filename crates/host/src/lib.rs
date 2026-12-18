@@ -615,11 +615,27 @@ impl Session {
         Ok(report)
     }
 
-    /// Every directive and role the session's parsers and plugins declare, as
-    /// the parse stage passes them to parsers (descriptions included): a
-    /// snapshot, for completion and hover.
+    /// Every directive and role the session's parsers build in and its
+    /// plugins define (descriptions included; a definition replaces a
+    /// builtin of the same name): a snapshot, for completion and hover.
     pub fn syntax(&self) -> Arc<Syntax> {
-        Arc::new(self.plugins.syntax())
+        let mut syntax = self.plugins.syntax();
+        for client in self.plugins.clients() {
+            let Some(parse) = &client.capabilities().parse else {
+                continue;
+            };
+            for d in &parse.builtins.directives {
+                if syntax.directive(&d.name).is_none() {
+                    syntax.directives.push(d.clone());
+                }
+            }
+            for r in &parse.builtins.roles {
+                if !syntax.roles.iter().any(|known| known.name == r.name) {
+                    syntax.roles.push(r.clone());
+                }
+            }
+        }
+        Arc::new(syntax)
     }
 
     /// A parser for one document at a time that runs beside builds (see
@@ -2219,6 +2235,60 @@ mod tests {
         assert!(
             syntax.directives.iter().any(|d| d.name == "aside"),
             "{syntax:?}"
+        );
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A `.txt` parser building in a `note` directive.
+    struct Noting;
+
+    impl lsdocs_plugin_sdk::Parser for Noting {
+        fn extensions(&self) -> Vec<String> {
+            vec!["txt".into()]
+        }
+        fn builtins(&self) -> lsdocs_plugin_sdk::protocol::Builtins {
+            lsdocs_plugin_sdk::protocol::Builtins {
+                directives: vec![lsdocs_plugin_sdk::protocol::DirectiveSyntax {
+                    name: "note".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        }
+        async fn parse(
+            &self,
+            params: lsdocs_plugin_sdk::protocol::ParseParams,
+            _: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<lsdocs_plugin_sdk::protocol::ParseResult> {
+            Ok(lsdocs_plugin_sdk::protocol::ParseResult {
+                document: lsdocs_plugin_sdk::doctree::Document::new(params.source),
+                ..Default::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn syntax_snapshot_has_parser_builtins() {
+        let root = txt_project("syntax-builtins");
+        let builtins = Builtins::new()
+            .with("txt", || {
+                lsdocs_plugin_sdk::Plugin::new("txt", "0").parser(Noting)
+            })
+            .with("declares", declares);
+        let session = Session::start(
+            config_of(&["txt", "declares"]),
+            &root,
+            &builtins,
+            &NO_OUTPUT,
+        )
+        .await
+        .unwrap();
+        let syntax = session.syntax();
+        let names: Vec<_> = syntax.directives.iter().map(|d| d.name.as_str()).collect();
+        assert!(
+            names.contains(&"note") && names.contains(&"aside"),
+            "{names:?}"
         );
         session.stop().await;
         let _ = std::fs::remove_dir_all(&root);

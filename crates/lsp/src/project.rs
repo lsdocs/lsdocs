@@ -34,6 +34,8 @@ pub(crate) enum Report {
 /// A running session's handles the server uses directly.
 pub(crate) struct Live {
     pub parser: DocumentParser,
+    /// The declared syntax, as the session started.
+    pub syntax: std::sync::Arc<lsdocs_protocol::Syntax>,
     pub overlays: Overlays,
     /// The source directory (absolute, normalized).
     pub source_dir: PathBuf,
@@ -164,6 +166,7 @@ pub(crate) fn spawn(
                         Ok(started) => {
                             let live = Live {
                                 parser: started.parser(),
+                                syntax: started.syntax(),
                                 overlays: started.overlays(),
                                 source_dir,
                                 config_files: started

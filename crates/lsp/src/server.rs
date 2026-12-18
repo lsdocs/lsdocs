@@ -14,6 +14,7 @@ use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::ServerError;
+use crate::complete::{self, Markup};
 use crate::diagnostics::to_lsp;
 use crate::project::{self, Command, Project, Report};
 use crate::text::{Encoding, LineIndex, apply_change};
@@ -237,11 +238,52 @@ impl Server {
                 self.shutdown = true;
                 Ok(Value::Null)
             }
-            "textDocument/completion" => Ok(json!({"isIncomplete": false, "items": []})),
-            "textDocument/hover" | "textDocument/definition" => Ok(Value::Null),
+            "textDocument/completion" => Ok(self.completion(params)),
+            "textDocument/hover" => Ok(self.hover(params)),
+            "textDocument/definition" => Ok(Value::Null),
             "textDocument/codeAction" => Ok(self.code_actions(params)),
             _ => Err(error(METHOD_NOT_FOUND, &format!("no method {method}"))),
         }
+    }
+
+    /// An open document of a started project, the byte offset of a
+    /// position in it, and its project's declared syntax.
+    fn at(
+        &self,
+        uri: &str,
+        position: types::Position,
+    ) -> Option<(&Doc, usize, std::sync::Arc<lsdocs_protocol::Syntax>)> {
+        let doc = self.docs.get(uri)?;
+        let live = self.projects[doc.project?].live.as_ref()?;
+        let index = LineIndex::new(&doc.text);
+        let offset = index.offset(&doc.text, position, self.encoding)?;
+        Some((doc, offset, live.syntax.clone()))
+    }
+
+    /// Directive, role and option names where one starts.
+    fn completion(&self, value: Value) -> Value {
+        let items = params::<types::CompletionParams>(value)
+            .and_then(|p| {
+                let (doc, offset, syntax) = self.at(&p.text_document.uri, p.position)?;
+                let markup = Markup::of(&doc.path);
+                Some(complete::items(
+                    &syntax,
+                    &complete::context(&doc.text, offset, markup),
+                ))
+            })
+            .unwrap_or_default();
+        json!({"isIncomplete": false, "items": items})
+    }
+
+    /// What the directive or role under the cursor does.
+    fn hover(&self, value: Value) -> Value {
+        params::<types::HoverParams>(value)
+            .and_then(|p| {
+                let (doc, offset, syntax) = self.at(&p.text_document.uri, p.position)?;
+                let target = complete::target(&doc.text, offset, Markup::of(&doc.path))?;
+                complete::hover(&syntax, &target)
+            })
+            .unwrap_or(Value::Null)
     }
 
     /// Code actions for an open document of a project.

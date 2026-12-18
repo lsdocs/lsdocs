@@ -8,10 +8,12 @@ use std::time::Duration;
 use lsdocs_lsp::transport::{Message, RequestId, read_message, write_message};
 use lsdocs_plugin_sdk::doctree::{Document, Span};
 use lsdocs_plugin_sdk::protocol::{
-    Builtins as Syntax, Diagnostic, Fix, ParseParams, ParseResult, Severity, Stage, TextEdit,
+    Builtins as Syntax, ContentSyntax, Diagnostic, DirectiveSyntax, Fix, ParseParams, ParseResult,
+    Severity, Stage, TextEdit,
 };
 use lsdocs_plugin_sdk::{
-    Context, DocumentOutput, Hook, InspectDocument, Parser, Plugin, PluginResult,
+    Context, DocumentOutput, Hook, InspectDocument, Parser, Plugin, PluginResult, ProjectOutput,
+    RunProject,
 };
 use serde_json::{Value, json};
 use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf};
@@ -26,7 +28,15 @@ impl Parser for Todo {
         vec!["txt".into()]
     }
     fn builtins(&self) -> Syntax {
-        Syntax::default()
+        Syntax {
+            directives: vec![DirectiveSyntax {
+                name: "note".into(),
+                content: ContentSyntax::Blocks,
+                ..DirectiveSyntax::default()
+            }],
+            // JSON, so it reads on any protocol version.
+            roles: vec![serde_json::from_value(json!({"name": "kbd"})).unwrap()],
+        }
     }
     async fn parse(&self, params: ParseParams, _: &Context) -> PluginResult<ParseResult> {
         let text = params.text;
@@ -96,8 +106,26 @@ impl InspectDocument for Links {
     }
 }
 
+/// Signalled when [`Gate`] starts; releases it.
+static ENTERED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static RELEASE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Holds the build until [`RELEASE`].
+struct Gate;
+
+impl RunProject for Gate {
+    async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+        ENTERED.notify_one();
+        RELEASE.notified().await;
+        Ok(())
+    }
+}
+
 fn builtins() -> lsdocs_host::Builtins {
     lsdocs_host::Builtins::new()
+        .with("gate", || {
+            Plugin::new("gate", "0").hook(Hook::project("gate", Stage::Draft), Gate)
+        })
         .with("todo", || Plugin::new("todo", "0").parser(Todo))
         .with("links", || {
             Plugin::new("links", "0").hook(
@@ -529,5 +557,86 @@ async fn code_actions_from_fixes() {
         )
         .await;
     assert_eq!(only.as_array().unwrap().len(), 1);
+    assert!(client.stop().await.is_ok());
+}
+
+async fn complete(client: &mut Client, path: &Path, line: u32, character: u32) -> Value {
+    client
+        .request(
+            "textDocument/completion",
+            json!({"textDocument": {"uri": uri(path)}, "position": {"line": line, "character": character}}),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn completion_with_descriptions() {
+    let root = dir("completion");
+    project(&root, &[("a.txt", "x\n")]);
+    let a = root.join("docs/a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, "x\n").await;
+    client.published(&uri(&a), |_| true).await;
+    client
+        .change(&a, 2, json!([{"text": "x\n.. no\nsee :kb\n"}]))
+        .await;
+    let list = complete(&mut client, &a, 1, 5).await;
+    let note = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["label"] == "note")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(note["kind"], 3);
+    assert_eq!(
+        note["detail"],
+        "0 required, 0 optional argument(s); content: blocks"
+    );
+    let roles = complete(&mut client, &a, 2, 7).await;
+    assert_eq!(roles["items"][0]["label"], "kbd");
+    let none = complete(&mut client, &a, 0, 1).await;
+    assert_eq!(none["items"], json!([]));
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn hover_shows_description() {
+    let root = dir("hover");
+    project(&root, &[("a.txt", "x\n")]);
+    let a = root.join("docs/a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, ".. note:: hi\n").await;
+    client.published(&uri(&a), |_| true).await;
+    let hover = client
+        .request(
+            "textDocument/hover",
+            json!({"textDocument": {"uri": uri(&a)}, "position": {"line": 0, "character": 4}}),
+        )
+        .await;
+    let text = hover["contents"]["value"].as_str().unwrap_or_default();
+    assert!(text.starts_with("**note** (directive)"), "{hover}");
+    assert!(text.contains("content: blocks"), "{hover}");
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn completion_during_a_build() {
+    let root = dir("during-build");
+    project(&root, &[("a.txt", "x\n")]);
+    std::fs::write(
+        root.join("lsdocs.toml"),
+        format!("{CONFIG}\n[[plugins]]\nname = \"gate\"\nbuiltin = \"gate\"\n"),
+    )
+    .unwrap();
+    let a = root.join("docs/a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, ".. \n").await;
+    let entered = tokio::time::timeout(Duration::from_secs(20), ENTERED.notified()).await;
+    assert!(entered.is_ok(), "the build reaches the gate");
+    let list = tokio::time::timeout(Duration::from_secs(5), complete(&mut client, &a, 0, 3)).await;
+    assert!(list.is_ok(), "completion answers during the build");
+    assert_eq!(list.unwrap()["items"][0]["label"], "note");
+    RELEASE.notify_one();
     assert!(client.stop().await.is_ok());
 }
