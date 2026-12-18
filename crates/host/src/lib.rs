@@ -213,6 +213,10 @@ pub struct BuildReport {
     pub changed: Vec<String>,
     /// Problems reported by plugins, in the order they arrived.
     pub diagnostics: Vec<Diagnostic>,
+    /// For a build without output ([`BuildOptions::output`] false): every
+    /// document as it stands after the hooks that run before render (links
+    /// resolved, ...), for the language server. Empty for builds with output.
+    pub trees: Vec<lsdocs_protocol::doctree::Document>,
     /// Files results depend on besides the sources (included files, the
     /// code of generated API pages), for `lsdocs serve` to watch.
     pub dependencies: std::collections::BTreeSet<PathBuf>,
@@ -610,6 +614,13 @@ impl Session {
         Ok(report)
     }
 
+    /// Every directive and role the session's parsers and plugins declare, as
+    /// the parse stage passes them to parsers (descriptions included): a
+    /// snapshot, for completion and hover.
+    pub fn syntax(&self) -> Arc<Syntax> {
+        Arc::new(self.plugins.syntax())
+    }
+
     /// A parser for one document at a time that runs beside builds (see
     /// [`DocumentParser`]).
     pub fn parser(&self) -> DocumentParser {
@@ -807,6 +818,7 @@ async fn run_pipeline(
     // A build without output (`lsdocs lint`) stops here: before render.
     let Some((previous, earlier)) = output else {
         report.documents = documents.len();
+        report.trees = documents;
         return Ok(report);
     };
 
@@ -2122,6 +2134,91 @@ mod tests {
         GATE.1.notify_one();
         let (session, report) = build.await.unwrap();
         report.unwrap();
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    struct Clear;
+
+    impl lsdocs_plugin_sdk::RewriteDocument for Clear {
+        async fn run(
+            &self,
+            doc: &mut lsdocs_plugin_sdk::doctree::Document,
+            _: &mut lsdocs_plugin_sdk::DocumentOutput<lsdocs_plugin_sdk::Rewrite>,
+            _: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<()> {
+            doc.metadata.insert("hooked".into(), true.into());
+            Ok(())
+        }
+    }
+
+    fn clear() -> lsdocs_plugin_sdk::Plugin {
+        lsdocs_plugin_sdk::Plugin::new("clear", "0").hook(
+            lsdocs_plugin_sdk::Hook::document("clear", lsdocs_plugin_sdk::protocol::Stage::Draft)
+                .writes_metadata(&["hooked"])
+                .writes_all_nodes(),
+            Clear,
+        )
+    }
+
+    #[tokio::test]
+    async fn trees_after_hooks() {
+        let root = txt_project("trees");
+        let builtins = Builtins::new().with("txt", files::txt).with("clear", clear);
+        let mut session =
+            Session::start(config_of(&["txt", "clear"]), &root, &builtins, &NO_OUTPUT)
+                .await
+                .unwrap();
+        let parsed = session.parser().parse("a.txt", "a").await.unwrap().unwrap();
+        assert!(!parsed.document.metadata.contains_key("hooked"));
+        let report = session.build().await.unwrap();
+        let sources: Vec<_> = report.trees.iter().map(|d| d.source.as_str()).collect();
+        assert_eq!(sources, ["a.txt", "b.txt"]);
+        assert!(
+            report
+                .trees
+                .iter()
+                .all(|d| d.metadata.get("hooked") == Some(&true.into())),
+            "{:?}",
+            report.trees
+        );
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn declares() -> lsdocs_plugin_sdk::Plugin {
+        use lsdocs_plugin_sdk::protocol::{Defines, Definition, DirectiveSyntax};
+        lsdocs_plugin_sdk::Plugin::new("declares", "0").defines(|_| Defines {
+            directives: vec![Definition {
+                syntax: DirectiveSyntax {
+                    name: "aside".into(),
+                    ..DirectiveSyntax::default()
+                },
+                is_override: false,
+            }],
+            ..Defines::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn syntax_snapshot_has_declarations() {
+        let root = txt_project("syntax-snapshot");
+        let builtins = Builtins::new()
+            .with("txt", files::txt)
+            .with("declares", declares);
+        let session = Session::start(
+            config_of(&["txt", "declares"]),
+            &root,
+            &builtins,
+            &NO_OUTPUT,
+        )
+        .await
+        .unwrap();
+        let syntax = session.syntax();
+        assert!(
+            syntax.directives.iter().any(|d| d.name == "aside"),
+            "{syntax:?}"
+        );
         session.stop().await;
         let _ = std::fs::remove_dir_all(&root);
     }
