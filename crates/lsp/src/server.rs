@@ -239,9 +239,44 @@ impl Server {
             }
             "textDocument/completion" => Ok(json!({"isIncomplete": false, "items": []})),
             "textDocument/hover" | "textDocument/definition" => Ok(Value::Null),
-            "textDocument/codeAction" => Ok(json!([])),
+            "textDocument/codeAction" => Ok(self.code_actions(params)),
             _ => Err(error(METHOD_NOT_FOUND, &format!("no method {method}"))),
         }
+    }
+
+    /// Code actions for an open document of a project.
+    fn code_actions(&self, value: Value) -> Value {
+        let Some(p) = params::<types::CodeActionParams>(value) else {
+            return json!([]);
+        };
+        let uri = p.text_document.uri;
+        let Some((doc, id)) = self.docs.get(&uri).and_then(|d| Some((d, d.project?))) else {
+            return json!([]);
+        };
+        let diagnostics = self.projects[id]
+            .stored
+            .get(&doc.path)
+            .map(|s| s.published())
+            .unwrap_or_default();
+        let index = LineIndex::new(&doc.text);
+        let at = |pos| {
+            index
+                .offset(&doc.text, pos, self.encoding)
+                .unwrap_or(doc.text.len())
+        };
+        let range = at(p.range.start)..at(p.range.end);
+        let only: Option<Vec<String>> = p
+            .context
+            .only
+            .map(|kinds| kinds.into_iter().map(|k| k.0.into_owned()).collect());
+        Value::Array(crate::actions::actions(
+            &uri,
+            &doc.text,
+            &diagnostics,
+            range,
+            only.as_deref(),
+            self.encoding,
+        ))
     }
 
     fn initialize(&mut self, value: Value) -> Value {

@@ -8,7 +8,7 @@ use std::time::Duration;
 use lsdocs_lsp::transport::{Message, RequestId, read_message, write_message};
 use lsdocs_plugin_sdk::doctree::{Document, Span};
 use lsdocs_plugin_sdk::protocol::{
-    Builtins as Syntax, Diagnostic, ParseParams, ParseResult, Severity, Stage,
+    Builtins as Syntax, Diagnostic, Fix, ParseParams, ParseResult, Severity, Stage, TextEdit,
 };
 use lsdocs_plugin_sdk::{
     Context, DocumentOutput, Hook, InspectDocument, Parser, Plugin, PluginResult,
@@ -41,6 +41,7 @@ impl Parser for Todo {
                 code: Some("todo".into()),
                 span: Some(Span::new(i as u32, i as u32 + 4)),
                 lint: true,
+                fixes: fixes(&text, i),
                 ..Diagnostic::default()
             })
             .collect();
@@ -54,6 +55,27 @@ impl Parser for Todo {
             ..ParseResult::default()
         })
     }
+}
+
+/// A safe fix removing the `TODO` at `i`; one more, unsafe, for `TODO!`.
+fn fixes(text: &str, i: usize) -> Vec<Fix> {
+    let edit = |text: &str| TextEdit {
+        span: Span::new(i as u32, i as u32 + 4),
+        text: text.into(),
+    };
+    let mut fixes = vec![Fix {
+        message: "Remove it".into(),
+        edits: vec![edit("")],
+        safe: true,
+    }];
+    if text[i..].starts_with("TODO!") {
+        fixes.push(Fix {
+            message: "Make it DONE".into(),
+            edits: vec![edit("DONE")],
+            safe: false,
+        });
+    }
+    fixes
 }
 
 /// Reports a `broken-link` at metadata `link_at`, in the build.
@@ -454,5 +476,58 @@ async fn two_projects() {
             assert_eq!(params["diagnostics"], json!([]));
         }
     }
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn code_actions_from_fixes() {
+    let root = dir("actions");
+    project(&root, &[("a.txt", "x\n")]);
+    let a = root.join("docs/a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, "TODO a TODO!\n").await;
+    client.published(&uri(&a), |l| l.len() == 2).await;
+    let actions = client
+        .request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": {"uri": uri(&a)},
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 12}},
+                "context": {"diagnostics": []},
+            }),
+        )
+        .await;
+    let actions = actions.as_array().unwrap();
+    let quick: Vec<&str> = actions
+        .iter()
+        .filter(|a| a["kind"] == "quickfix")
+        .map(|a| a["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(quick, ["Remove it", "Remove it", "Make it DONE"]);
+    let first = actions.iter().find(|a| a["kind"] == "quickfix").unwrap();
+    assert_eq!(first["diagnostics"][0]["code"], "todo");
+    let all: Vec<&Value> = actions
+        .iter()
+        .filter(|a| a["kind"] == "source.fixAll.lsdocs")
+        .collect();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0]["title"], "Fix all safe lint problems");
+    let range = |s: u32, e: u32| json!({"start": {"line": 0, "character": s}, "end": {"line": 0, "character": e}});
+    assert_eq!(
+        all[0]["edit"]["changes"][uri(&a)],
+        json!([{"range": range(0, 4), "newText": ""}, {"range": range(7, 11), "newText": ""}])
+    );
+    // Asked for fix-all only.
+    let only = client
+        .request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": {"uri": uri(&a)},
+                "range": range(0, 0),
+                "context": {"diagnostics": [], "only": ["source.fixAll"]},
+            }),
+        )
+        .await;
+    assert_eq!(only.as_array().unwrap().len(), 1);
     assert!(client.stop().await.is_ok());
 }

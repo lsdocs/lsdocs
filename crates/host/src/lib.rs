@@ -59,6 +59,7 @@ use lsdocs_protocol::{
 
 mod cache;
 mod entries;
+pub mod fix;
 mod manifest;
 mod normalize;
 mod schedule;

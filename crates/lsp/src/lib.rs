@@ -5,6 +5,7 @@
 
 #[rustfmt::skip]
 pub mod types;
+pub mod actions;
 pub mod diagnostics;
 pub mod text;
 pub mod transport;
