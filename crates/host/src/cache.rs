@@ -56,6 +56,12 @@ pub(crate) struct Cache {
     memory: Mutex<HashMap<String, Arc<Vec<u8>>>>,
     /// Keys read or written by the current build.
     used: Mutex<HashSet<String>>,
+    /// Sources whose text is an overlay (editor text) in the current build.
+    volatile_sources: Mutex<HashSet<String>>,
+    /// Keys of results derived from overlay text: kept in memory only.
+    volatile_keys: Mutex<HashSet<String>>,
+    /// The key of each source's last one-document parse (memory only).
+    remembered: Mutex<HashMap<String, String>>,
     hits: AtomicUsize,
 }
 
@@ -72,6 +78,9 @@ impl Cache {
             settings: serde_json::to_vec(&(&project, &init.site)).unwrap_or_default(),
             memory: Mutex::default(),
             used: Mutex::default(),
+            volatile_sources: Mutex::default(),
+            volatile_keys: Mutex::default(),
+            remembered: Mutex::default(),
             hits: AtomicUsize::new(0),
         }
     }
@@ -119,6 +128,10 @@ impl Cache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.volatile_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.hits.store(0, Ordering::Relaxed);
     }
 
@@ -159,6 +172,70 @@ impl Cache {
     /// on. Failing to write only costs a cache miss next time, so errors
     /// are logged, not returned.
     pub fn put<T: Serialize>(&self, key: &str, value: &T, dependencies: &[String]) {
+        let persist = !self
+            .volatile_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(key);
+        self.store(key, value, dependencies, persist);
+    }
+
+    /// Stores `value`, a one-document parse of `source`, under `key` in
+    /// memory only, as [`Cache::put`] does for results derived from overlay
+    /// text. It replaces the source's last one: only the latest text is
+    /// worth keeping while typing.
+    pub fn remember<T: Serialize>(
+        &self,
+        source: &str,
+        key: &str,
+        value: &T,
+        dependencies: &[String],
+    ) {
+        let last = self
+            .remembered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(source.to_owned(), key.to_owned());
+        if let Some(last) = last.filter(|last| last != key) {
+            self.memory
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&last);
+        }
+        self.store(key, value, dependencies, false);
+    }
+
+    /// Which sources are overlays in this build (see [`Cache::put`]).
+    pub fn set_volatile(&self, sources: HashSet<String>) {
+        *self
+            .volatile_sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = sources;
+    }
+
+    /// Whether `source` is an overlay in this build; `None` asks whether
+    /// any is (results of project hooks may derive from any document).
+    pub fn is_volatile(&self, source: Option<&str>) -> bool {
+        let sources = self
+            .volatile_sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match source {
+            Some(source) => sources.contains(source),
+            None => !sources.is_empty(),
+        }
+    }
+
+    /// Marks `key` as derived from overlay text: [`Cache::put`] keeps it in
+    /// memory only.
+    pub fn mark_volatile(&self, key: &str) {
+        self.volatile_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_owned());
+    }
+
+    fn store<T: Serialize>(&self, key: &str, value: &T, dependencies: &[String], persist: bool) {
         self.mark(key);
         let entry = EntryRef {
             files: dependencies
@@ -175,6 +252,9 @@ impl Cache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key.to_owned(), bytes.clone());
+        if !persist {
+            return;
+        }
         let result = (|| -> std::io::Result<()> {
             std::fs::create_dir_all(&self.dir)?;
             // Write then rename, so a reader never sees a partial entry.
@@ -187,18 +267,34 @@ impl Cache {
         }
     }
 
+    /// How many entries are in memory.
+    #[cfg(test)]
+    pub fn memory_len(&self) -> usize {
+        self.memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
     /// How many results came from the cache.
     pub fn hits(&self) -> usize {
         self.hits.load(Ordering::Relaxed)
     }
 
-    /// Deletes the entries this build did not use, from memory and disk.
-    pub fn prune(&self) {
+    /// Drops from memory the entries this build did not use (those on disk
+    /// stay there).
+    pub fn prune_memory(&self) {
         let used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         self.memory
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|key, _| used.contains(key));
+    }
+
+    /// Deletes the entries this build did not use, from memory and disk.
+    pub fn prune(&self) {
+        self.prune_memory();
+        let used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
@@ -232,7 +328,11 @@ pub(crate) fn document_key(
     let cache = cache.as_ref()?;
     plugin.capabilities().cache.as_ref()?;
     let bytes = msgpack::encode(document).ok()?;
-    cache.key(plugin, phase, &[&bytes, extra])
+    let key = cache.key(plugin, phase, &[&bytes, extra])?;
+    if cache.is_volatile(Some(&document.source)) {
+        cache.mark_volatile(&key);
+    }
+    Some(key)
 }
 
 /// The cached result for `key`, if any.

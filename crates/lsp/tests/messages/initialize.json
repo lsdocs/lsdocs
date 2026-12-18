@@ -1,0 +1,25 @@
+{
+  "processId": 4242,
+  "clientInfo": { "name": "Visual Studio Code", "version": "1.96.0" },
+  "locale": "en",
+  "rootPath": "/home/u/docs",
+  "rootUri": "file:///home/u/docs",
+  "capabilities": {
+    "workspace": {
+      "didChangeWatchedFiles": { "dynamicRegistration": true, "relativePatternSupport": true },
+      "workspaceFolders": true
+    },
+    "textDocument": {
+      "synchronization": { "dynamicRegistration": true, "willSave": true, "didSave": true },
+      "completion": {
+        "completionItem": { "snippetSupport": true, "documentationFormat": ["markdown", "plaintext"] },
+        "contextSupport": true
+      },
+      "hover": { "contentFormat": ["markdown", "plaintext"] },
+      "publishDiagnostics": { "relatedInformation": true, "versionSupport": false }
+    },
+    "general": { "positionEncodings": ["utf-16"] }
+  },
+  "trace": "off",
+  "workspaceFolders": [{ "uri": "file:///home/u/docs", "name": "docs" }]
+}

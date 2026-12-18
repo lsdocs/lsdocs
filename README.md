@@ -11,7 +11,7 @@ plugin), but what it outputs is up to the renderer: a render plugin can
 produce other formats, such as LaTeX or PDF.
 
 This repository holds the host and the `lsdocs` command line tool
-(`build`, `lint`, `serve`, `init`, `shapes`); the protocol, the SDKs, the parsers and the
+(`build`, `lint`, `serve`, `lsp`, `init`, `shapes`); the protocol, the SDKs, the parsers and the
 other plugins are the organization's other repositories
 (https://github.com/lsdocs; the map is in ROADMAP.md, "The split").
 Documentation: https://lsdocs.github.io.
@@ -29,6 +29,15 @@ problems); it runs the build up to rendering and writes no output.
 `--fix` applies the safe fixes, `--format json` prints JSON, and it
 exits with 1 when something at `--level` (default `warning`) or above
 is listed, 2 when the build fails.
+
+`lsdocs lsp` is a language server (LSP 3.17 over stdio) for editors: for
+the project (the nearest `lsdocs.toml`) of each open document, it shows
+parser problems and lint findings as you type and the build's problems
+(broken links) on save, offers lint fixes as code actions (one by one,
+or all safe ones), completes directive, role and option names, shows
+what a directive or role does on hover, and goes to the target of a
+cross-reference. It logs to stderr, and warnings and errors also to the
+editor.
 
 `lsdocs build --graph` prints the order the plugins' hooks run in, and
 `lsdocs shapes` each collection's writers and readers with the shape each
@@ -61,6 +70,17 @@ them (`--no-default-features`) lsdocs builds with none.
   terminal; otherwise Ctrl+C stops it, as before. Progress is logged one
   line per phase (`start`, `parse`, `transform`, `render`, `write`), not
   per document (`-vv` logs each document).
+- `lsdocs lsp` gives the editor's unsaved text to the host only: a plugin
+  that reads files itself (parser-rst's `include`) sees the saved file.
+- In `lsdocs lsp`, a new file joins its project when it is first saved,
+  and go to definition is as fresh as the last save (positions are not
+  mapped through edits since).
+- In `lsdocs lsp`, a document opened before its `lsdocs.toml` exists
+  stays outside any project until it is opened again.
+- `lsdocs lsp` answers requests in order and ignores `$/cancelRequest`.
+  Without the editor watching files for it, it checks the config files
+  itself every second; when the editor watches them, paths are sent as
+  glob patterns unescaped (a `[`, `{` or `*` in a path is read as one).
 
 ## TODO
 

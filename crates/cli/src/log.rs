@@ -22,6 +22,9 @@ pub struct Verbosity {
     pub trace_rpc: bool,
     /// The level when neither `-v` nor `-q` is given.
     pub default: &'static str,
+    /// Also send log events at info and above to the language server's
+    /// client (`lsdocs lsp`).
+    pub client_log: bool,
 }
 
 /// Swaps the filter at run time.
@@ -50,6 +53,7 @@ pub fn init(verbosity: Verbosity) {
     if tracing_subscriber::registry()
         .with(layer)
         .with(fmt)
+        .with(verbosity.client_log.then(lsdocs_lsp::log_layer))
         .try_init()
         .is_ok()
     {
@@ -112,6 +116,7 @@ mod tests {
             quiet,
             trace_rpc: false,
             default: "info",
+            client_log: false,
         }
     }
 

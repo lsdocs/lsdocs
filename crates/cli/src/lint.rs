@@ -120,7 +120,7 @@ async fn passes(
             let Some(text) = report.source_text(source) else {
                 continue;
             };
-            let (new, applied) = apply(text, &fixes);
+            let (new, applied) = lsdocs_host::fix::apply(text, &fixes);
             if applied == 0 {
                 continue;
             }
@@ -161,47 +161,6 @@ pub(crate) fn fixes_by_file<'a>(
         }
     }
     out
-}
-
-/// `text` with `fixes` applied, in order, skipping any fix that overlaps
-/// one applied before it or has an edit off the text (past its end, or
-/// inside a character), and the number of fixes applied.
-pub(crate) fn apply(text: &str, fixes: &[&Fix]) -> (String, usize) {
-    let mut taken: Vec<(usize, usize, &str)> = Vec::new();
-    let mut applied = 0;
-    for fix in fixes {
-        let edits: Vec<(usize, usize, &str)> = fix
-            .edits
-            .iter()
-            .map(|e| (e.span.start as usize, e.span.end as usize, e.text.as_str()))
-            .collect();
-        let fits = edits.iter().enumerate().all(|(i, &(start, end, _))| {
-            start <= end
-                && end <= text.len()
-                && text.is_char_boundary(start)
-                && text.is_char_boundary(end)
-                && !taken
-                    .iter()
-                    .chain(&edits[..i])
-                    .any(|&(s, e, _)| overlaps((start, end), (s, e)))
-        });
-        if fits {
-            taken.extend(edits);
-            applied += 1;
-        }
-    }
-    taken.sort_by_key(|&(start, end, _)| (start, end));
-    let mut out = text.to_owned();
-    for &(start, end, new) in taken.iter().rev() {
-        out.replace_range(start..end, new);
-    }
-    (out, applied)
-}
-
-/// Whether two byte ranges share a byte, or start at the same place (two
-/// insertions there would be applied in no defined order).
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 == b.0 || (a.0 < b.1 && b.0 < a.1)
 }
 
 /// What [`write_fixed`] did.
@@ -432,37 +391,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn apply_skips_overlaps() {
-        let (a, b, c) = (fix(1, 3, "X"), fix(2, 4, "Y"), fix(4, 5, ""));
-        assert_eq!(apply("abcdef", &[&a, &b, &c]), ("aXdf".to_owned(), 2));
-    }
-
-    #[test]
-    fn apply_skips_edits_off_the_text() {
-        let (a, b) = (fix(4, 9, ""), fix(1, 2, "")); // past the end
-        assert_eq!(apply("abcd", &[&a, &b]), ("acd".to_owned(), 1));
-        let c = fix(1, 2, ""); // inside a two-byte character
-        assert_eq!(apply("\u{e9}x", &[&c]), ("\u{e9}x".to_owned(), 0));
-    }
-
     fn temp(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("lsdocs-lint-unit-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("a.rst")
-    }
-
-    #[test]
-    fn apply_skips_a_fix_whose_own_edits_overlap() {
-        let mut both = fix(1, 3, "X");
-        both.edits.push(TextEdit {
-            span: Span::new(2, 4),
-            text: "Y".into(),
-        });
-        let after = fix(5, 6, "");
-        assert_eq!(apply("abcdef", &[&both, &after]), ("abcde".to_owned(), 1));
     }
 
     #[test]

@@ -357,7 +357,10 @@ mod tests {
 
     fn role(name: &str) -> Definition<RoleSyntax> {
         Definition {
-            syntax: RoleSyntax { name: name.into() },
+            syntax: RoleSyntax {
+                name: name.into(),
+                ..RoleSyntax::default()
+            },
             is_override: false,
         }
     }
@@ -390,7 +393,10 @@ mod tests {
                 .collect(),
             roles: roles
                 .iter()
-                .map(|&name| RoleSyntax { name: name.into() })
+                .map(|&name| RoleSyntax {
+                    name: name.into(),
+                    ..RoleSyntax::default()
+                })
                 .collect(),
         }
     }

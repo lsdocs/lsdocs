@@ -1,0 +1,28 @@
+[package]
+name = "lsdocs-lsp"
+description = "The lsdocs language server."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# The generator (crates/lsp-gen) reads the model; the crate needs only
+# src/types.rs.
+exclude = ["metaModel.json"]
+
+[lints]
+workspace = true
+
+[dependencies]
+lsdocs-config.workspace = true
+lsdocs-host.workspace = true
+lsdocs-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tokio = { workspace = true, features = ["io-util", "io-std", "rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+lsdocs-plugin-sdk.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

@@ -1,0 +1,13 @@
+{
+  "uri": "file:///home/u/docs/index.rst",
+  "version": 7,
+  "diagnostics": [
+    {
+      "range": { "start": { "line": 3, "character": 0 }, "end": { "line": 3, "character": 4 } },
+      "severity": 2,
+      "code": "trailing-whitespace",
+      "source": "lsdocs",
+      "message": "trailing whitespace"
+    }
+  ]
+}
