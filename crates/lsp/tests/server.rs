@@ -1,0 +1,458 @@
+//! Drives the server over an in-memory pipe, with test plugins compiled in
+//! as builtins.
+#![allow(clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use lsdocs_lsp::transport::{Message, RequestId, read_message, write_message};
+use lsdocs_plugin_sdk::doctree::{Document, Span};
+use lsdocs_plugin_sdk::protocol::{
+    Builtins as Syntax, Diagnostic, ParseParams, ParseResult, Severity, Stage,
+};
+use lsdocs_plugin_sdk::{
+    Context, DocumentOutput, Hook, InspectDocument, Parser, Plugin, PluginResult,
+};
+use serde_json::{Value, json};
+use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf};
+use tokio::task::JoinHandle;
+
+/// Reports a `todo` lint finding on each `TODO`; records where `[[` is in
+/// metadata `link_at`; sleeps on `SLOW`.
+struct Todo;
+
+impl Parser for Todo {
+    fn extensions(&self) -> Vec<String> {
+        vec!["txt".into()]
+    }
+    fn builtins(&self) -> Syntax {
+        Syntax::default()
+    }
+    async fn parse(&self, params: ParseParams, _: &Context) -> PluginResult<ParseResult> {
+        let text = params.text;
+        if text.contains("SLOW") {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        let diagnostics = text
+            .match_indices("TODO")
+            .map(|(i, _)| Diagnostic {
+                severity: Severity::Warning,
+                message: "todo left".into(),
+                code: Some("todo".into()),
+                span: Some(Span::new(i as u32, i as u32 + 4)),
+                lint: true,
+                ..Diagnostic::default()
+            })
+            .collect();
+        let mut document = Document::new(params.source);
+        if let Some(at) = text.find("[[") {
+            document.metadata.insert("link_at".into(), json!(at));
+        }
+        Ok(ParseResult {
+            document,
+            diagnostics,
+            ..ParseResult::default()
+        })
+    }
+}
+
+/// Reports a `broken-link` at metadata `link_at`, in the build.
+struct Links;
+
+impl InspectDocument for Links {
+    async fn run(&self, doc: &Document, out: &mut DocumentOutput, _: &Context) -> PluginResult<()> {
+        if let Some(at) = doc.metadata.get("link_at").and_then(Value::as_u64) {
+            out.diagnostic(Diagnostic {
+                severity: Severity::Warning,
+                message: "broken link".into(),
+                code: Some("broken-link".into()),
+                span: Some(Span::new(at as u32, at as u32 + 5)),
+                ..Diagnostic::default()
+            });
+        }
+        Ok(())
+    }
+}
+
+fn builtins() -> lsdocs_host::Builtins {
+    lsdocs_host::Builtins::new()
+        .with("todo", || Plugin::new("todo", "0").parser(Todo))
+        .with("links", || {
+            Plugin::new("links", "0").hook(
+                Hook::document("links", Stage::Draft).reads_metadata(&["link_at"]),
+                Links,
+            )
+        })
+}
+
+const CONFIG: &str = "[[plugins]]\nname = \"todo\"\nbuiltin = \"todo\"\n\n\
+                      [[plugins]]\nname = \"links\"\nbuiltin = \"links\"\n";
+
+/// A fresh directory for test `name`.
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lsdocs-lsp-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A project at `root`, with `files` under `docs/`.
+fn project(root: &Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("lsdocs.toml"), CONFIG).unwrap();
+    for (name, text) in files {
+        std::fs::write(root.join("docs").join(name), text).unwrap();
+    }
+}
+
+fn uri(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let path = path.trim_start_matches('/');
+    format!("file:///{}", path.replace(' ', "%20"))
+}
+
+struct Client {
+    reader: BufReader<ReadHalf<DuplexStream>>,
+    writer: WriteHalf<DuplexStream>,
+    server: JoinHandle<Result<(), lsdocs_lsp::ServerError>>,
+    next_id: i64,
+    /// Notifications read while waiting for something else.
+    pending: Vec<(String, Value)>,
+}
+
+impl Client {
+    async fn start(root: &Path, capabilities: Value) -> (Self, Value) {
+        let (client, server) = tokio::io::duplex(1 << 20);
+        let (server_read, server_write) = tokio::io::split(server);
+        let server = tokio::spawn(lsdocs_lsp::run(server_read, server_write, builtins()));
+        let (read, writer) = tokio::io::split(client);
+        let mut client = Self {
+            reader: BufReader::new(read),
+            writer,
+            server,
+            next_id: 0,
+            pending: Vec::new(),
+        };
+        let result = client
+            .request(
+                "initialize",
+                json!({
+                    "processId": null,
+                    "rootUri": uri(root),
+                    "capabilities": capabilities,
+                    "workspaceFolders": [{"uri": uri(root), "name": "ws"}],
+                }),
+            )
+            .await;
+        client.notify("initialized", json!({})).await;
+        (client, result)
+    }
+
+    async fn notify(&mut self, method: &str, params: Value) {
+        let message = Message::Notification {
+            method: method.into(),
+            params,
+        };
+        write_message(&mut self.writer, &message).await.unwrap();
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = RequestId::Int(self.next_id);
+        let message = Message::Request {
+            id: id.clone(),
+            method: method.into(),
+            params,
+        };
+        write_message(&mut self.writer, &message).await.unwrap();
+        loop {
+            match self.read().await {
+                Message::Response {
+                    id: got,
+                    result,
+                    error,
+                } if got == id => {
+                    assert!(error.is_none(), "{method}: {error:?}");
+                    return result.unwrap_or(Value::Null);
+                }
+                Message::Notification { method, params } => self.pending.push((method, params)),
+                Message::Request { id, .. } => self.answer(id).await,
+                Message::Response { .. } => {}
+            }
+        }
+    }
+
+    async fn answer(&mut self, id: RequestId) {
+        let message = Message::Response {
+            id,
+            result: Some(Value::Null),
+            error: None,
+        };
+        write_message(&mut self.writer, &message).await.unwrap();
+    }
+
+    async fn read(&mut self) -> Message {
+        let read =
+            tokio::time::timeout(Duration::from_secs(20), read_message(&mut self.reader)).await;
+        assert!(read.is_ok(), "the server answers");
+        read.unwrap().unwrap().unwrap()
+    }
+
+    /// The next notification `method` (from those read already first),
+    /// or `None` after `wait`.
+    async fn notification(&mut self, method: &str, wait: Duration) -> Option<Value> {
+        if let Some(i) = self.pending.iter().position(|(m, _)| m == method) {
+            return Some(self.pending.remove(i).1);
+        }
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let message = tokio::time::timeout_at(deadline, read_message(&mut self.reader)).await;
+            match message.ok()?.unwrap().unwrap() {
+                Message::Notification { method: m, params } if m == method => return Some(params),
+                Message::Notification { method, params } => self.pending.push((method, params)),
+                Message::Request { id, .. } => self.answer(id).await,
+                Message::Response { .. } => {}
+            }
+        }
+    }
+
+    /// Waits for a `publishDiagnostics` for `uri` whose diagnostics pass
+    /// `check`; publishes for other files are kept.
+    async fn published(&mut self, uri: &str, check: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let mut others = Vec::new();
+        let found = loop {
+            let params = self
+                .notification("textDocument/publishDiagnostics", Duration::from_secs(20))
+                .await;
+            assert!(params.is_some(), "no publish for {uri} passing the check");
+            let params = params.unwrap();
+            let list = params["diagnostics"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if params["uri"] == uri && check(&list) {
+                break list;
+            }
+            others.push(params);
+        };
+        // Keep what was skipped for later waits, in order.
+        let rest = std::mem::take(&mut self.pending);
+        self.pending = others
+            .into_iter()
+            .map(|p| ("textDocument/publishDiagnostics".to_owned(), p))
+            .chain(rest)
+            .collect();
+        found
+    }
+
+    async fn open(&mut self, path: &Path, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri(path), "languageId": "plaintext", "version": 1, "text": text}}),
+        )
+        .await;
+    }
+
+    async fn change(&mut self, path: &Path, version: i32, changes: Value) {
+        self.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": uri(path), "version": version}, "contentChanges": changes}),
+        )
+        .await;
+    }
+
+    async fn stop(mut self) -> Result<(), lsdocs_lsp::ServerError> {
+        assert_eq!(self.request("shutdown", Value::Null).await, Value::Null);
+        self.notify("exit", Value::Null).await;
+        tokio::time::timeout(Duration::from_secs(20), self.server)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+fn codes(list: &[Value]) -> Vec<&str> {
+    list.iter().filter_map(|d| d["code"].as_str()).collect()
+}
+
+#[tokio::test]
+async fn lifecycle() {
+    let root = dir("lifecycle");
+    let (client, result) = Client::start(&root, json!({})).await;
+    let caps = &result["capabilities"];
+    assert_eq!(caps["positionEncoding"], "utf-16");
+    assert_eq!(caps["textDocumentSync"]["change"], 2);
+    assert_eq!(caps["textDocumentSync"]["openClose"], true);
+    assert!(caps["textDocumentSync"]["save"].is_object());
+    assert_eq!(
+        caps["completionProvider"]["triggerCharacters"],
+        json!([".", " ", ":", "{"])
+    );
+    assert_eq!(caps["hoverProvider"], true);
+    assert_eq!(caps["definitionProvider"], true);
+    assert_eq!(
+        caps["codeActionProvider"]["codeActionKinds"],
+        json!(["quickfix", "source.fixAll.lsdocs"])
+    );
+    assert!(client.stop().await.is_ok());
+
+    let (client, result) = Client::start(
+        &root,
+        json!({"general": {"positionEncodings": ["utf-8", "utf-16"]}}),
+    )
+    .await;
+    assert_eq!(result["capabilities"]["positionEncoding"], "utf-8");
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn typing_publishes_parse_diagnostics() {
+    let root = dir("typing");
+    project(&root, &[("a.txt", "a TODO\n")]);
+    let a = root.join("docs/a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, "a TODO\n").await;
+    let list = client.published(&uri(&a), |l| codes(l) == ["todo"]).await;
+    assert_eq!(
+        list[0]["range"]["start"],
+        json!({"line": 0, "character": 2})
+    );
+    assert_eq!(list[0]["source"], "lsdocs");
+    client.change(&a, 2, json!([{"text": "done\n"}])).await;
+    client.published(&uri(&a), <[Value]>::is_empty).await;
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn save_publishes_build_diagnostics() {
+    let root = dir("save");
+    project(&root, &[("a.txt", "one\n[[x]]\n")]);
+    let a = root.join("docs/a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, "one\n[[x]]\n").await;
+    client
+        .notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": uri(&a)}}),
+        )
+        .await;
+    let list = client
+        .published(&uri(&a), |l| codes(l) == ["broken-link"])
+        .await;
+    assert_eq!(
+        list[0]["range"]["start"],
+        json!({"line": 1, "character": 0})
+    );
+    // Typing above it moves it down a line.
+    let edit = json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "text": "new\n"}]);
+    client.change(&a, 2, edit).await;
+    let list = client
+        .published(&uri(&a), |l| {
+            codes(l) == ["broken-link"] && l[0]["range"]["start"]["line"] == 2
+        })
+        .await;
+    assert_eq!(list[0]["range"]["end"], json!({"line": 2, "character": 5}));
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn no_project_is_quiet() {
+    let root = dir("none");
+    std::fs::write(root.join("a.txt"), "TODO").unwrap();
+    let a = root.join("a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, "TODO").await;
+    let list = client
+        .request(
+            "textDocument/completion",
+            json!({"textDocument": {"uri": uri(&a)}, "position": {"line": 0, "character": 0}}),
+        )
+        .await;
+    assert_eq!(list["items"], json!([]));
+    let published = client
+        .notification(
+            "textDocument/publishDiagnostics",
+            Duration::from_millis(800),
+        )
+        .await;
+    assert!(published.is_none(), "{published:?}");
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn bad_config_is_reported() {
+    let root = dir("bad-config");
+    project(&root, &[("a.txt", "a")]);
+    std::fs::write(root.join("lsdocs.toml"), "[[plugins]]\nname = 1\n").unwrap();
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&root.join("docs/a.txt"), "a").await;
+    let shown = client
+        .notification("window/showMessage", Duration::from_secs(20))
+        .await;
+    assert!(shown.is_some());
+    client
+        .published(&uri(&root.join("lsdocs.toml")), |l| !l.is_empty())
+        .await;
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn stale_parse_is_dropped() {
+    let root = dir("stale");
+    project(&root, &[("a.txt", "x\n")]);
+    let a = root.join("docs/a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, "x\n").await;
+    // Its parse starts after the debounce and takes 400 ms...
+    client.change(&a, 2, json!([{"text": "SLOW TODO\n"}])).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    // ...this one's finishes first.
+    client.change(&a, 3, json!([{"text": "TODO TODO\n"}])).await;
+    client.published(&uri(&a), |l| l.len() == 2).await;
+    // Only what comes after it counts.
+    client.pending.clear();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(900);
+    while let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+        let Some(params) = client
+            .notification("textDocument/publishDiagnostics", left)
+            .await
+        else {
+            break;
+        };
+        if params["uri"] == uri(&a) {
+            assert_eq!(
+                params["diagnostics"].as_array().unwrap().len(),
+                2,
+                "{params}"
+            );
+        }
+    }
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn two_projects() {
+    let root = dir("two");
+    project(
+        &root.join("one"),
+        &[("a.txt", "TODO\n"), ("b.txt", "b TODO\n")],
+    );
+    project(&root.join("two"), &[("a.txt", "fine\n")]);
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&root.join("one/docs/a.txt"), "TODO\n").await;
+    client.open(&root.join("two/docs/a.txt"), "fine\n").await;
+    // A closed file of project one, from its build.
+    client
+        .published(&uri(&root.join("one/docs/b.txt")), |l| codes(l) == ["todo"])
+        .await;
+    client
+        .published(&uri(&root.join("one/docs/a.txt")), |l| codes(l) == ["todo"])
+        .await;
+    let pending = std::mem::take(&mut client.pending);
+    for (_, params) in &pending {
+        if params["uri"] == uri(&root.join("two/docs/a.txt")) {
+            assert_eq!(params["diagnostics"], json!([]));
+        }
+    }
+    assert!(client.stop().await.is_ok());
+}
