@@ -32,13 +32,16 @@ new lsdocs. Two changes fix that:
 - Plugin authors declare a command once, in any SDK (Rust, Python,
   Node.js, Lua); it is served both as `lsdocs <name>` and as
   `<plugin executable> <name>`.
+- A plugin's version is not tied to lsdocs': a project pinned to an
+  older lsdocs can override a built-in with a newer, semver-compatible
+  release of that plugin (see Protocol versions).
+- Every plugin that runs as a program is a `command`: lsdocs builds no
+  interpreter invocations itself, so a Python plugin is started however
+  its author or user likes (`["uv", "run", ...]`, `["uvx", ...]`, the
+  installed executable).
 
 ## Non-goals
 
-- Changing protocol version rules: release candidates still match
-  exactly (`compatible`), so a plugin built for rc.8 is refused by an
-  rc.9 lsdocs, with the error naming both. Pinned plugins meet that at
-  every protocol bump until 1.0.
 - Removing built-ins from lsdocs: `lsdocs` still compiles every one in
   (default features), so one install still covers everything.
 - Plugin-defined subcommands of `lsdocs build` or other built-in
@@ -52,6 +55,8 @@ new lsdocs. Two changes fix that:
   compiled-in one.
 - Output squeezed through protocol messages (no terminal, chunked).
 - A second config entry per plugin just to make its commands work.
+- Avoiding breaking changes: the project has no users yet, so config
+  keys, entry points and version numbers change outright.
 
 ## Approaches
 
@@ -79,7 +84,41 @@ How a command runs:
 
 ## Design
 
-### Protocol (lsdocs-protocol, 1.0-rc.8)
+### Protocol versions (lsdocs-protocol)
+
+- Protocol versions become semver 0.x: this release is `0.8.0` (in
+  place of `1.0-rc.8`). `compatible(a, b)` follows the caret rule: the
+  same `0.minor` before 1.0, the same major after. A minor bump (before
+  1.0) is breaking; a patch bump is not.
+- Additive changes are patch bumps: a new optional field, a new
+  capability, or a new request the host sends only to a plugin that
+  declared it. Anything else is a minor bump.
+- Each side tolerates the other's newer patch: unknown fields are
+  ignored (as now: no `deny_unknown_fields`), and each learns the
+  other's version at `initialize` (`protocol_version` in both
+  directions), so a plugin can avoid what an older host lacks, or end
+  the session with a clear error naming both versions.
+- So lsdocs speaking `0.8.0` accepts a plugin built for `0.8.3`, and a
+  pinned lsdocs can take an updated plugin release in place of its
+  outdated built-in.
+- The spec's versioning section and the version history say this;
+  `PROTOCOL_VERSION` becomes `0.8.0` in the protocol crate, every SDK,
+  and the example no-SDK plugin.
+
+### Config: no `runtime` (lsdocs-protocol's lsdocs-config)
+
+- The `[[plugins]]` key `runtime` (`"python"` with `module`, run as
+  `python -m <module>`; `"node"` with `entry`, run as `node <entry>`),
+  its `module` and `entry` keys and the `LSDOCS_PYTHON` and
+  `LSDOCS_NODE` variables are removed. Each entry has exactly one of
+  `builtin` and `command`.
+- A Python or Node.js plugin is a `command` like any other:
+  `["uv", "run", "my-plugin"]`, `["uvx", "lsdocs-parser-rst",
+  "run-plugin"]`, `["npx", "my-plugin"]`, or the installed executable.
+  The spec, the config docs, the SDK READMEs and the authoring pages
+  show `command` forms only; tests that used `runtime` use `command`.
+
+### Protocol: commands (lsdocs-protocol, 0.8.0)
 
 - `Capabilities.commands`: a list of `CommandSpec { name, summary }`
   (`summary`: one line, plain text, for `lsdocs commands` and help).
@@ -96,8 +135,7 @@ How a command runs:
   must support `pipe`.
 - The host sends no other request in a command session (no build); it
   sends `exit` after the result.
-- Schemas and generated types regenerate as usual; `PROTOCOL_VERSION`
-  becomes `1.0-rc.8` (the example Python plugin's too).
+- Schemas and generated types regenerate as usual.
 
 ### SDKs (lsdocs-plugin-sdk: Rust, Python, Node.js, Lua)
 
@@ -123,30 +161,27 @@ How a command runs:
   Run standalone, a command gets its arguments, the working directory
   and a context with no project and default settings (our call: the
   standalone form is for running the tool outside lsdocs, as
-  `rst-linter` is run today). With no arguments the program serves as a
-  plugin, as SDK programs do today (our call: lsdocs starts `runtime =
-  "python"` and `runtime = "node"` plugins with no arguments, and
-  existing `command` entries pass none; the existing `serve` entry
-  points keep serving unconditionally). `run-plugin` is the explicit
-  form, which the vendored executables' configs use for clarity; for a
-  plugin written without an SDK it is only a convention.
+  `rst-linter` is run today). With no arguments the program also serves
+  as a plugin (our call: a `command` entry that names only the program
+  keeps working). `run-plugin` is the explicit form, which configs of
+  the vendored executables use for clarity; for a plugin written
+  without an SDK it is only a convention.
 
 ### Host and CLI (lsdocs)
 
 - `lsdocs <name> [args...]`, for a `<name>` that is not a built-in
   subcommand: every argument after `<name>` is passed on untouched
   (`--help` and `-c` included; clap's external subcommand).
-- Which plugin: with an `lsdocs.toml` (the nearest, as `lint` and `lsp`
-  find it, or `--config` before `<name>`), the project's plugins first;
-  only if none of them offers `<name>`, the compiled-in built-ins the
-  project does not configure as `builtin`. A project plugin always beats
-  a built-in, so a `command` plugin replacing parser-rst answers
-  `rst-linter` without naming what it replaces (our call: a `command`
-  entry does not say which built-in it stands in for). Without
-  one, the compiled-in built-ins, with the working directory as the
-  project directory and default settings (our call: `lsdocs
-  rst-linter` should work in any directory, as `rst-linter` does).
-- Finding the command: lsdocs starts the candidate plugins (in-process
+- Which plugin: the project's (the nearest `lsdocs.toml`, as `lint`
+  and `lsp` find it, or `--config` before `<name>`) configured plugins,
+  and only those. A built-in the project does not configure is not
+  asked, so a `command` plugin replacing parser-rst answers
+  `rst-linter` without naming what it replaces.
+- Outside a project, `lsdocs <name>` fails (exit 2): "not in an lsdocs
+  project (no lsdocs.toml); run the plugin's executable directly, e.g.
+  `lsdocs-parser-rst rst-linter`". lsdocs cannot know a plugin's
+  commands without a project naming its plugins.
+- Finding the command: lsdocs starts the project's plugins (in-process
   built-ins directly; `command` plugins on their configured transport),
   reads each one's `commands` from `initialize`, and ends them. The
   plugin offering `<name>` is then started again over `pipe` if it is a
@@ -154,8 +189,7 @@ How a command runs:
   `command`. A `command` plugin already on `pipe` is kept, not
   restarted. Caching the declarations is left for later.
 - Clashes: two of the project's plugins offering one name is an error
-  naming both (nothing runs); likewise two compiled-in built-ins
-  (none do today).
+  naming both (nothing runs).
 - A candidate that fails to start during discovery is reported on
   stderr and skipped; if no other plugin offers `<name>`, lsdocs exits
   with 2 (our call). A plugin command named like a built-in subcommand
@@ -239,10 +273,10 @@ How a command runs:
 
 As before, one tier of independent PRs at a time:
 
-1. lsdocs-protocol (rc.8).
+1. lsdocs-protocol (`0.8.0`: semver versions, no `runtime`, commands).
 2. lsdocs-plugin-sdk (commands, the generated command line).
 3. lsdocs (relay, `lsdocs commands`, `plugin-test`), with
-   `nur bump` of every org crate to rc.8.
+   `nur bump` of every org crate to protocol `0.8.0`.
 4. lsdocs-org (`build-bin.yml`'s binaries input, `build-npm-bin.yml`).
 5. The plugin repositories (executables, packaging, rst-linter's
    command), then the docs.
@@ -255,7 +289,11 @@ As before, one tier of independent PRs at a time:
   arguments arrive untouched.
 - Host: `lsdocs <name>` with a `command` plugin and with a built-in;
   overrides win; clashes, unknown names, a crash during a command;
-  exit codes; `lsdocs commands`; outside a project.
+  exit codes; `lsdocs commands`; outside a project (the error).
+- Versions: `compatible` on the caret rule (`0.8.0` with `0.8.3` yes,
+  `0.8.x` with `0.9.0` no); an lsdocs at `0.8.0` builds with a plugin
+  reporting `0.8.1`.
+- Config: `runtime`, `module` and `entry` are unknown keys.
 - rst-linter: `lsdocs rst-linter` matches the binary's output and exit
   code on the same files.
 - Packaging: each executable's `--version` and `run-plugin` against an
