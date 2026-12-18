@@ -87,13 +87,28 @@ fn myst_directive(line: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// The length of the name being typed at the end of `line`. The colon that
+/// starts a role or an option is not part of it.
+fn typed(line: &str) -> usize {
+    line[line.trim_end_matches(name_char).len()..]
+        .trim_start_matches(':')
+        .len()
+}
+
+/// Where the name being typed before `offset` starts: what a completion
+/// replaces (clients' own word patterns stop at `-` and `:`).
+pub fn name_start(text: &str, offset: usize) -> usize {
+    let mut end = offset.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end - typed(split(text, end).0)
+}
+
 /// What the text before `offset` in `text` is the start of.
 pub fn context(text: &str, offset: usize, markup: Markup) -> Context {
     let (line, mut before) = split(text, offset);
-    let typed = line.len() - line.trim_end_matches(name_char).len();
-    // The colon that starts a role or an option is not part of the name.
-    let typed = line[line.len() - typed..].trim_start_matches(':').len();
-    let (head, _word) = line.split_at(line.len() - typed);
+    let (head, _word) = line.split_at(line.len() - typed(line));
     match markup {
         Markup::Rst => {
             let trimmed = head.trim_start();
@@ -362,6 +377,17 @@ mod tests {
         for (text, want) in myst {
             assert_eq!(at(text, Markup::Myst), want, "myst {text:?}");
         }
+    }
+
+    #[test]
+    fn name_starts() {
+        let start = |text: &str| name_start(text, text.len());
+        assert_eq!(start(".. code-"), 3);
+        assert_eq!(start(".. py:fu"), 3);
+        assert_eq!(start("see :py:fu"), 5);
+        assert_eq!(start("   :cl"), 4);
+        assert_eq!(start(".. "), 3);
+        assert_eq!(start("x\n```{no"), 6);
     }
 
     #[test]

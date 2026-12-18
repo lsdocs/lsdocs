@@ -266,10 +266,19 @@ impl Server {
             .and_then(|p| {
                 let (doc, offset, syntax) = self.at(&p.text_document.uri, p.position)?;
                 let markup = Markup::of(&doc.path);
-                Some(complete::items(
-                    &syntax,
-                    &complete::context(&doc.text, offset, markup),
-                ))
+                let mut items =
+                    complete::items(&syntax, &complete::context(&doc.text, offset, markup));
+                // Each replaces the whole name typed so far.
+                let index = LineIndex::new(&doc.text);
+                let range = json!({
+                    "start": index.position(&doc.text, complete::name_start(&doc.text, offset), self.encoding),
+                    "end": index.position(&doc.text, offset, self.encoding),
+                });
+                for item in &mut items {
+                    let label = item["label"].clone();
+                    item["textEdit"] = json!({"range": range, "newText": label});
+                }
+                Some(items)
             })
             .unwrap_or_default();
         json!({"isIncomplete": false, "items": items})

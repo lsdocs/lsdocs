@@ -731,6 +731,12 @@ async fn completion_with_descriptions() {
         .cloned()
         .unwrap_or_default();
     assert_eq!(note["kind"], 3);
+    // Replaces what was typed: clients' word patterns stop at `-` and `:`.
+    let at = |line: u32, s: u32, e: u32| json!({"start": {"line": line, "character": s}, "end": {"line": line, "character": e}});
+    assert_eq!(
+        note["textEdit"],
+        json!({"range": at(1, 3, 5), "newText": "note"})
+    );
     assert_eq!(
         note["detail"],
         "0 required, 0 optional argument(s); content: blocks"
@@ -738,6 +744,7 @@ async fn completion_with_descriptions() {
     let roles = complete(&mut client, &a, 2, 7).await;
     assert_eq!(roles["items"][0]["label"], "kbd");
     assert_eq!(roles["items"][0]["documentation"]["value"], "A key.");
+    assert_eq!(roles["items"][0]["textEdit"]["range"], at(2, 5, 7));
     let options = complete(&mut client, &a, 4, 6).await;
     assert_eq!(options["items"][0]["label"], "class");
     assert_eq!(options["items"][0]["detail"], "a value (may be empty)");
