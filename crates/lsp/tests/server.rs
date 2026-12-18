@@ -522,6 +522,50 @@ async fn bad_config_is_reported() {
 }
 
 #[tokio::test]
+async fn config_problem_outlasts_builds() {
+    let root = dir("config-outlasts");
+    project(&root, &[("a.txt", "[[x]]\n")]);
+    let a = root.join("docs/a.txt");
+    let config = uri(&root.join("lsdocs.toml"));
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, "[[x]]\n").await;
+    client
+        .published(&uri(&a), |l| codes(l) == ["broken-link"])
+        .await;
+    // Broken while the session runs: the server polls and reports it.
+    std::fs::write(root.join("lsdocs.toml"), "[[plugins]]\nname = 1\n").unwrap();
+    client.published(&config, |l| !l.is_empty()).await;
+    client.pending.clear();
+    // A build with the last good session leaves the problem in place.
+    client
+        .notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": uri(&a)}}),
+        )
+        .await;
+    let mut built = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+    while let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+        let Some(params) = client
+            .notification("textDocument/publishDiagnostics", left)
+            .await
+        else {
+            break;
+        };
+        built |= params["uri"] == uri(&a);
+        if params["uri"] == config {
+            assert_ne!(
+                params["diagnostics"],
+                json!([]),
+                "the config problem was cleared"
+            );
+        }
+    }
+    assert!(built, "the save built");
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
 async fn stale_parse_is_dropped() {
     let root = dir("stale");
     project(&root, &[("a.txt", "x\n")]);

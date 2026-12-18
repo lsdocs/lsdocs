@@ -532,16 +532,9 @@ impl Server {
     fn config_problem(&mut self, id: usize, message: &str) {
         let path = self.projects[id].config_path.clone();
         self.show(1, &format!("lsdocs: {}: {message}", path.display()));
-        let stored = self.projects[id].stored.entry(path.clone()).or_default();
-        stored
-            .build
-            .retain(|d| d.code.as_deref() != Some(CONFIG_CODE));
-        stored.build.push(Diagnostic {
-            severity: Severity::Error,
-            message: message.into(),
-            code: Some(CONFIG_CODE.into()),
-            ..Diagnostic::default()
-        });
+        // Kept apart from build diagnostics: builds with the last good
+        // session go on until the config is fixed.
+        self.projects[id].config_error = Some(message.into());
         self.publish(id, &path);
     }
 
@@ -807,11 +800,7 @@ impl Server {
         let project = &mut self.projects[id];
         project.live = Some(live);
         let config = project.config_path.clone();
-        if let Some(stored) = project.stored.get_mut(&config) {
-            stored
-                .build
-                .retain(|d| d.code.as_deref() != Some(CONFIG_CODE));
-        }
+        project.config_error = None;
         let uris: Vec<String> = self
             .docs
             .iter()
@@ -908,11 +897,23 @@ impl Server {
             None => std::fs::read_to_string(path).unwrap_or_default(),
         };
         let index = LineIndex::new(&text);
-        let diagnostics: Vec<types::Diagnostic> = self.projects[id]
+        let project = &self.projects[id];
+        let mut published = project
             .stored
             .get(path)
             .map(|s| s.published())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if path == project.config_path
+            && let Some(message) = &project.config_error
+        {
+            published.push(Diagnostic {
+                severity: Severity::Error,
+                message: message.clone(),
+                code: Some(CONFIG_CODE.into()),
+                ..Diagnostic::default()
+            });
+        }
+        let diagnostics: Vec<types::Diagnostic> = published
             .iter()
             .map(|d| to_lsp(d, &text, &index, self.encoding))
             .collect();

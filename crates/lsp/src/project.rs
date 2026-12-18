@@ -51,6 +51,9 @@ pub(crate) struct Project {
     pub task: Option<UnboundedSender<Command>>,
     /// Diagnostics by file (normalized path).
     pub stored: HashMap<PathBuf, Stored>,
+    /// Why the config failed to load or its plugins to start, since the
+    /// last session started: reported on `lsdocs.toml`.
+    pub config_error: Option<String>,
     /// The documents after the last build's hooks.
     pub trees: Vec<Document>,
     pub building: bool,
@@ -73,6 +76,7 @@ impl Project {
             live: None,
             task: None,
             stored: HashMap::new(),
+            config_error: None,
             trees: Vec::new(),
             building: false,
             queued: false,
