@@ -44,6 +44,7 @@ enum Event {
     },
     Parsed {
         uri: String,
+        opened: u64,
         version: i32,
         result: Result<Option<ParseResult>, String>,
     },
@@ -60,6 +61,9 @@ struct Doc {
     project: Option<usize>,
     text: String,
     version: i32,
+    /// Which opening of the document this is: a parse of the text of an
+    /// earlier one is stale even at the same version.
+    opened: u64,
     parse_gen: u64,
     /// Edits since the running build began, to shift its results through.
     edits_since_build: Option<Pending>,
@@ -78,6 +82,8 @@ struct Server {
     projects: Vec<Project>,
     docs: HashMap<String, Doc>,
     next_id: i64,
+    /// Documents opened so far.
+    opened: u64,
 }
 
 /// Serves the client on `input` and `output` until `exit`.
@@ -117,6 +123,7 @@ where
         projects: Vec::new(),
         docs: HashMap::new(),
         next_id: 0,
+        opened: 0,
     };
     let mut poll = tokio::time::interval(POLL);
     let result = loop {
@@ -626,6 +633,7 @@ impl Server {
         {
             live.overlays.set(&source, text.clone());
         }
+        self.opened += 1;
         self.docs.insert(
             uri.clone(),
             Doc {
@@ -633,6 +641,7 @@ impl Server {
                 project,
                 text,
                 version,
+                opened: self.opened,
                 parse_gen: 0,
                 edits_since_build: None,
             },
@@ -730,9 +739,10 @@ impl Server {
             Event::ParseDue { uri, generation } => self.parse(uri, generation),
             Event::Parsed {
                 uri,
+                opened,
                 version,
                 result,
-            } => self.parsed(&uri, version, result),
+            } => self.parsed(&uri, (opened, version), result),
             Event::BuildDue {
                 project,
                 generation,
@@ -762,6 +772,7 @@ impl Server {
             return;
         }
         let (parser, text, version) = (live.parser.clone(), doc.text.clone(), doc.version);
+        let opened = doc.opened;
         let events = self.events.clone();
         tokio::spawn(async move {
             let result = parser
@@ -770,14 +781,25 @@ impl Server {
                 .map_err(|e| e.to_string());
             let _ = events.send(Event::Parsed {
                 uri,
+                opened,
                 version,
                 result,
             });
         });
     }
 
-    fn parsed(&mut self, uri: &str, version: i32, result: Result<Option<ParseResult>, String>) {
-        let Some(doc) = self.docs.get(uri).filter(|d| d.version == version) else {
+    /// A parse of the document `uri` as it was at `(opened, version)`.
+    fn parsed(
+        &mut self,
+        uri: &str,
+        (opened, version): (u64, i32),
+        result: Result<Option<ParseResult>, String>,
+    ) {
+        let Some(doc) = self
+            .docs
+            .get(uri)
+            .filter(|d| (d.opened, d.version) == (opened, version))
+        else {
             return;
         };
         let (Some(id), path) = (doc.project, doc.path.clone()) else {

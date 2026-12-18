@@ -871,3 +871,40 @@ async fn bad_messages_are_answered() {
     assert_eq!(none["items"], json!([]));
     assert!(client.stop().await.is_ok());
 }
+
+#[tokio::test]
+async fn parse_of_a_closed_document_is_dropped() {
+    let root = dir("closed-pending");
+    project(&root, &[("a.txt", "x\n")]);
+    let a = root.join("docs/a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    // Its parse starts after the debounce and takes 400 ms...
+    client.open(&a, "SLOW TODO\n").await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    // ... closed and opened again at the same version meanwhile.
+    client
+        .notify(
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": uri(&a)}}),
+        )
+        .await;
+    client.open(&a, "x\n").await;
+    client.pending.clear();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(1200);
+    while let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+        let Some(params) = client
+            .notification("textDocument/publishDiagnostics", left)
+            .await
+        else {
+            break;
+        };
+        if params["uri"] == uri(&a) {
+            assert_eq!(
+                params["diagnostics"],
+                json!([]),
+                "a stale parse was published"
+            );
+        }
+    }
+    assert!(client.stop().await.is_ok());
+}
