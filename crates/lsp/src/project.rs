@@ -61,6 +61,8 @@ pub(crate) struct Project {
     pub queued: bool,
     /// Debounce generation of builds.
     pub build_gen: u64,
+    /// The files the client watches for us, as last registered.
+    pub registered: Option<BTreeSet<PathBuf>>,
     /// The watched files' state, when the server polls them.
     pub watched: BTreeMap<PathBuf, Option<(SystemTime, u64)>>,
 }
@@ -82,6 +84,7 @@ impl Project {
             queued: false,
             build_gen: 0,
             watched: BTreeMap::new(),
+            registered: None,
         }
     }
 

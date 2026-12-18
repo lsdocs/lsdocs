@@ -573,6 +573,11 @@ impl Server {
     fn watch(&mut self, id: usize) {
         let files = self.projects[id].watch_list();
         if self.client_watches {
+            let registered = &mut self.projects[id].registered;
+            if registered.as_ref() == Some(&files) {
+                return;
+            }
+            let replaces = registered.replace(files.clone()).is_some();
             let watchers: Vec<Value> = files
                 .iter()
                 .flat_map(|f| {
@@ -585,11 +590,13 @@ impl Server {
                 .collect();
             let registration = format!("lsdocs-config-{id}");
             self.next_id += 1;
-            self.send(Message::Request {
-                id: RequestId::Str(format!("unregister-{}", self.next_id)),
-                method: "client/unregisterCapability".into(),
-                params: json!({"unregisterations": [{"id": registration, "method": "workspace/didChangeWatchedFiles"}]}),
-            });
+            if replaces {
+                self.send(Message::Request {
+                    id: RequestId::Str(format!("unregister-{}", self.next_id)),
+                    method: "client/unregisterCapability".into(),
+                    params: json!({"unregisterations": [{"id": registration, "method": "workspace/didChangeWatchedFiles"}]}),
+                });
+            }
             self.send(Message::Request {
                 id: RequestId::Str(format!("register-{}", self.next_id)),
                 method: "client/registerCapability".into(),

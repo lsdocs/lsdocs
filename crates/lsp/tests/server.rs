@@ -243,6 +243,8 @@ struct Client {
     next_id: i64,
     /// Notifications read while waiting for something else.
     pending: Vec<(String, Value)>,
+    /// The server's requests, answered with `null`.
+    requests: Vec<(String, Value)>,
 }
 
 impl Client {
@@ -257,6 +259,7 @@ impl Client {
             server,
             next_id: 0,
             pending: Vec::new(),
+            requests: Vec::new(),
         };
         let result = client
             .request(
@@ -310,7 +313,10 @@ impl Client {
                     };
                 }
                 Message::Notification { method, params } => self.pending.push((method, params)),
-                Message::Request { id, .. } => self.answer(id).await,
+                Message::Request { id, method, params } => {
+                    self.requests.push((method, params));
+                    self.answer(id).await;
+                }
                 Message::Response { .. } => {}
             }
         }
@@ -344,7 +350,10 @@ impl Client {
             match message.ok()?.unwrap().unwrap() {
                 Message::Notification { method: m, params } if m == method => return Some(params),
                 Message::Notification { method, params } => self.pending.push((method, params)),
-                Message::Request { id, .. } => self.answer(id).await,
+                Message::Request { id, method, params } => {
+                    self.requests.push((method, params));
+                    self.answer(id).await;
+                }
                 Message::Response { .. } => {}
             }
         }
@@ -906,5 +915,29 @@ async fn parse_of_a_closed_document_is_dropped() {
             );
         }
     }
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn config_watch_is_registered_once() {
+    let root = dir("watch-once");
+    project(&root, &[("a.txt", "x\n")]);
+    let a = root.join("docs/a.txt");
+    let caps = json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}});
+    let (mut client, _) = Client::start(&root, caps).await;
+    client.open(&a, "x\n").await;
+    client.published(&uri(&a), |_| true).await;
+    // The same files after a restart: nothing to register again.
+    client
+        .notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": uri(&root.join("lsdocs.toml")), "type": 2}]}),
+        )
+        .await;
+    client.published(&uri(&a), |_| true).await;
+    let count =
+        |client: &Client, method: &str| client.requests.iter().filter(|(m, _)| m == method).count();
+    assert_eq!(count(&client, "client/registerCapability"), 1);
+    assert_eq!(count(&client, "client/unregisterCapability"), 0);
     assert!(client.stop().await.is_ok());
 }
