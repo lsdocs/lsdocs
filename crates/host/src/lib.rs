@@ -152,6 +152,50 @@ impl Default for BuildOptions {
     }
 }
 
+/// Editor text that replaces source files' content on disk (the language
+/// server's unsaved documents): by source path, relative to the source
+/// directory with `/` separators. Cheap to clone; clones share the set.
+/// Results derived from overlay text are cached in memory only.
+#[derive(Debug, Clone, Default)]
+pub struct Overlays(Arc<std::sync::RwLock<HashMap<String, String>>>);
+
+impl Overlays {
+    /// Uses `text` for `source` instead of the file.
+    pub fn set(&self, source: &str, text: String) {
+        self.0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(source.to_owned(), text);
+    }
+
+    /// Reads `source` from disk again.
+    pub fn remove(&self, source: &str) {
+        self.0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(source);
+    }
+
+    /// The overlay text of `source`, if any.
+    pub fn get(&self, source: &str) -> Option<String> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(source)
+            .cloned()
+    }
+
+    /// The sources with an overlay.
+    fn sources(&self) -> std::collections::HashSet<String> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
+}
+
 /// What a build did.
 #[derive(Debug, Default)]
 pub struct BuildReport {
@@ -354,6 +398,8 @@ pub struct Session {
     output: bool,
     /// The files the last build's results depended on.
     dependencies: std::collections::BTreeSet<PathBuf>,
+    /// Editor text over source files.
+    overlays: Overlays,
 }
 
 impl fmt::Debug for Session {
@@ -395,6 +441,7 @@ impl Session {
             outputs: HashMap::new(),
             output: options.output,
             dependencies: std::collections::BTreeSet::new(),
+            overlays: Overlays::default(),
             config,
         })
     }
@@ -419,6 +466,7 @@ impl Session {
         }
         if let Some(cache) = &self.cache {
             cache.begin_build();
+            cache.set_volatile(self.overlays.sources());
         }
         let mut report = run_pipeline(
             &self.config,
@@ -427,6 +475,7 @@ impl Session {
             &self.plugins,
             self.cache.clone(),
             self.output.then_some((&mut self.outputs, &self.earlier)),
+            &self.overlays,
         )
         .await;
         if report.is_ok() && self.output {
@@ -452,6 +501,12 @@ impl Session {
         report.diagnostics.extend(notified);
         self.dependencies.clone_from(&report.dependencies);
         Ok(report)
+    }
+
+    /// The editor text that replaces source files in this session's builds
+    /// (shared: changes apply to the next build).
+    pub fn overlays(&self) -> Overlays {
+        self.overlays.clone()
     }
 
     /// The files the last build's results depended on besides the sources
@@ -522,6 +577,7 @@ async fn run_pipeline(
     // The digests of the files the last build wrote, and the earlier
     // manifest; `None` builds without output (see [`BuildOptions::output`]).
     output: Option<(&mut HashMap<String, blake3::Hash>, &manifest::Earlier)>,
+    overlays: &Overlays,
 ) -> Result<BuildReport, HostError> {
     let plugins = set.clients();
     let mut report = BuildReport::default();
@@ -556,13 +612,16 @@ async fn run_pipeline(
     let parsed = in_parallel(to_parse, {
         let source_dir = source_dir.clone();
         let cache = cache.clone();
+        let overlays = overlays.clone();
         move |(source, parser)| {
             let path = source_dir.join(&source);
             let cache = cache.clone();
             let syntax = Arc::clone(&syntax);
             let syntax_key = syntax_key.clone();
+            let overlay = overlays.get(&source);
             async move {
-                let text = match std::fs::read_to_string(&path) {
+                let from_overlay = overlay.is_some();
+                let text = match overlay.map_or_else(|| std::fs::read_to_string(&path), Ok) {
                     Ok(text) => text,
                     Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                         return Ok(Parsed::NotUtf8(source));
@@ -592,7 +651,11 @@ async fn run_pipeline(
                     })
                     .await?;
                 if let (Some(cache), Some(key)) = (&cache, &key) {
-                    cache.put(key, &result, &result.dependencies);
+                    if from_overlay {
+                        cache.remember(key, &result, &result.dependencies);
+                    } else {
+                        cache.put(key, &result, &result.dependencies);
+                    }
                 }
                 Ok(Parsed::Document(source, text, result))
             }
@@ -1829,6 +1892,96 @@ mod tests {
         assert!(session.cache.as_ref().unwrap().hits() > 0);
         session.stop().await;
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn overlays_replace_disk_text() {
+        let root = txt_project("overlays");
+        let builtins = Builtins::new().with("txt", files::txt);
+        let config = config_of(&["txt"]);
+        let mut session = Session::start(config, &root, &builtins, &NO_OUTPUT)
+            .await
+            .unwrap();
+        let overlays = session.overlays();
+        overlays.set("a.txt", "edited".into());
+        let report = session.build().await.unwrap();
+        assert_eq!(report.source_text("a.txt"), Some("edited"));
+        assert_eq!(report.source_text("b.txt"), Some("b"));
+        overlays.remove("a.txt");
+        let report = session.build().await.unwrap();
+        assert_eq!(report.source_text("a.txt"), Some("a"));
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Results of overlay text stay in memory: one entry per keystroke on
+    /// disk would pile up, and builds without output never prune.
+    #[tokio::test]
+    async fn overlay_results_stay_off_disk() {
+        let root = txt_project("overlay-cache");
+        let builtins = Builtins::new().with("txt", || files::txt().cacheable());
+        let config = config_of(&["txt"]);
+        let cached = BuildOptions {
+            cache: true,
+            output: false,
+        };
+        let mut session = Session::start(config, &root, &builtins, &cached)
+            .await
+            .unwrap();
+        session.build().await.unwrap();
+        let entries = || walk_count(&root.join(CACHE_DIR));
+        let before = entries();
+        assert!(before > 0);
+        session.overlays().set("a.txt", "edited".into());
+        session.build().await.unwrap();
+        assert_eq!(entries(), before);
+        // ... yet reused from memory.
+        let report = session.build().await.unwrap();
+        assert!(report.cached > 0);
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Keys marked volatile (a hook's result on an overlaid document, a
+    /// project hook's while any overlay is set) stay in memory too.
+    #[test]
+    fn volatile_keys_stay_off_disk() {
+        let root = temp_root("volatile-keys");
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = cache::Cache::new(
+            root.join(CACHE_DIR),
+            &lsdocs_plugin_sdk::protocol::InitializeParams::default(),
+        );
+        cache.set_volatile(["a.txt".to_owned()].into());
+        assert!(cache.is_volatile(Some("a.txt")));
+        assert!(!cache.is_volatile(Some("b.txt")));
+        assert!(cache.is_volatile(None));
+        cache.mark_volatile("k1");
+        cache.put("k1", &1u8, &[]);
+        assert_eq!(walk_count(&root.join(CACHE_DIR)), 0);
+        assert_eq!(cache.get::<u8>("k1"), Some(1));
+        cache.put("k2", &2u8, &[]);
+        assert_eq!(walk_count(&root.join(CACHE_DIR)), 1);
+        // A new build forgets which keys were volatile.
+        cache.begin_build();
+        cache.put("k1", &1u8, &[]);
+        assert_eq!(walk_count(&root.join(CACHE_DIR)), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn walk_count(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).map_or(0, |entries| {
+            entries
+                .map(|e| e.unwrap())
+                .map(|e| {
+                    if e.file_type().unwrap().is_dir() {
+                        walk_count(&e.path())
+                    } else {
+                        1
+                    }
+                })
+                .sum()
+        })
     }
 
     #[tokio::test]

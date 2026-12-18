@@ -898,7 +898,14 @@ impl<'a> Run<'a> {
             Some(cache) => {
                 let mut all: Vec<&[u8]> = vec![phase.as_bytes()];
                 all.extend(parts);
-                cache.key(&client, "hook/project", &all)
+                let key = cache.key(&client, "hook/project", &all);
+                // A project hook may read any document, overlays included.
+                if let Some(key) = &key
+                    && cache.is_volatile(None)
+                {
+                    cache.mark_volatile(key);
+                }
+                key
             }
             _ => None,
         };
