@@ -75,6 +75,12 @@ them (`--no-default-features`) lsdocs builds with none.
 - In `lsdocs lsp`, a new file joins its project when it is first saved,
   and go to definition is as fresh as the last save (positions are not
   mapped through edits since).
+- In `lsdocs lsp`, a document opened before its `lsdocs.toml` exists
+  stays outside any project until it is opened again.
+- `lsdocs lsp` answers requests in order and ignores `$/cancelRequest`.
+  Without the editor watching files for it, it checks the config files
+  itself every second; when the editor watches them, paths are sent as
+  glob patterns unescaped (a `[`, `{` or `*` in a path is read as one).
 
 ## TODO
 
