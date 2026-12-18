@@ -13,7 +13,7 @@ produce other formats, such as LaTeX or PDF.
 This repository holds the host and the `lsdocs` command line tool
 (`build`, `lint`, `serve`, `lsp`, `init`, `shapes`); the protocol, the SDKs, the parsers and the
 other plugins are the organization's other repositories
-(https://github.com/lsdocs; the map is in ROADMAP.md, "The split").
+(https://github.com/lsdocs; the map is in ARCHITECTURE.md, "The split").
 Documentation: https://lsdocs.github.io.
 
 Progress is logged to stderr, one line per pipeline phase; `-q` shows
@@ -84,5 +84,6 @@ them (`--no-default-features`) lsdocs builds with none.
 
 ## TODO
 
-The open items of the host and the CLI, and the organization's, are in
-ROADMAP.md's TODO list.
+The open items of the host and the CLI, and the organization's, are
+issues, gathered in the organization's roadmap project
+(https://github.com/orgs/lsdocs/projects/1).

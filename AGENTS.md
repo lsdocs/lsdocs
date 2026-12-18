@@ -61,7 +61,7 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 | `crates/lsp-gen` | Generates `crates/lsp/src/types.rs` from the vendored LSP meta model (`nur gen lsp`). |
 | `tests/site` | The sample site the end-to-end snapshot test builds (`nur sample`, `nur snapshots`). |
 | `examples/plugins/txt-parser` | A plugin written from `spec/wire.md` alone (standard-library Python, no SDK); `crates/cli/tests/no_sdk_plugin.rs` builds a site with it. |
-| `ROADMAP.md`, `HISTORY.md` | The plan, open decisions, the core's and the organization's TODO list; the record of phases 0-9. |
+| `ARCHITECTURE.md`, `HISTORY.md`, `ROADMAP.md` | Principles, the repository map and standing decisions; the record of phases 0-14; a pointer to the roadmap (the organization's GitHub project). |
 
 - Every built-in plugin is a default feature of `crates/cli`, named after
   its builtin; `nur test` also runs `cargo test -p lsdocs
