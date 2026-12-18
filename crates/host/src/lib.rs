@@ -319,7 +319,6 @@ impl Drop for Phase {
     }
 }
 
-/// What parsing one file produced.
 /// The plugin that parses `source`: the first whose `parse` capability
 /// takes its extension and whose `files` patterns take it.
 fn parser_for<'p>(plugins: &'p [Arc<PluginClient>], source: &str) -> Option<&'p Arc<PluginClient>> {
@@ -457,6 +456,7 @@ impl DocumentParser {
     }
 }
 
+/// What parsing one file produced.
 enum Parsed {
     /// The file is not UTF-8 text.
     NotUtf8(String),

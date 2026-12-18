@@ -57,6 +57,9 @@ pub(crate) struct Project {
     /// The documents after the last build's hooks.
     pub trees: Vec<Document>,
     pub building: bool,
+    /// The last build failed (its error was shown; the next ones are
+    /// only logged until one succeeds).
+    pub build_failed: bool,
     /// A build was asked for during one.
     pub queued: bool,
     /// Debounce generation of builds.
@@ -81,6 +84,7 @@ impl Project {
             config_error: None,
             trees: Vec::new(),
             building: false,
+            build_failed: false,
             queued: false,
             build_gen: 0,
             watched: BTreeMap::new(),

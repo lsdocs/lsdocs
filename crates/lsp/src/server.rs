@@ -877,10 +877,15 @@ impl Server {
     fn built(&mut self, id: usize, result: Result<Box<lsdocs_host::BuildReport>, String>) {
         self.projects[id].building = false;
         match result {
-            Ok(report) => self.apply(id, *report),
+            Ok(report) => {
+                self.projects[id].build_failed = false;
+                self.apply(id, *report);
+            }
             Err(e) => {
                 tracing::error!("building {}: {e}", self.projects[id].root.display());
-                self.show(1, &format!("lsdocs: build failed: {e}"));
+                if !std::mem::replace(&mut self.projects[id].build_failed, true) {
+                    self.show(1, &format!("lsdocs: build failed: {e}"));
+                }
                 for doc in self.docs.values_mut().filter(|d| d.project == Some(id)) {
                     doc.edits_since_build = None;
                 }

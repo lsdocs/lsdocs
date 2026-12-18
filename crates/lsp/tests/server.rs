@@ -495,6 +495,15 @@ async fn save_publishes_build_diagnostics() {
         })
         .await;
     assert_eq!(list[0]["range"]["end"], json!({"line": 2, "character": 5}));
+    // Several changes in one message, in order: a line above, then into
+    // the link (now on line 3), which drops it until the next build.
+    let at = |line: u32, c: u32| json!({"line": line, "character": c});
+    let edits = json!([
+        {"range": {"start": at(0, 0), "end": at(0, 0)}, "text": "a\n"},
+        {"range": {"start": at(3, 2), "end": at(3, 3)}, "text": "y"},
+    ]);
+    client.change(&a, 3, edits).await;
+    client.published(&uri(&a), |l| l.is_empty()).await;
     assert!(client.stop().await.is_ok());
 }
 
@@ -939,5 +948,33 @@ async fn config_watch_is_registered_once() {
         |client: &Client, method: &str| client.requests.iter().filter(|(m, _)| m == method).count();
     assert_eq!(count(&client, "client/registerCapability"), 1);
     assert_eq!(count(&client, "client/unregisterCapability"), 0);
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn plugin_start_failure_keeps_the_server_up() {
+    let root = dir("plugin-fails");
+    project(&root, &[("a.txt", "a")]);
+    std::fs::write(
+        root.join("lsdocs.toml"),
+        "[[plugins]]\nname = \"gone\"\ncommand = [\"lsdocs-no-such-plugin\"]\n",
+    )
+    .unwrap();
+    let a = root.join("docs/a.txt");
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, "a").await;
+    client
+        .published(&uri(&root.join("lsdocs.toml")), |l| !l.is_empty())
+        .await;
+    // Still answering, with nothing to offer.
+    let none = complete(&mut client, &a, 0, 1).await;
+    assert_eq!(none["items"], json!([]));
+    let hover = client
+        .request(
+            "textDocument/hover",
+            json!({"textDocument": {"uri": uri(&a)}, "position": {"line": 0, "character": 0}}),
+        )
+        .await;
+    assert_eq!(hover, Value::Null);
     assert!(client.stop().await.is_ok());
 }
