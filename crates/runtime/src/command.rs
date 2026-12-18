@@ -101,6 +101,8 @@ pub async fn run(
                     builtin: builtin.clone(),
                     known: builtins.names().join(", "),
                 })?;
+            // As builds start it: its own config name and stash directory.
+            let init = crate::plugin::plugin_init(&entry.name, &init)?;
             let setup = plugin
                 .setup(&init)
                 .map_err(|e| PluginError::handshake(&entry.name, e))?;
