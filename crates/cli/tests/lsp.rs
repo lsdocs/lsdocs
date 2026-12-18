@@ -199,7 +199,13 @@ async fn lsp_end_to_end() {
         )
         .await;
     let items = list["items"].as_array().unwrap();
-    assert!(items.iter().any(|i| i["label"] == "note"), "{list}");
+    let note = items.iter().find(|i| i["label"] == "note");
+    assert!(note.is_some(), "{list}");
+    // parser-rst's own description.
+    let doc = note.unwrap()["documentation"]["value"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(doc.starts_with("A note"), "{list}");
 
     // The reference leads to its section (from the build after opening).
     let at = json!({"textDocument": {"uri": index}, "position": {"line": 3, "character": 5}});

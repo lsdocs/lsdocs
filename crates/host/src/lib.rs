@@ -2209,6 +2209,7 @@ mod tests {
             directives: vec![Definition {
                 syntax: DirectiveSyntax {
                     name: "aside".into(),
+                    description: Some("A side note.".into()),
                     ..DirectiveSyntax::default()
                 },
                 is_override: false,
@@ -2232,10 +2233,9 @@ mod tests {
         .await
         .unwrap();
         let syntax = session.syntax();
-        assert!(
-            syntax.directives.iter().any(|d| d.name == "aside"),
-            "{syntax:?}"
-        );
+        let aside = syntax.directive("aside");
+        assert!(aside.is_some(), "{syntax:?}");
+        assert_eq!(aside.unwrap().description.as_deref(), Some("A side note."));
         session.stop().await;
         let _ = std::fs::remove_dir_all(&root);
     }

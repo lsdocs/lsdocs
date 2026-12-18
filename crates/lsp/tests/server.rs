@@ -8,8 +8,8 @@ use std::time::Duration;
 use lsdocs_lsp::transport::{Message, RequestId, read_message, write_message};
 use lsdocs_plugin_sdk::doctree::{Document, Link, LinkTarget, Node, Section, Span};
 use lsdocs_plugin_sdk::protocol::{
-    Builtins as Syntax, ContentSyntax, Diagnostic, DirectiveSyntax, Fix, ParseParams, ParseResult,
-    Severity, Stage, TextEdit,
+    Builtins as Syntax, ContentSyntax, Diagnostic, DirectiveSyntax, Fix, OptionSpec, OptionSyntax,
+    ParseParams, ParseResult, RoleSyntax, Severity, Stage, TextEdit,
 };
 use lsdocs_plugin_sdk::{
     Context, DocumentOutput, Hook, InspectDocument, Parser, Plugin, PluginResult, ProjectOutput,
@@ -31,11 +31,22 @@ impl Parser for Todo {
         Syntax {
             directives: vec![DirectiveSyntax {
                 name: "note".into(),
+                description: Some("A note.".into()),
+                options: [(
+                    "class".to_owned(),
+                    OptionSpec {
+                        kind: OptionSyntax::Value,
+                        description: Some("Classes to add.".into()),
+                    },
+                )]
+                .into(),
                 content: ContentSyntax::Blocks,
                 ..DirectiveSyntax::default()
             }],
-            // JSON, so it reads on any protocol version.
-            roles: vec![serde_json::from_value(json!({"name": "kbd"})).unwrap()],
+            roles: vec![RoleSyntax {
+                name: "kbd".into(),
+                description: Some("A key.".into()),
+            }],
         }
     }
     async fn parse(&self, params: ParseParams, _: &Context) -> PluginResult<ParseResult> {
@@ -642,7 +653,11 @@ async fn completion_with_descriptions() {
     client.open(&a, "x\n").await;
     client.published(&uri(&a), |_| true).await;
     client
-        .change(&a, 2, json!([{"text": "x\n.. no\nsee :kb\n"}]))
+        .change(
+            &a,
+            2,
+            json!([{"text": "x\n.. no\nsee :kb\n.. note::\n   :cl\n"}]),
+        )
         .await;
     let list = complete(&mut client, &a, 1, 5).await;
     let note = list["items"]
@@ -659,6 +674,14 @@ async fn completion_with_descriptions() {
     );
     let roles = complete(&mut client, &a, 2, 7).await;
     assert_eq!(roles["items"][0]["label"], "kbd");
+    assert_eq!(roles["items"][0]["documentation"]["value"], "A key.");
+    let options = complete(&mut client, &a, 4, 6).await;
+    assert_eq!(options["items"][0]["label"], "class");
+    assert_eq!(options["items"][0]["detail"], "a value (may be empty)");
+    assert_eq!(
+        options["items"][0]["documentation"]["value"],
+        "Classes to add."
+    );
     let none = complete(&mut client, &a, 0, 1).await;
     assert_eq!(none["items"], json!([]));
     assert!(client.stop().await.is_ok());
@@ -681,6 +704,7 @@ async fn hover_shows_description() {
     let text = hover["contents"]["value"].as_str().unwrap_or_default();
     assert!(text.starts_with("**note** (directive)"), "{hover}");
     assert!(text.contains("content: blocks"), "{hover}");
+    assert!(text.ends_with("A note."), "{hover}");
     assert!(client.stop().await.is_ok());
 }
 

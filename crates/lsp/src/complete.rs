@@ -1,7 +1,9 @@
 //! Completion and hover for directives, roles and options, from the
 //! project's declared syntax.
 
-use lsdocs_protocol::{ContentSyntax, DirectiveSyntax, RoleSyntax, Syntax};
+use lsdocs_protocol::{
+    ContentSyntax, DirectiveSyntax, OptionSpec, OptionSyntax, RoleSyntax, Syntax,
+};
 use serde_json::{Value, json};
 
 /// A document's markup, which decides where names start.
@@ -219,14 +221,22 @@ pub fn detail(d: &DirectiveSyntax) -> String {
     )
 }
 
-/// What a declaration says it does (its `description`), once the
-/// protocol carries one.
-fn directive_doc(_: &DirectiveSyntax) -> Option<String> {
-    None
+/// What a declaration says it does (its `description`).
+fn directive_doc(d: &DirectiveSyntax) -> Option<String> {
+    d.description.clone()
 }
 
-fn role_doc(_: &RoleSyntax) -> Option<String> {
-    None
+fn role_doc(r: &RoleSyntax) -> Option<String> {
+    r.description.clone()
+}
+
+/// What an option takes, for its detail line.
+fn option_detail(spec: &OptionSpec) -> &'static str {
+    match spec.kind {
+        OptionSyntax::Flag => "a flag (no value)",
+        OptionSyntax::Value => "a value (may be empty)",
+        OptionSyntax::Required => "a value (required)",
+    }
 }
 
 /// A role's name as completed: a domain pattern (`py:*`) as its prefix.
@@ -270,8 +280,15 @@ pub fn items(syntax: &Syntax, context: &Context) -> Vec<Value> {
             .directive(directive)
             .map(|d| {
                 d.options
-                    .keys()
-                    .map(|name| item(name, PROPERTY, None, None))
+                    .iter()
+                    .map(|(name, spec)| {
+                        item(
+                            name,
+                            PROPERTY,
+                            Some(option_detail(spec).to_owned()),
+                            spec.description.clone(),
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -363,10 +380,11 @@ mod tests {
         assert_eq!(on("see {k|bd}`C`", Markup::Myst), r("kbd"));
     }
 
-    /// A role declared by name only (JSON, so it reads on any protocol
-    /// version).
     fn role(name: &str) -> RoleSyntax {
-        serde_json::from_value(json!({"name": name})).unwrap_or_default()
+        RoleSyntax {
+            name: name.into(),
+            description: Some(format!("The {name} role.")),
+        }
     }
 
     #[test]
@@ -375,6 +393,7 @@ mod tests {
             directives: vec![DirectiveSyntax {
                 name: "note".into(),
                 optional_arguments: 1,
+                description: Some("A note.".into()),
                 content: ContentSyntax::Blocks,
                 ..DirectiveSyntax::default()
             }],
@@ -396,6 +415,11 @@ mod tests {
         let text = shown["contents"]["value"].as_str().unwrap_or_default();
         assert!(text.starts_with("**note** (directive)"), "{text}");
         assert!(text.contains("content: blocks"), "{text}");
+        assert!(text.ends_with("\n\nA note."), "{text}");
+        assert_eq!(
+            items(&syntax, &Context::RoleName)[1]["documentation"]["value"],
+            "The kbd role."
+        );
         assert!(hover(&syntax, &Target::Role("py:func".into())).is_some());
         assert!(hover(&syntax, &Target::Directive("nope".into())).is_none());
     }
