@@ -2115,9 +2115,9 @@ mod tests {
             std::time::Duration::from_secs(10),
             parser.parse("a.txt", "x"),
         )
-        .await
-        .expect("parse waited for the build")
-        .unwrap();
+        .await;
+        assert!(parsed.is_ok(), "parse waited for the build");
+        let parsed = parsed.unwrap().unwrap();
         assert!(parsed.is_some());
         GATE.1.notify_one();
         let (session, report) = build.await.unwrap();
