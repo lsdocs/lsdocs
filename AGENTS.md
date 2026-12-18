@@ -56,7 +56,7 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 |---|---|
 | `crates/runtime` | Starting, supervising and talking to plugins (`Plugins`, `PluginClient`, `PluginError`); the project's file discovery and `initialize` params; resolving what plugins define (`src/definitions.rs`); the hook graph built from plugins' declarations, printed by `lsdocs build --graph` (`src/graph.rs`). |
 | `crates/host` | The build pipeline, the cache (`.lsdocs-cache/`, `src/cache.rs`), id and link normalization (`src/normalize.rs`), the scheduler that runs hooks in the graph's order (`src/schedule.rs`), editor overlays and one-document parses for the language server, the choice of lint fixes that apply together (`src/fix.rs`); runs plugins through `lsdocs-runtime`. |
-| `crates/cli` | The `lsdocs` binary (`build` (`--graph` prints the hook order), `lint` (`src/lint.rs`), `serve`, `lsp`, `init`, hidden `plugin <name>`). End-to-end tests live here. |
+| `crates/cli` | The `lsdocs` binary (`build` (`--graph` prints the hook order), `lint` (`src/lint.rs`), `serve`, `lsp`, `init`, `shapes`, `commands`, `<name>` (a plugin's command, `src/commands.rs`), hidden `plugin-test <name>`). End-to-end tests live here. |
 | `crates/lsp` | The language server behind `lsdocs lsp`: its own JSON-RPC transport (`src/transport.rs`), LSP types generated into `src/types.rs`, one project per `lsdocs.toml` (`src/project.rs`) driven from one loop (`src/server.rs`). |
 | `crates/lsp-gen` | Generates `crates/lsp/src/types.rs` from the vendored LSP meta model (`nur gen lsp`). |
 | `tests/site` | The sample site the end-to-end snapshot test builds (`nur sample`, `nur snapshots`). |

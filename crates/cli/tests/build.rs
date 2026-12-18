@@ -3,7 +3,7 @@
 //! The same site is built with its plugins in-process, out-of-process over
 //! stdio, and out-of-process over a pipe; all three must produce identical
 //! output. Out-of-process plugins are the builtins served by
-//! `lsdocs plugin <name>`.
+//! `lsdocs plugin-test <name>`.
 
 // These tests build sites with the built-in plugins.
 #![cfg(all(
@@ -81,7 +81,7 @@ fn config(transport: Option<&str>) -> String {
             Some(transport) => {
                 // Literal (single-quoted) TOML strings keep Windows paths intact.
                 out.push_str(&format!(
-                    "command = ['{LSDOCS}', 'plugin', '{builtin}']\ntransport = \"{transport}\"\n"
+                    "command = ['{LSDOCS}', 'plugin-test', '{builtin}']\ntransport = \"{transport}\"\n"
                 ));
             }
         }
@@ -581,7 +581,7 @@ fn api_site_with(transport: Option<&str>, links_first: bool) -> BTreeMap<String,
         match transport {
             None => config.push_str(&format!("builtin = \"{builtin}\"\n")),
             Some(t) => config.push_str(&format!(
-                "command = ['{LSDOCS}', 'plugin', '{builtin}']\ntransport = \"{t}\"\n"
+                "command = ['{LSDOCS}', 'plugin-test', '{builtin}']\ntransport = \"{t}\"\n"
             )),
         }
     }
@@ -659,7 +659,7 @@ fn parsers_hand_text_to_each_other() {
         let plugin = |name: &str, builtin: &str| match transport {
             None => format!("\n[[plugins]]\nname = \"{name}\"\nbuiltin = \"{builtin}\"\n"),
             Some(t) => format!(
-                "\n[[plugins]]\nname = \"{name}\"\ncommand = ['{LSDOCS}', 'plugin', '{builtin}']\ntransport = \"{t}\"\n"
+                "\n[[plugins]]\nname = \"{name}\"\ncommand = ['{LSDOCS}', 'plugin-test', '{builtin}']\ntransport = \"{t}\"\n"
             ),
         };
         let config_path = site.join("lsdocs.toml");

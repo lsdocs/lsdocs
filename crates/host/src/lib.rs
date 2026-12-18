@@ -69,6 +69,7 @@ pub use normalize::slug;
 
 pub use lsdocs_protocol::shape;
 pub use lsdocs_runtime::Builtins;
+pub use lsdocs_runtime::command;
 pub use lsdocs_runtime::config_dir;
 use lsdocs_runtime::{PluginClient, PluginError, Plugins, discover, initialize_params};
 pub use lsdocs_runtime::{collections, graph};
@@ -751,6 +752,12 @@ fn host_info() -> ProgramInfo {
         name: "lsdocs".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     }
+}
+
+/// The `initialize` params of a command session (see [`command`]): the
+/// project's, with no file list.
+pub fn command_init(config: &Config, root: &Path) -> lsdocs_protocol::InitializeParams {
+    init_params(config, root, Vec::new())
 }
 
 /// The `initialize` params for the project, with the stash root under the
