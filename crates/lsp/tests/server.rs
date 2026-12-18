@@ -632,6 +632,25 @@ async fn code_actions_from_fixes() {
         )
         .await;
     assert_eq!(only.as_array().unwrap().len(), 1);
+    // Typed before the findings, asked again before the parse is due (fix
+    // on save): the edits follow the text.
+    client
+        .change(&a, 2, json!([{"range": range(0, 0), "text": "xy"}]))
+        .await;
+    let again = client
+        .request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": {"uri": uri(&a)},
+                "range": range(0, 0),
+                "context": {"diagnostics": [], "only": ["source.fixAll"]},
+            }),
+        )
+        .await;
+    assert_eq!(
+        again[0]["edit"]["changes"][uri(&a)],
+        json!([{"range": range(2, 6), "newText": ""}, {"range": range(9, 13), "newText": ""}])
+    );
     assert!(client.stop().await.is_ok());
 }
 

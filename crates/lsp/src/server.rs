@@ -881,10 +881,11 @@ impl Server {
                 .map(|s| s.parse.clone())
                 .unwrap_or_default();
             let stored = fresh.entry(doc.path.clone()).or_default();
-            stored.parse = old;
             for (range, len) in edits {
                 stored.shift(range, len);
             }
+            // Shifted as it was edited already.
+            stored.parse = old;
         }
         project.trees = report.trees;
         let mut files: BTreeSet<PathBuf> = project.stored.keys().cloned().collect();
