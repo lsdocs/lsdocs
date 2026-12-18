@@ -21,6 +21,13 @@ def --wrapped cargo-org-out [...args] {
     with-env ((org org-env) | insert PYO3_BUILD_EXTENSION_MODULE "1") { ^cargo ...$args }
 }
 
+# Regenerates the language server's LSP types (`crates/lsp/src/types.rs`)
+# from the vendored LSP meta model (`crates/lsp/metaModel.json`, LSP 3.17.5
+# from microsoft/vscode-languageserver-node, tag release/protocol/3.17.5).
+def "nur gen lsp" [] {
+    cargo run -q -p lsdocs-lsp-gen -- crates/lsp/metaModel.json crates/lsp/src/types.rs
+}
+
 # Format the Rust code (`--check` only checks).
 def "nur fmt" [--check] {
     if $check { run-cmd cargo fmt --all -- --check } else { run-cmd cargo fmt --all }

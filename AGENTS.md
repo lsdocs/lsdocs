@@ -71,6 +71,11 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 - Snapshots (`crates/cli/tests/snapshots/`): `nur snapshots` after an
   intended change to rendered output; read the new snapshots before
   accepting them.
+- `crates/lsp/src/types.rs` is generated (`nur gen lsp`, by
+  `crates/lsp-gen` from the vendored `crates/lsp/metaModel.json`): never
+  hand-edit it; to use another LSP message, add it to
+  `crates/lsp-gen/src/allowlist.rs` and regenerate. `types_are_current`
+  fails when it is stale.
 - `apidoc-rust`'s and `apidoc-clang`'s builtins need a nightly (`nur
   test` installs the one apidoc-rust's `NIGHTLY` names) and libclang at
   run time for the tests that use them.

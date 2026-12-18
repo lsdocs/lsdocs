@@ -1,0 +1,11 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "note",
+      "kind": 3,
+      "detail": "content: blocks",
+      "documentation": { "kind": "markdown", "value": "A note." }
+    }
+  ]
+}

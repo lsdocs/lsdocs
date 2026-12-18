@@ -3,4 +3,6 @@
 //! syntax, the documents' trees and the diagnostics). See
 //! `docs/superpowers/specs/2026-12-17-language-server-design.md`.
 
+#[rustfmt::skip]
+pub mod types;
 pub mod transport;

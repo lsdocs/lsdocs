@@ -1,0 +1,16 @@
+[package]
+name = "lsdocs-lsp-gen"
+description = "Generates the lsdocs language server's LSP types from the LSP meta model."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
