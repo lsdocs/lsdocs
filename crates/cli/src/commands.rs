@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lsdocs_config::{Config, Launch, Overrides};
 use lsdocs_host::command::{self, Offered};
@@ -162,11 +163,22 @@ pub(crate) async fn run(cwd: &Path, words: Vec<OsString>) -> ExitCode {
     {
         Ok(code) => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
         Err(e) => {
+            // The plugin and lsdocs get one Ctrl+C at once; give the signal
+            // task a moment to see it, in case the plugin's end came first.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if INTERRUPTED.load(Ordering::Relaxed) {
+                // Ctrl+C ended the plugin: an interrupted program's exit,
+                // 128 + SIGINT, with nothing more to say.
+                return ExitCode::from(130);
+            }
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
     }
 }
+
+/// Whether Ctrl+C came while a plugin's command ran.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// From here on, Ctrl+C does not end lsdocs: the plugin's process gets it
 /// too (one process group, or one console on Windows), and the command
@@ -181,7 +193,11 @@ fn ignore_ctrl_c() {
     let signal = tokio::signal::windows::ctrl_c();
     match signal {
         Ok(mut signal) => {
-            tokio::spawn(async move { while signal.recv().await.is_some() {} });
+            tokio::spawn(async move {
+                while signal.recv().await.is_some() {
+                    INTERRUPTED.store(true, Ordering::Relaxed);
+                }
+            });
         }
         Err(e) => tracing::warn!("Ctrl+C will end lsdocs before the command: {e}"),
     }

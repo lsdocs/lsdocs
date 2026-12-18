@@ -194,7 +194,7 @@ How a command runs:
   for later (lsdocs/lsdocs#74).
 - Ctrl+C while a `command` plugin's command runs is the plugin's: lsdocs
   ignores it and exits with the command's code, as cargo does for a
-  subcommand. A built-in's command runs inside lsdocs, so Ctrl+C ends
+  subcommand, or quietly with 130 (128 + SIGINT) if it ended the plugin. A built-in's command runs inside lsdocs, so Ctrl+C ends
   both.
 - Clashes: two of the project's plugins offering one name is an error
   naming both (nothing runs).
