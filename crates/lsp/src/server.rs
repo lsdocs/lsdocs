@@ -3,7 +3,6 @@
 //! no state is shared between tasks.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,7 +14,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::ServerError;
 use crate::complete::{self, Markup};
-use crate::diagnostics::to_lsp;
+use crate::diagnostics::{Pending, to_lsp};
 use crate::project::{self, Command, Project, Report};
 use crate::text::{Encoding, LineIndex, apply_change};
 use crate::transport::{
@@ -63,7 +62,7 @@ struct Doc {
     version: i32,
     parse_gen: u64,
     /// Edits since the running build began, to shift its results through.
-    edits_since_build: Option<Vec<(Range<usize>, usize)>>,
+    edits_since_build: Option<Pending>,
 }
 
 struct Server {
@@ -641,12 +640,12 @@ impl Server {
             let old_len = doc.text.len();
             let edit = apply_change(&mut doc.text, change, encoding)
                 .unwrap_or((0..old_len, doc.text.len()));
+            if let Some(pending) = &mut doc.edits_since_build {
+                pending.push(edit.0.clone(), edit.1, &doc.text);
+            }
             edits.push(edit);
         }
         doc.version = version;
-        if let Some(pending) = &mut doc.edits_since_build {
-            pending.extend(edits.iter().cloned());
-        }
         let (path, project, text) = (doc.path.clone(), doc.project, doc.text.clone());
         let Some(id) = project else {
             return;
@@ -801,7 +800,7 @@ impl Server {
         }
         project.building = true;
         for doc in self.docs.values_mut().filter(|d| d.project == Some(id)) {
-            doc.edits_since_build = Some(Vec::new());
+            doc.edits_since_build = Some(Pending::default());
         }
     }
 
@@ -865,22 +864,26 @@ impl Server {
             }
         }
         for doc in self.docs.values_mut().filter(|d| d.project == Some(id)) {
-            let Some(edits) = doc.edits_since_build.take() else {
+            let Some(pending) = doc.edits_since_build.take() else {
                 continue;
             };
-            if edits.is_empty() {
+            if !pending.edited() {
                 continue;
             }
             // Edited during the build: its own parse is newer, and the
-            // build's spans move through the edits.
+            // build's spans move through the edits it did not see (it read
+            // the editor text some time after it was asked for).
+            let seen = project
+                .source_of(&doc.path)
+                .and_then(|s| report.source_text(&s));
             let old = project
                 .stored
                 .get(&doc.path)
                 .map(|s| s.parse.clone())
                 .unwrap_or_default();
             let stored = fresh.entry(doc.path.clone()).or_default();
-            for (range, len) in edits {
-                stored.shift(range, len);
+            for (range, len, _) in pending.unseen(seen) {
+                stored.shift(range.clone(), *len);
             }
             // Shifted as it was edited already.
             stored.parse = old;

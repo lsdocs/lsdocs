@@ -54,6 +54,47 @@ impl Stored {
     }
 }
 
+/// The edits to a document since a build was asked for, each with (a hash
+/// of) the text it left, so the build's results shift only through those
+/// made after the text the build read.
+#[derive(Debug, Clone, Default)]
+pub struct Pending {
+    /// Replaced range, new length, and the text's hash after the edit.
+    edits: Vec<(Range<usize>, usize, u64)>,
+}
+
+fn hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Pending {
+    /// Records an edit that replaced `replaced` with `new_len` bytes,
+    /// leaving `text`.
+    pub fn push(&mut self, replaced: Range<usize>, new_len: usize, text: &str) {
+        self.edits.push((replaced, new_len, hash(text)));
+    }
+
+    /// Whether the document was edited since.
+    pub fn edited(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    /// The edits made after the build read `seen`: all of them if it read
+    /// a text none of them left (or none).
+    pub fn unseen(&self, seen: Option<&str>) -> &[(Range<usize>, usize, u64)] {
+        let Some(seen) = seen.map(hash) else {
+            return &self.edits;
+        };
+        match self.edits.iter().rposition(|e| e.2 == seen) {
+            Some(i) => &self.edits[i + 1..],
+            None => &self.edits,
+        }
+    }
+}
+
 /// `span` after `replaced` changed length by `delta`: the same before it,
 /// moved after it, `None` if it overlaps it.
 fn shift_span(span: Span, replaced: &Range<usize>, delta: i64) -> Option<Span> {
@@ -170,6 +211,23 @@ mod tests {
                 [Span { start: 0, end: 2 }, Span { start: 16, end: 21 }]
             );
         }
+    }
+
+    #[test]
+    fn only_edits_the_build_did_not_see_shift() {
+        let mut pending = Pending::default();
+        pending.push(0..0, 1, "xa");
+        pending.push(0..0, 1, "yxa");
+        // The build read the text after the first edit.
+        let unseen: Vec<_> = pending.unseen(Some("xa")).iter().map(|e| e.1).collect();
+        assert_eq!(unseen, [1]);
+        assert_eq!(pending.unseen(Some("yxa")).len(), 0);
+        assert_eq!(pending.unseen(Some("a")).len(), 2);
+        // Text it cannot place (from disk, say): every edit, as before.
+        assert_eq!(pending.unseen(Some("other")).len(), 2);
+        assert_eq!(pending.unseen(None).len(), 2);
+        assert!(pending.edited());
+        assert!(!Pending::default().edited());
     }
 
     #[test]
