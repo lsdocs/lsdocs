@@ -181,7 +181,9 @@ async fn a_builtin_command_gets_its_own_stash() {
         args: Vec::new(),
         cwd: ".".into(),
     };
-    let code = run(&entry, &init, root(), &builtins(), params).await.unwrap();
+    let code = run(&entry, &init, root(), &builtins(), params)
+        .await
+        .unwrap();
     std::fs::remove_dir_all(&stash).ok();
     assert_eq!(code, 0, "the command's stash is not <stash>/mine");
 }
