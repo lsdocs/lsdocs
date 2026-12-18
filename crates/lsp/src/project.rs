@@ -49,6 +49,8 @@ pub(crate) struct Project {
     pub config_path: PathBuf,
     pub live: Option<Live>,
     pub task: Option<UnboundedSender<Command>>,
+    /// The task itself, to wait for at exit.
+    pub handle: Option<tokio::task::JoinHandle<()>>,
     /// Diagnostics by file (normalized path).
     pub stored: HashMap<PathBuf, Stored>,
     /// Why the config failed to load or its plugins to start, since the
@@ -80,6 +82,7 @@ impl Project {
             config_path,
             live: None,
             task: None,
+            handle: None,
             stored: HashMap::new(),
             config_error: None,
             trees: Vec::new(),
@@ -159,15 +162,15 @@ const OPTIONS: BuildOptions = BuildOptions {
 };
 
 /// Starts project `id`'s task: it reports to `report` and runs commands in
-/// order.
+/// order until its sender is dropped, then stops its session.
 pub(crate) fn spawn(
     id: usize,
     root: PathBuf,
     builtins: Builtins,
     report: UnboundedSender<(usize, Report)>,
-) -> UnboundedSender<Command> {
+) -> (UnboundedSender<Command>, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = unbounded_channel();
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         let mut session: Option<Session> = None;
         while let Some(command) = rx.recv().await {
             let answer = match command {
@@ -209,5 +212,5 @@ pub(crate) fn spawn(
             s.stop().await;
         }
     });
-    tx
+    (tx, handle)
 }

@@ -31,6 +31,8 @@ const BUILD_DELAY: Duration = Duration::from_millis(300);
 /// How often the server checks config files itself, when the client
 /// cannot watch them.
 const POLL: Duration = Duration::from_secs(1);
+/// How long the server waits at exit for its projects to stop.
+const STOP: Duration = Duration::from_secs(5);
 /// JSON-RPC's code for a request the server does not take now.
 const INVALID_REQUEST: i64 = -32600;
 /// The code of a config problem's diagnostic on `lsdocs.toml`.
@@ -152,9 +154,19 @@ where
     };
     crate::log::detach();
     reader.abort();
-    // Dropping the server drops the project tasks' senders: they stop
-    // their sessions.
+    // Dropping the server drops the project tasks' senders: they finish
+    // what they run, stop their sessions (shutting their plugins down) and
+    // end. A build that takes longer is left to the runtime.
+    let tasks: Vec<_> = server
+        .projects
+        .iter_mut()
+        .filter_map(|p| p.handle.take())
+        .collect();
     drop(server);
+    let deadline = tokio::time::Instant::now() + STOP;
+    for task in tasks {
+        let _ = tokio::time::timeout_at(deadline, task).await;
+    }
     let _ = writer.await;
     result
 }
@@ -543,15 +555,19 @@ impl Server {
         match config {
             Ok(config) => {
                 let project = &mut self.projects[id];
-                let task = project.task.get_or_insert_with(|| {
-                    project::spawn(
+                if project.task.is_none() {
+                    let (task, handle) = project::spawn(
                         id,
                         project.root.clone(),
                         self.builtins.clone(),
                         reports.clone(),
-                    )
-                });
-                let _ = task.send(Command::Start(Box::new(config)));
+                    );
+                    project.task = Some(task);
+                    project.handle = Some(handle);
+                }
+                if let Some(task) = &project.task {
+                    let _ = task.send(Command::Start(Box::new(config)));
+                }
             }
             Err(message) => self.config_problem(id, &message),
         }

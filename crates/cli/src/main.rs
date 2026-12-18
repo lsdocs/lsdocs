@@ -367,8 +367,8 @@ fn main() -> ExitCode {
         Commands::Lsp => {
             let result = runtime.block_on(lsp());
             // Stdin is read on a blocking thread that stays in `read`:
-            // dropping the runtime would wait for it forever. Sessions get a
-            // moment to stop their plugins.
+            // dropping the runtime would wait for it forever. The server
+            // stopped its sessions already.
             runtime.shutdown_timeout(std::time::Duration::from_secs(1));
             result
         }
