@@ -69,7 +69,7 @@ pub use normalize::slug;
 pub use lsdocs_protocol::shape;
 pub use lsdocs_runtime::Builtins;
 pub use lsdocs_runtime::config_dir;
-use lsdocs_runtime::{PluginError, Plugins, discover, initialize_params};
+use lsdocs_runtime::{PluginClient, PluginError, Plugins, discover, initialize_params};
 pub use lsdocs_runtime::{collections, graph};
 
 /// A failure that stops the build.
@@ -315,6 +315,113 @@ impl Drop for Phase {
 }
 
 /// What parsing one file produced.
+/// The plugin that parses `source`: the first whose `parse` capability
+/// takes its extension and whose `files` patterns take it.
+fn parser_for<'p>(plugins: &'p [Arc<PluginClient>], source: &str) -> Option<&'p Arc<PluginClient>> {
+    let ext = source.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    plugins.iter().find(|p| {
+        p.capabilities()
+            .parse
+            .as_ref()
+            .is_some_and(|cap| cap.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+            && p.wants_file(source)
+    })
+}
+
+/// Parses `text` as `source` with `parser`, through the cache: stored on
+/// disk when `persist`, else in memory only (overlay text).
+async fn parse_text(
+    parser: &PluginClient,
+    cache: &Option<Arc<cache::Cache>>,
+    syntax: &Syntax,
+    syntax_key: &[u8],
+    source: &str,
+    text: &str,
+    persist: bool,
+) -> Result<ParseResult, HostError> {
+    let key = cache.as_ref().and_then(|c| {
+        c.key(
+            parser,
+            "parse",
+            &[source.as_bytes(), text.as_bytes(), syntax_key],
+        )
+    });
+    if let (Some(cache), Some(key)) = (cache, &key)
+        && let Some(result) = cache.get::<ParseResult>(key)
+    {
+        tracing::trace!("parse: {source} (cached)");
+        return Ok(result);
+    }
+    tracing::trace!("parse: {source}");
+    let result = parser
+        .parse(ParseParams {
+            source: source.to_owned(),
+            text: text.to_owned(),
+            syntax: syntax.clone(),
+            ..ParseParams::default()
+        })
+        .await?;
+    if let (Some(cache), Some(key)) = (cache, &key) {
+        if persist {
+            cache.put(key, &result, &result.dependencies);
+        } else {
+            cache.remember(key, &result, &result.dependencies);
+        }
+    }
+    Ok(result)
+}
+
+/// Parses one document at a time, beside builds: the language server's
+/// as-you-type parse. Taken from a session with [`Session::parser`], it
+/// holds the session's plugins as they were then, so take a new one after
+/// a build restarts them (or a new session starts). Results are cached in
+/// memory only.
+#[derive(Clone)]
+pub struct DocumentParser {
+    plugins: Vec<Arc<PluginClient>>,
+    syntax: Arc<Syntax>,
+    syntax_key: Arc<Vec<u8>>,
+    cache: Option<Arc<cache::Cache>>,
+}
+
+impl fmt::Debug for DocumentParser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DocumentParser")
+            .field("plugins", &self.plugins.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DocumentParser {
+    /// Whether a plugin parses `source`.
+    pub fn handles(&self, source: &str) -> bool {
+        parser_for(&self.plugins, source).is_some()
+    }
+
+    /// Parses `text` as `source` (relative to the source directory, `/`
+    /// separators): `None` when no plugin parses it. The diagnostics are
+    /// the parse stage's, as a build reports them for that document.
+    pub async fn parse(&self, source: &str, text: &str) -> Result<Option<ParseResult>, HostError> {
+        let Some(parser) = parser_for(&self.plugins, source) else {
+            return Ok(None);
+        };
+        let mut result = parse_text(
+            parser,
+            &self.cache,
+            &self.syntax,
+            &self.syntax_key,
+            source,
+            text,
+            false,
+        )
+        .await?;
+        for d in &mut result.diagnostics {
+            d.source.get_or_insert_with(|| source.to_owned());
+        }
+        Ok(Some(result))
+    }
+}
+
 enum Parsed {
     /// The file is not UTF-8 text.
     NotUtf8(String),
@@ -503,6 +610,18 @@ impl Session {
         Ok(report)
     }
 
+    /// A parser for one document at a time that runs beside builds (see
+    /// [`DocumentParser`]).
+    pub fn parser(&self) -> DocumentParser {
+        let syntax = self.plugins.syntax();
+        DocumentParser {
+            plugins: self.plugins.clients().to_vec(),
+            syntax_key: Arc::new(serde_json::to_vec(&syntax).unwrap_or_default()),
+            syntax: Arc::new(syntax),
+            cache: self.cache.clone(),
+        }
+    }
+
     /// The editor text that replaces source files in this session's builds
     /// (shared: changes apply to the next build).
     pub fn overlays(&self) -> Overlays {
@@ -588,15 +707,7 @@ async fn run_pipeline(
     let mut to_parse = Vec::new();
     let mut assets = Vec::new();
     for source in files.iter().cloned() {
-        let ext = source.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-        let parser = plugins.iter().find(|p| {
-            p.capabilities()
-                .parse
-                .as_ref()
-                .is_some_and(|cap| cap.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
-                && p.wants_file(&source)
-        });
-        match parser {
+        match parser_for(plugins, &source) {
             Some(parser) => to_parse.push((source, Arc::clone(parser))),
             None => assets.push(source),
         }
@@ -628,35 +739,16 @@ async fn run_pipeline(
                     }
                     Err(e) => return Err(HostError::io(path, e)),
                 };
-                let key = cache.as_ref().and_then(|c| {
-                    c.key(
-                        &parser,
-                        "parse",
-                        &[source.as_bytes(), text.as_bytes(), &syntax_key],
-                    )
-                });
-                if let (Some(cache), Some(key)) = (&cache, &key)
-                    && let Some(result) = cache.get::<ParseResult>(key)
-                {
-                    tracing::trace!("parse: {source} (cached)");
-                    return Ok(Parsed::Document(source, text, result));
-                }
-                tracing::trace!("parse: {source}");
-                let result = parser
-                    .parse(ParseParams {
-                        source: source.clone(),
-                        text: text.clone(),
-                        syntax: Syntax::clone(&syntax),
-                        ..ParseParams::default()
-                    })
-                    .await?;
-                if let (Some(cache), Some(key)) = (&cache, &key) {
-                    if from_overlay {
-                        cache.remember(key, &result, &result.dependencies);
-                    } else {
-                        cache.put(key, &result, &result.dependencies);
-                    }
-                }
+                let result = parse_text(
+                    &parser,
+                    &cache,
+                    &syntax,
+                    &syntax_key,
+                    &source,
+                    &text,
+                    !from_overlay,
+                )
+                .await?;
                 Ok(Parsed::Document(source, text, result))
             }
         }
@@ -1938,6 +2030,98 @@ mod tests {
         // ... yet reused from memory.
         let report = session.build().await.unwrap();
         assert!(report.cached > 0);
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn parser_matches_the_build() {
+        let root = txt_project("document-parser");
+        let builtins = Builtins::new().with("txt", files::warn);
+        let config = config_of(&["txt"]);
+        let mut session = Session::start(config, &root, &builtins, &NO_OUTPUT)
+            .await
+            .unwrap();
+        let report = session.build().await.unwrap();
+        let built: Vec<_> = report
+            .parser_diagnostics()
+            .iter()
+            .filter(|d| d.source.as_deref() == Some("a.txt"))
+            .cloned()
+            .collect();
+        assert!(!built.is_empty());
+        let parser = session.parser();
+        assert!(parser.handles("a.txt"));
+        let result = parser.parse("a.txt", "a").await.unwrap().unwrap();
+        assert_eq!(result.diagnostics, built);
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn parser_declines_unknown_files() {
+        let root = txt_project("document-parser-unknown");
+        let builtins = Builtins::new().with("txt", files::txt);
+        let session = Session::start(config_of(&["txt"]), &root, &builtins, &NO_OUTPUT)
+            .await
+            .unwrap();
+        let parser = session.parser();
+        assert!(!parser.handles("x.unknown"));
+        assert!(parser.parse("x.unknown", "").await.unwrap().is_none());
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The build's project hook waits for this; the test releases it.
+    static GATE: std::sync::LazyLock<(tokio::sync::Notify, tokio::sync::Notify)> =
+        std::sync::LazyLock::new(Default::default);
+
+    struct Gate;
+
+    impl lsdocs_plugin_sdk::RunProject for Gate {
+        async fn run(
+            &self,
+            _: &mut lsdocs_plugin_sdk::ProjectOutput,
+            _: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<()> {
+            GATE.0.notify_one();
+            GATE.1.notified().await;
+            Ok(())
+        }
+    }
+
+    fn gate() -> lsdocs_plugin_sdk::Plugin {
+        lsdocs_plugin_sdk::Plugin::new("gate", "0").hook(
+            lsdocs_plugin_sdk::Hook::project("gate", lsdocs_plugin_sdk::protocol::Stage::Draft),
+            Gate,
+        )
+    }
+
+    #[tokio::test]
+    async fn parser_runs_during_a_build() {
+        let root = txt_project("document-parser-during");
+        let builtins = Builtins::new().with("txt", files::warn).with("gate", gate);
+        let mut session = Session::start(config_of(&["txt", "gate"]), &root, &builtins, &NO_OUTPUT)
+            .await
+            .unwrap();
+        let parser = session.parser();
+        let build = tokio::spawn(async move {
+            let report = session.build().await;
+            (session, report)
+        });
+        GATE.0.notified().await;
+        // The build is held in its hook: a parse still answers.
+        let parsed = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            parser.parse("a.txt", "x"),
+        )
+        .await
+        .expect("parse waited for the build")
+        .unwrap();
+        assert!(parsed.is_some());
+        GATE.1.notify_one();
+        let (session, report) = build.await.unwrap();
+        report.unwrap();
         session.stop().await;
         let _ = std::fs::remove_dir_all(&root);
     }
