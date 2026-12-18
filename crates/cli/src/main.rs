@@ -136,6 +136,9 @@ enum Commands {
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
+    /// Run the language server: LSP over stdio, for the projects (each
+    /// `lsdocs.toml`) of the editor's workspace folders.
+    Lsp,
     /// Serve a builtin plugin over stdio (or `LSDOCS_PIPE`), as an
     /// out-of-process plugin. Used for testing.
     #[command(hide = true)]
@@ -239,9 +242,10 @@ fn main() -> ExitCode {
         verbose: cli.verbose,
         quiet: cli.quiet,
         trace_rpc: cli.trace_rpc,
+        client_log: matches!(cli.command, Commands::Lsp),
         // A plugin process's stderr is the host's log: only problems.
         default: match cli.command {
-            Commands::Plugin { .. } => "warn",
+            Commands::Plugin { .. } | Commands::Lsp => "warn",
             _ => "info",
         },
     });
@@ -360,6 +364,14 @@ fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS),
         Commands::Init { dir } => init(&dir),
         Commands::Plugin { name } => runtime.block_on(serve_builtin(&name)),
+        Commands::Lsp => {
+            let result = runtime.block_on(lsp());
+            // Stdin is read on a blocking thread that stays in `read`:
+            // dropping the runtime would wait for it forever. Sessions get a
+            // moment to stop their plugins.
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+            result
+        }
     };
     match result {
         Ok(code) => code,
@@ -368,6 +380,14 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Serves the language server on stdin and stdout until the client exits.
+async fn lsp() -> Result<ExitCode, String> {
+    lsdocs_lsp::run(tokio::io::stdin(), tokio::io::stdout(), builtins())
+        .await
+        .map(|()| ExitCode::SUCCESS)
+        .map_err(|e| e.to_string())
 }
 
 /// Reads the config file, then applies `LSDOCS_*` variables and `cli`.

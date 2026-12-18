@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# The generator (crates/lsp-gen) reads the model; the crate needs only
+# src/types.rs.
+exclude = ["metaModel.json"]
 
 [lints]
 workspace = true

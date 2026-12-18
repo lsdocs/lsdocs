@@ -1041,6 +1041,7 @@ dependencies = [
  "lsdocs-ext-ref",
  "lsdocs-extras-plugin",
  "lsdocs-host",
+ "lsdocs-lsp",
  "lsdocs-parser-markdown",
  "lsdocs-parser-rst",
  "lsdocs-plugin-sdk",
