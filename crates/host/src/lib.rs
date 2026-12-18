@@ -370,7 +370,7 @@ async fn parse_text(
         if persist {
             cache.put(key, &result, &result.dependencies);
         } else {
-            cache.remember(key, &result, &result.dependencies);
+            cache.remember(source, key, &result, &result.dependencies);
         }
     }
     Ok(result)
@@ -643,6 +643,10 @@ impl Session {
             report.cached = cache.hits();
             if self.output {
                 cache.prune();
+            } else {
+                // Nothing on disk to prune, but memory fills up as the text
+                // changes (editor text is kept in memory only).
+                cache.prune_memory();
             }
         }
         // Diagnostics plugins sent as notifications, during this build.
@@ -2109,6 +2113,37 @@ mod tests {
         // ... yet reused from memory.
         let report = session.build().await.unwrap();
         assert!(report.cached > 0);
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn memory_cache_stays_bounded() {
+        let root = txt_project("memory-cache");
+        let builtins = Builtins::new().with("txt", || files::txt().cacheable());
+        let cached = BuildOptions {
+            cache: true,
+            output: false,
+        };
+        let mut session = Session::start(config_of(&["txt"]), &root, &builtins, &cached)
+            .await
+            .unwrap();
+        let memory = |s: &Session| s.cache.as_ref().map_or(0, |c| c.memory_len());
+        session.overlays().set("a.txt", "build 0".into());
+        session.build().await.unwrap();
+        let one = memory(&session);
+        // Typing: each parse of new text is remembered...
+        let parser = session.parser();
+        for i in 0..20 {
+            parser.parse("a.txt", &format!("typed {i}")).await.unwrap();
+        }
+        assert!(memory(&session) <= one + 1, "{} entries", memory(&session));
+        // ... and each build of new editor text.
+        for i in 1..6 {
+            session.overlays().set("a.txt", format!("build {i}"));
+            session.build().await.unwrap();
+        }
+        assert_eq!(memory(&session), one);
         session.stop().await;
         let _ = std::fs::remove_dir_all(&root);
     }

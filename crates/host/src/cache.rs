@@ -60,6 +60,8 @@ pub(crate) struct Cache {
     volatile_sources: Mutex<HashSet<String>>,
     /// Keys of results derived from overlay text: kept in memory only.
     volatile_keys: Mutex<HashSet<String>>,
+    /// The key of each source's last one-document parse (memory only).
+    remembered: Mutex<HashMap<String, String>>,
     hits: AtomicUsize,
 }
 
@@ -78,6 +80,7 @@ impl Cache {
             used: Mutex::default(),
             volatile_sources: Mutex::default(),
             volatile_keys: Mutex::default(),
+            remembered: Mutex::default(),
             hits: AtomicUsize::new(0),
         }
     }
@@ -177,9 +180,28 @@ impl Cache {
         self.store(key, value, dependencies, persist);
     }
 
-    /// Stores `value` under `key` in memory only, as [`Cache::put`] does for
-    /// results derived from overlay text.
-    pub fn remember<T: Serialize>(&self, key: &str, value: &T, dependencies: &[String]) {
+    /// Stores `value`, a one-document parse of `source`, under `key` in
+    /// memory only, as [`Cache::put`] does for results derived from overlay
+    /// text. It replaces the source's last one: only the latest text is
+    /// worth keeping while typing.
+    pub fn remember<T: Serialize>(
+        &self,
+        source: &str,
+        key: &str,
+        value: &T,
+        dependencies: &[String],
+    ) {
+        let last = self
+            .remembered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(source.to_owned(), key.to_owned());
+        if let Some(last) = last.filter(|last| last != key) {
+            self.memory
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&last);
+        }
         self.store(key, value, dependencies, false);
     }
 
@@ -245,18 +267,34 @@ impl Cache {
         }
     }
 
+    /// How many entries are in memory.
+    #[cfg(test)]
+    pub fn memory_len(&self) -> usize {
+        self.memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
     /// How many results came from the cache.
     pub fn hits(&self) -> usize {
         self.hits.load(Ordering::Relaxed)
     }
 
-    /// Deletes the entries this build did not use, from memory and disk.
-    pub fn prune(&self) {
+    /// Drops from memory the entries this build did not use (those on disk
+    /// stay there).
+    pub fn prune_memory(&self) {
         let used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         self.memory
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|key, _| used.contains(key));
+    }
+
+    /// Deletes the entries this build did not use, from memory and disk.
+    pub fn prune(&self) {
+        self.prune_memory();
+        let used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
