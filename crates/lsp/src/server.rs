@@ -18,8 +18,8 @@ use crate::diagnostics::{Pending, to_lsp};
 use crate::project::{self, Command, Project, Report};
 use crate::text::{Encoding, LineIndex, apply_change};
 use crate::transport::{
-    METHOD_NOT_FOUND, Message, RequestId, ResponseError, SERVER_NOT_INITIALIZED, TransportError,
-    read_message, write_message,
+    INVALID_PARAMS, METHOD_NOT_FOUND, Message, PARSE_ERROR, RequestId, ResponseError,
+    SERVER_NOT_INITIALIZED, TransportError, read_message, write_message,
 };
 use crate::types;
 use crate::uri::{from_path, normalize, to_path};
@@ -95,7 +95,8 @@ where
         let mut input = BufReader::new(input);
         loop {
             let message = read_message(&mut input).await;
-            let end = !matches!(message, Ok(Some(_)));
+            // A body that is not JSON-RPC leaves the framing intact.
+            let end = !matches!(message, Ok(Some(_)) | Err(TransportError::Body(_)));
             if incoming_tx.send(message).is_err() || end {
                 break;
             }
@@ -125,6 +126,14 @@ where
                     if let Some(end) = server.handle(message, &reports) {
                         break end;
                     }
+                }
+                Some(Err(TransportError::Body(e))) => {
+                    tracing::warn!("a message that is not JSON-RPC: {e}");
+                    server.respond(RequestId::Null, Err(ResponseError {
+                        code: PARSE_ERROR,
+                        message: e,
+                        data: None,
+                    }));
                 }
                 Some(Err(e)) => break Err(ServerError::Transport(e)),
                 Some(Ok(None)) | None => break if server.shutdown { Ok(()) } else { Err(ServerError::Closed) },
@@ -159,6 +168,15 @@ fn params<T: serde::de::DeserializeOwned>(value: Value) -> Option<T> {
             None
         }
     }
+}
+
+/// A request's params, or the error that says they are not what it takes.
+fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ResponseError> {
+    serde_json::from_value(value).map_err(|e| ResponseError {
+        code: INVALID_PARAMS,
+        message: e.to_string(),
+        data: None,
+    })
 }
 
 impl Server {
@@ -224,6 +242,9 @@ impl Server {
             data: None,
         };
         if method == "initialize" {
+            if self.initialized {
+                return Err(error(INVALID_REQUEST, "already initialized"));
+            }
             return Ok(self.initialize(params));
         }
         if !self.initialized {
@@ -237,10 +258,10 @@ impl Server {
                 self.shutdown = true;
                 Ok(Value::Null)
             }
-            "textDocument/completion" => Ok(self.completion(params)),
-            "textDocument/hover" => Ok(self.hover(params)),
-            "textDocument/definition" => Ok(self.definition(params)),
-            "textDocument/codeAction" => Ok(self.code_actions(params)),
+            "textDocument/completion" => Ok(self.completion(typed(params)?)),
+            "textDocument/hover" => Ok(self.hover(typed(params)?)),
+            "textDocument/definition" => Ok(self.definition(typed(params)?)),
+            "textDocument/codeAction" => Ok(self.code_actions(typed(params)?)),
             _ => Err(error(METHOD_NOT_FOUND, &format!("no method {method}"))),
         }
     }
@@ -260,8 +281,8 @@ impl Server {
     }
 
     /// Directive, role and option names where one starts.
-    fn completion(&self, value: Value) -> Value {
-        let items = params::<types::CompletionParams>(value)
+    fn completion(&self, p: types::CompletionParams) -> Value {
+        let items = Some(p)
             .and_then(|p| {
                 let (doc, offset, syntax) = self.at(&p.text_document.uri, p.position)?;
                 let markup = Markup::of(&doc.path);
@@ -284,8 +305,8 @@ impl Server {
     }
 
     /// What the directive or role under the cursor does.
-    fn hover(&self, value: Value) -> Value {
-        params::<types::HoverParams>(value)
+    fn hover(&self, p: types::HoverParams) -> Value {
+        Some(p)
             .and_then(|p| {
                 let (doc, offset, syntax) = self.at(&p.text_document.uri, p.position)?;
                 let target = complete::target(&doc.text, offset, Markup::of(&doc.path))?;
@@ -296,10 +317,7 @@ impl Server {
 
     /// Where the cross-reference under the cursor points, from the last
     /// build (positions are not mapped through edits since).
-    fn definition(&self, value: Value) -> Value {
-        let Some(p) = params::<types::DefinitionParams>(value) else {
-            return Value::Null;
-        };
+    fn definition(&self, p: types::DefinitionParams) -> Value {
         let Some(doc) = self.docs.get(&p.text_document.uri) else {
             return Value::Null;
         };
@@ -344,10 +362,7 @@ impl Server {
     }
 
     /// Code actions for an open document of a project.
-    fn code_actions(&self, value: Value) -> Value {
-        let Some(p) = params::<types::CodeActionParams>(value) else {
-            return json!([]);
-        };
+    fn code_actions(&self, p: types::CodeActionParams) -> Value {
         let uri = p.text_document.uri;
         let Some((doc, id)) = self.docs.get(&uri).and_then(|d| Some((d, d.project?))) else {
             return json!([]);

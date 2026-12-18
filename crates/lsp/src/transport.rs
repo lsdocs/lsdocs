@@ -8,6 +8,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWr
 
 /// The method does not exist.
 pub const METHOD_NOT_FOUND: i64 = -32601;
+/// JSON-RPC: the message is not valid JSON-RPC.
+pub const PARSE_ERROR: i64 = -32700;
 /// The params are not what the method takes.
 pub const INVALID_PARAMS: i64 = -32602;
 /// A request arrived before `initialize`.
@@ -29,6 +31,8 @@ pub enum RequestId {
     Int(i64),
     /// A string.
     Str(String),
+    /// `null`: in an answer to a message whose id could not be read.
+    Null,
 }
 
 /// A response's error.
@@ -187,6 +191,12 @@ fn decode(wire: Wire) -> Result<Message, TransportError> {
         (Some(id), None) => Message::Response {
             id,
             result: wire.result,
+            error: wire.error,
+        },
+        // An answer to a message whose id could not be read.
+        (None, None) if wire.error.is_some() => Message::Response {
+            id: RequestId::Null,
+            result: None,
             error: wire.error,
         },
         (None, None) => return Err(TransportError::Body("neither id nor method".into())),

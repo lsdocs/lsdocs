@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lsdocs_lsp::transport::{Message, RequestId, read_message, write_message};
+use lsdocs_lsp::transport::{Message, RequestId, ResponseError, read_message, write_message};
 use lsdocs_plugin_sdk::doctree::{Document, Link, LinkTarget, Node, Section, Span};
 use lsdocs_plugin_sdk::protocol::{
     Builtins as Syntax, ContentSyntax, Diagnostic, DirectiveSyntax, Fix, OptionSpec, OptionSyntax,
@@ -16,7 +16,7 @@ use lsdocs_plugin_sdk::{
     Rewrite, RewriteDocument, RunProject,
 };
 use serde_json::{Value, json};
-use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf};
+use tokio::io::{AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 use tokio::task::JoinHandle;
 
 /// Reports a `todo` lint finding on each `TODO`; records where `[[` is in
@@ -282,6 +282,13 @@ impl Client {
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.call(method, params).await;
+        assert!(answer.is_ok(), "{method}: {answer:?}");
+        answer.unwrap()
+    }
+
+    /// Sends a request; its result or error.
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, ResponseError> {
         self.next_id += 1;
         let id = RequestId::Int(self.next_id);
         let message = Message::Request {
@@ -297,8 +304,10 @@ impl Client {
                     result,
                     error,
                 } if got == id => {
-                    assert!(error.is_none(), "{method}: {error:?}");
-                    return result.unwrap_or(Value::Null);
+                    return match error {
+                        Some(e) => Err(e),
+                        None => Ok(result.unwrap_or(Value::Null)),
+                    };
                 }
                 Message::Notification { method, params } => self.pending.push((method, params)),
                 Message::Request { id, .. } => self.answer(id).await,
@@ -831,5 +840,34 @@ async fn definition_across_documents() {
         client.request("textDocument/definition", at(1)).await,
         Value::Null
     );
+    assert!(client.stop().await.is_ok());
+}
+
+#[tokio::test]
+async fn bad_messages_are_answered() {
+    let root = dir("bad-messages");
+    project(&root, &[("a.txt", "x\n")]);
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    // Not JSON-RPC, though framed: a parse error, and the server goes on.
+    client
+        .writer
+        .write_all(b"Content-Length: 5\r\n\r\n{bad}")
+        .await
+        .unwrap();
+    let answer = client.read().await;
+    assert!(
+        matches!(&answer, Message::Response { id: RequestId::Null, error: Some(e), .. } if e.code == -32700),
+        "{answer:?}"
+    );
+    let again = client.call("initialize", json!({"capabilities": {}})).await;
+    assert_eq!(again.map_err(|e| e.code), Err(-32600));
+    let bad = client
+        .call("textDocument/hover", json!({"textDocument": 1}))
+        .await;
+    assert_eq!(bad.map_err(|e| e.code), Err(-32602));
+    let a = root.join("docs/a.txt");
+    client.open(&a, "x\n").await;
+    let none = complete(&mut client, &a, 0, 1).await;
+    assert_eq!(none["items"], json!([]));
     assert!(client.stop().await.is_ok());
 }
