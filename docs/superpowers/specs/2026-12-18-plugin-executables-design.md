@@ -232,14 +232,21 @@ How a command runs:
   does. `build-bin.yml` archives only the binary named like the
   package today; it gains an input listing the binaries to pack (default:
   the package's name), for the three crates above.
-- pip: one package per executable (`lsdocs-parser-rst`), wheels with
-  the binary (maturin `bindings = "bin"`, through `build-wheels.yml`).
-- npm: one package per executable (`@lsdocs/parser-rst`) with the
-  binary per platform (a main package plus platform packages as
-  optional dependencies). The org's `build-npm.yml` builds napi addons,
-  not executables, so this needs a new reusable workflow,
-  `build-npm-bin.yml`. pip and npm packages are named after each
-  executable, not the crate.
+- pip and npm: one package per crate, holding every executable the crate
+  has, as cargo-binstall installs them from one archive. Each is named
+  after the executable where the crate has one (`lsdocs-parser-rst`,
+  `@lsdocs/parser-rst`; `lsdocs-extras` for `lsdocs-extras-plugin`), so
+  `uvx lsdocs-parser-rst` and `npx @lsdocs/parser-rst` run it. Where the
+  crate has two, it is named after the crate (`lsdocs-parser-markdown`,
+  `@lsdocs/parser-markdown`; `lsdocs-apidoc-clang`,
+  `@lsdocs/apidoc-clang`), and running one without installing names the
+  package: `uvx --from lsdocs-parser-markdown lsdocs-parser-myst`.
+- pip: wheels with the binaries (maturin `bindings = "bin"`, through
+  `build-wheels.yml`).
+- npm: a main package with a `bin` entry per executable (a launcher
+  each) plus one package per platform with the binaries, as optional
+  dependencies. The org's `build-npm.yml` builds napi addons, not
+  executables, so this needs a new reusable workflow, `build-npm-bin.yml`.
 - lsdocs' dependency on the library crates must not grow: the
   executable's own dependencies (clap, if any) stay out of what lsdocs
   builds (a separate bin crate, or a default-off feature; the

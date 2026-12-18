@@ -484,10 +484,10 @@ crate, the tag job with `build-bin.yml` (`binaries` where the crate
 has several), pip and npm packaging, and a test that the binary's
 `--version` names `protocol 0.8.0`.
 
-| Repository | Crate | Executables (npm name) |
+| Repository | Crate | Executables (pip/npm package) |
 |---|---|---|
-| lsdocs-markdown | `lsdocs-parser-markdown` | `lsdocs-parser-myst` (`@lsdocs/parser-myst`), `lsdocs-parser-pulldown-cmark` (`@lsdocs/parser-pulldown-cmark`) |
-| lsdocs-apidoc-clang | `lsdocs-apidoc-clang` | `lsdocs-apidoc-c`, `lsdocs-apidoc-cpp` |
+| lsdocs-markdown | `lsdocs-parser-markdown` | `lsdocs-parser-myst`, `lsdocs-parser-pulldown-cmark` (both in `lsdocs-parser-markdown`, `@lsdocs/parser-markdown`) |
+| lsdocs-apidoc-clang | `lsdocs-apidoc-clang` | `lsdocs-apidoc-c`, `lsdocs-apidoc-cpp` (both in `lsdocs-apidoc-clang`, `@lsdocs/apidoc-clang`) |
 | lsdocs-ext-ref | `lsdocs-ext-ref`, `lsdocs-ext-links` | `lsdocs-ext-ref`, `lsdocs-ext-links` |
 | lsdocs-extras | `lsdocs-extras-plugin` | `lsdocs-extras` |
 | lsdocs-render-html | `lsdocs-render-html` | `lsdocs-render-html` |
