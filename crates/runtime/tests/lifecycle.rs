@@ -174,7 +174,7 @@ fn exits_entry() -> lsdocs_config::Plugin {
     lsdocs_config::Plugin {
         name: "exits".into(),
         launch: Launch::External {
-            command: Command::Program {
+            command: Command {
                 program: exe.to_string_lossy().into_owned(),
                 args: vec![
                     "--exact".into(),
@@ -352,7 +352,7 @@ async fn a_broken_connection_to_a_live_plugin_is_a_request_error() {
     let entry = lsdocs_config::Plugin {
         name: "bad".into(),
         launch: Launch::External {
-            command: Command::Program {
+            command: Command {
                 program: python,
                 args: vec![script.to_string_lossy().into_owned()],
             },
@@ -447,7 +447,7 @@ fn hooks_entry(python: String, args: &[&str]) -> lsdocs_config::Plugin {
     lsdocs_config::Plugin {
         name: "hooks".into(),
         launch: Launch::External {
-            command: Command::Program {
+            command: Command {
                 program: python,
                 args: all,
             },

@@ -11,7 +11,7 @@ plugin), but what it outputs is up to the renderer: a render plugin can
 produce other formats, such as LaTeX or PDF.
 
 This repository holds the host and the `lsdocs` command line tool
-(`build`, `lint`, `serve`, `lsp`, `init`, `shapes`); the protocol, the SDKs, the parsers and the
+(`build`, `lint`, `serve`, `lsp`, `init`, `shapes`, `commands`); the protocol, the SDKs, the parsers and the
 other plugins are the organization's other repositories
 (https://github.com/lsdocs; the map is in ARCHITECTURE.md, "The split").
 Documentation: https://lsdocs.github.io.
@@ -51,6 +51,16 @@ version` and asks every plugin to build that version, which the
 keeping `versions.json` and alias redirects next to the version folders.
 `build`'s options go on either side of `version`.
 
+A plugin may offer commands: command-line tools of its own, such as
+parser-rst's `rst-linter`. In a project, `lsdocs <name> [args...]` runs
+one of its plugins' commands, with the arguments untouched, the user's
+working directory, stdin, stdout and stderr, and exits with the command's
+exit code (1 for one outside 0 to 255); `lsdocs commands` lists them,
+with their plugins. lsdocs' own subcommands come first: a plugin's
+command named like one is reached only through the plugin's executable.
+Outside a project, run the plugin's executable directly
+(`lsdocs-parser-rst rst-linter`).
+
 The built-in plugins are default features of the `lsdocs` crate, one per
 builtin (`parser-myst`, `render-html`, `apidoc-python`, ...); without
 them (`--no-default-features`) lsdocs builds with none.
@@ -81,6 +91,10 @@ them (`--no-default-features`) lsdocs builds with none.
   Without the editor watching files for it, it checks the config files
   itself every second; when the editor watches them, paths are sent as
   glob patterns unescaped (a `[`, `{` or `*` in a path is read as one).
+
+- `lsdocs <name>` and `lsdocs commands` start every plugin of the project
+  to learn the commands they offer (all at once), each time; nothing is
+  cached.
 
 ## TODO
 

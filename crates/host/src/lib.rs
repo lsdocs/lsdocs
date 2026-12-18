@@ -69,6 +69,7 @@ pub use normalize::slug;
 
 pub use lsdocs_protocol::shape;
 pub use lsdocs_runtime::Builtins;
+pub use lsdocs_runtime::command;
 pub use lsdocs_runtime::config_dir;
 use lsdocs_runtime::{PluginClient, PluginError, Plugins, discover, initialize_params};
 pub use lsdocs_runtime::{collections, graph};
@@ -751,6 +752,12 @@ fn host_info() -> ProgramInfo {
         name: "lsdocs".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     }
+}
+
+/// The `initialize` params of a command session (see [`command`]): the
+/// project's, with no file list.
+pub fn command_init(config: &Config, root: &Path) -> lsdocs_protocol::InitializeParams {
+    init_params(config, root, Vec::new())
 }
 
 /// The `initialize` params for the project, with the stash root under the
@@ -1809,7 +1816,7 @@ mod tests {
             plugins: vec![lsdocs_config::Plugin {
                 name: "old".into(),
                 launch: lsdocs_config::Launch::External {
-                    command: lsdocs_config::Command::Program {
+                    command: lsdocs_config::Command {
                         program: python,
                         args: vec![
                             script.to_string_lossy().into_owned(),
@@ -1860,7 +1867,7 @@ mod tests {
         let external = |name: &str, args: &[&str]| lsdocs_config::Plugin {
             name: name.into(),
             launch: lsdocs_config::Launch::External {
-                command: lsdocs_config::Command::Program {
+                command: lsdocs_config::Command {
                     program: python.clone(),
                     args: std::iter::once(script.to_string_lossy().into_owned())
                         .chain(args.iter().map(|a| (*a).to_owned()))

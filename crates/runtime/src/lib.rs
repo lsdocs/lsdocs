@@ -11,6 +11,7 @@
 //! plugins without building.
 
 pub mod collections;
+pub mod command;
 pub mod definitions;
 mod error;
 pub mod graph;

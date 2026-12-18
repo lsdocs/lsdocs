@@ -1,11 +1,13 @@
 //! The lsdocs command-line interface.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use lsdocs_config::{Config, Overrides, Versioning};
 use lsdocs_host::{BuildOptions, Builtins};
+mod commands;
 mod diagnostics;
 mod keys;
 mod lint;
@@ -15,7 +17,12 @@ mod shapes;
 
 /// A documentation processor with language-agnostic plugins.
 #[derive(Debug, Parser)]
-#[command(name = "lsdocs", version)]
+#[command(
+    name = "lsdocs",
+    version,
+    after_help = "In a project, `lsdocs <name> [args...]` runs a command of one of its \
+                  plugins (`lsdocs commands` lists them)."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -139,13 +146,21 @@ enum Commands {
     /// Run the language server: LSP over stdio, for the projects (each
     /// `lsdocs.toml`) of the editor's workspace folders.
     Lsp,
+    /// List the commands the project's plugins offer, run as
+    /// `lsdocs <name> [args...]`.
+    #[command(name = "commands")]
+    List,
     /// Serve a builtin plugin over stdio (or `LSDOCS_PIPE`), as an
     /// out-of-process plugin. Used for testing.
-    #[command(hide = true)]
-    Plugin {
+    #[command(hide = true, name = "plugin-test")]
+    PluginTest {
         /// Builtin name, e.g. `parser-myst`.
         name: String,
     },
+    /// A command of one of the project's plugins, and its arguments
+    /// (untouched).
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 /// What `lsdocs build` builds besides the plain project.
@@ -245,7 +260,9 @@ fn main() -> ExitCode {
         client_log: matches!(cli.command, Commands::Lsp),
         // A plugin process's stderr is the host's log: only problems.
         default: match cli.command {
-            Commands::Plugin { .. } | Commands::Lsp => "warn",
+            Commands::PluginTest { .. } | Commands::Lsp => "warn",
+            // A command's output is the user's: only problems besides it.
+            Commands::External(_) | Commands::List => "warn",
             _ => "info",
         },
     });
@@ -363,7 +380,15 @@ fn main() -> ExitCode {
             ))
             .map(|()| ExitCode::SUCCESS),
         Commands::Init { dir } => init(&dir),
-        Commands::Plugin { name } => runtime.block_on(serve_builtin(&name)),
+        Commands::PluginTest { name } => runtime.block_on(serve_builtin(&name)),
+        Commands::List => return runtime.block_on(commands::list(&cwd())),
+        Commands::External(words) => {
+            let code = runtime.block_on(commands::run(&cwd(), words));
+            // A command's handler may still be reading stdin on a blocking
+            // thread: do not wait for it.
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+            return code;
+        }
         Commands::Lsp => {
             let result = runtime.block_on(lsp());
             // Stdin is read on a blocking thread that stays in `read`:
@@ -380,6 +405,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The working directory (`.` if it cannot be read).
+fn cwd() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// Serves the language server on stdin and stdout until the client exits.
