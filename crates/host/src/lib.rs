@@ -1809,7 +1809,7 @@ mod tests {
             plugins: vec![lsdocs_config::Plugin {
                 name: "old".into(),
                 launch: lsdocs_config::Launch::External {
-                    command: lsdocs_config::Command::Program {
+                    command: lsdocs_config::Command {
                         program: python,
                         args: vec![
                             script.to_string_lossy().into_owned(),
@@ -1860,7 +1860,7 @@ mod tests {
         let external = |name: &str, args: &[&str]| lsdocs_config::Plugin {
             name: name.into(),
             launch: lsdocs_config::Launch::External {
-                command: lsdocs_config::Command::Program {
+                command: lsdocs_config::Command {
                     program: python.clone(),
                     args: std::iter::once(script.to_string_lossy().into_owned())
                         .chain(args.iter().map(|a| (*a).to_owned()))

@@ -11,10 +11,10 @@ use lsdocs_config::{Command, Launch, Transport as TransportKind};
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Plugin};
 use lsdocs_protocol::doctree::Document;
 use lsdocs_protocol::{
-    Capabilities, CollectionParams, Data, Diagnostic, Entry, HookDecl, HookDocumentParams,
-    HookDocumentResult, HookProjectParams, HookProjectResult, HostParseParams, InitializeParams,
-    InitializedParams, LogLevel, PROTOCOL_VERSION, ParseParams, ParseResult, RenderParams,
-    RenderResult, SiteInfo, Syntax, notification, request,
+    Capabilities, CollectionParams, CommandParams, CommandResult, Data, Diagnostic, Entry,
+    HookDecl, HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult,
+    HostParseParams, InitializeParams, InitializedParams, LogLevel, PROTOCOL_VERSION, ParseParams,
+    ParseResult, RenderParams, RenderResult, SiteInfo, Syntax, notification, request,
 };
 use lsdocs_rpc::transport::{Transport, pipe};
 use lsdocs_rpc::{Options, Peer, Router};
@@ -182,10 +182,19 @@ impl Events {
     }
 }
 
+/// What a plugin process started on the pipe transport gets as stdin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stdin {
+    /// Nothing: a build's plugins do not read the user's input.
+    Null,
+    /// The user's: a command may read it.
+    Inherit,
+}
+
 /// Events from an in-process plugin, delivered straight to [`Events`].
-struct InProcessSink {
-    plugin: String,
-    events: Events,
+pub(crate) struct InProcessSink {
+    pub(crate) plugin: String,
+    pub(crate) events: Events,
 }
 
 impl EventSink for InProcessSink {
@@ -249,6 +258,18 @@ impl PluginClient {
         root: &Path,
         builtins: &Builtins,
         events: &Events,
+    ) -> Result<Self, PluginError> {
+        Self::start_with(entry, init, root, builtins, events, Stdin::Null).await
+    }
+
+    /// [`PluginClient::start`], giving a pipe-transport process `stdin`.
+    pub(crate) async fn start_with(
+        entry: &lsdocs_config::Plugin,
+        init: &InitializeParams,
+        root: &Path,
+        builtins: &Builtins,
+        events: &Events,
+        stdin: Stdin,
     ) -> Result<Self, PluginError> {
         let name = entry.name.clone();
         let files = compile_globs(&name, &entry.files)?;
@@ -314,7 +335,10 @@ impl PluginClient {
                         let listener = pipe::Listener::bind(&pipe_name)
                             .map_err(|e| PluginError::launch(&name, e))?;
                         cmd.env(pipe::ENV_VAR, &pipe_name)
-                            .stdin(Stdio::null())
+                            .stdin(match stdin {
+                                Stdin::Null => Stdio::null(),
+                                Stdin::Inherit => Stdio::inherit(),
+                            })
                             .stdout(Stdio::inherit());
                         let mut child = spawn(&name, &mut cmd)?;
                         let transport = tokio::select! {
@@ -624,6 +648,26 @@ impl PluginClient {
         }
     }
 
+    /// Runs one of the plugin's commands (`command`) and returns its exit
+    /// code. With no time limit: a command may wait on the user. Only for a
+    /// process plugin; [`crate::command::run`] runs a built-in's directly.
+    pub async fn command(&self, params: CommandParams) -> Result<CommandResult, PluginError> {
+        let name = params.name.clone();
+        let result = match &self.kind {
+            Kind::InProcess { .. } => {
+                Err("an in-process plugin's command runs directly".to_owned())
+            }
+            Kind::Remote { peer, .. } => peer
+                .request::<request::Command>(&params)
+                .await
+                .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(message) => Err(self.failed("command", &name, message).await),
+        }
+    }
+
     /// Stops the plugin: `shutdown`, `exit`, then waits for the process,
     /// killing it if it does not exit in time.
     pub async fn shutdown(self) -> Result<(), PluginError> {
@@ -742,26 +786,9 @@ fn command_for(command: &Command, root: &Path) -> tokio::process::Command {
             program.into()
         }
     };
-    match command {
-        Command::Program { program, args } => {
-            let mut cmd = tokio::process::Command::new(resolve(program));
-            cmd.args(args);
-            cmd
-        }
-        Command::Python { module } => {
-            let python = std::env::var("LSDOCS_PYTHON")
-                .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.to_owned());
-            let mut cmd = tokio::process::Command::new(python);
-            cmd.args(["-m", module]);
-            cmd
-        }
-        Command::Node { entry } => {
-            let node = std::env::var("LSDOCS_NODE").unwrap_or_else(|_| "node".to_owned());
-            let mut cmd = tokio::process::Command::new(node);
-            cmd.arg(root.join(entry));
-            cmd
-        }
-    }
+    let mut cmd = tokio::process::Command::new(resolve(&command.program));
+    cmd.args(&command.args);
+    cmd
 }
 
 fn spawn(plugin: &str, cmd: &mut tokio::process::Command) -> Result<Child, PluginError> {

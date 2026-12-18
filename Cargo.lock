@@ -94,12 +94,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arraydeque"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
-
-[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -215,9 +209,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.14.0"
+version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
+checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -695,11 +689,10 @@ dependencies = [
 
 [[package]]
 name = "granit-parser"
-version = "3.1.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfca8de6ceb4723d6793dd7af8e5afbcff4232e619b4314bb060ed80e36e477c"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
 dependencies = [
- "arraydeque",
  "smallvec",
 ]
 
@@ -1139,7 +1132,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-config"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#c3a655747373300d2040b0b29602dc37477a9a32"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#a1f702fa45a50e62c4d9091d41a63b3265982261"
 dependencies = [
  "serde",
  "serde_json",
@@ -1263,7 +1256,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#7e8b438a28a02926b67fb89f9b3c29f1522aa7c0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#4db40ce5805a830156c41c207bf83baae4628d5d"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -1277,7 +1270,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#7e8b438a28a02926b67fb89f9b3c29f1522aa7c0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#4db40ce5805a830156c41c207bf83baae4628d5d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1287,7 +1280,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#c3a655747373300d2040b0b29602dc37477a9a32"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#a1f702fa45a50e62c4d9091d41a63b3265982261"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -1312,7 +1305,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#7e8b438a28a02926b67fb89f9b3c29f1522aa7c0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#4db40ce5805a830156c41c207bf83baae4628d5d"
 dependencies = [
  "bytes",
  "futures-util",
