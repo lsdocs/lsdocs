@@ -225,3 +225,42 @@ fn a_shadowed_command_is_warned() {
         "{err}"
     );
 }
+
+/// Ctrl+C (SIGINT) while a plugin's command runs is the plugin's to
+/// handle: lsdocs keeps waiting and exits with the command's code.
+#[cfg(unix)]
+#[test]
+fn sigint_waits_for_the_command() {
+    use std::io::{BufRead, BufReader};
+
+    let dir = project("sigint", &entry("test"));
+    let mut child = Command::new(LSDOCS)
+        .arg("echo-line")
+        .current_dir(&dir)
+        .env_remove("LSDOCS_LOG")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let early = child.try_wait().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"after\n").ok();
+    drop(input);
+    let status = child.wait().unwrap();
+    assert!(early.is_none(), "lsdocs ended on SIGINT: {early:?}");
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
+    assert_eq!(rest, "after\n");
+    assert_eq!(status.code(), Some(0));
+}
