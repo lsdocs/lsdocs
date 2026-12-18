@@ -378,43 +378,73 @@ async fn parse_text(
 
 /// Parses one document at a time, beside builds: the language server's
 /// as-you-type parse. Taken from a session with [`Session::parser`], it
-/// holds the session's plugins as they were then, so take a new one after
-/// a build restarts them (or a new session starts). Results are cached in
-/// memory only.
+/// parses with the session's running plugins, those a build started again
+/// included, until the session stops. Results are cached in memory only.
 #[derive(Clone)]
 pub struct DocumentParser {
+    parsers: SharedParsers,
+    cache: Option<Arc<cache::Cache>>,
+}
+
+/// A session's [`Parsers`], shared with its [`DocumentParser`]s.
+type SharedParsers = Arc<std::sync::RwLock<Arc<Parsers>>>;
+
+/// What a [`DocumentParser`] parses with: the running plugins and their
+/// declared syntax. Empty while the plugins restart and once the session
+/// stopped, so that the session holds the only lasting handle to each
+/// plugin and can shut it down.
+#[derive(Default)]
+struct Parsers {
     plugins: Vec<Arc<PluginClient>>,
     syntax: Arc<Syntax>,
     syntax_key: Arc<Vec<u8>>,
-    cache: Option<Arc<cache::Cache>>,
+}
+
+impl Parsers {
+    fn of(plugins: &Plugins) -> Self {
+        let syntax = plugins.syntax();
+        Self {
+            plugins: plugins.clients().to_vec(),
+            syntax_key: Arc::new(serde_json::to_vec(&syntax).unwrap_or_default()),
+            syntax: Arc::new(syntax),
+        }
+    }
 }
 
 impl fmt::Debug for DocumentParser {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DocumentParser")
-            .field("plugins", &self.plugins.len())
+            .field("plugins", &self.current().plugins.len())
             .finish_non_exhaustive()
     }
 }
 
 impl DocumentParser {
+    fn current(&self) -> Arc<Parsers> {
+        match self.parsers.read() {
+            Ok(p) => p.clone(),
+            Err(e) => e.into_inner().clone(),
+        }
+    }
+
     /// Whether a plugin parses `source`.
     pub fn handles(&self, source: &str) -> bool {
-        parser_for(&self.plugins, source).is_some()
+        parser_for(&self.current().plugins, source).is_some()
     }
 
     /// Parses `text` as `source` (relative to the source directory, `/`
     /// separators): `None` when no plugin parses it. The diagnostics are
     /// the parse stage's, as a build reports them for that document.
     pub async fn parse(&self, source: &str, text: &str) -> Result<Option<ParseResult>, HostError> {
-        let Some(parser) = parser_for(&self.plugins, source) else {
+        let parsers = self.current();
+        let Some(parser) = parser_for(&parsers.plugins, source) else {
             return Ok(None);
         };
         let mut result = parse_text(
             parser,
             &self.cache,
-            &self.syntax,
-            &self.syntax_key,
+            &parsers.syntax,
+            &parsers.syntax_key,
             source,
             text,
             false,
@@ -512,6 +542,8 @@ pub struct Session {
     dependencies: std::collections::BTreeSet<PathBuf>,
     /// Editor text over source files.
     overlays: Overlays,
+    /// What the session's [`DocumentParser`]s parse with.
+    parsers: SharedParsers,
 }
 
 impl fmt::Debug for Session {
@@ -547,6 +579,7 @@ impl Session {
         );
         Ok(Self {
             root: root.to_path_buf(),
+            parsers: Arc::new(std::sync::RwLock::new(Arc::new(Parsers::of(&plugins)))),
             plugins,
             cache,
             earlier,
@@ -563,19 +596,24 @@ impl Session {
     /// process exited.
     pub async fn build(&mut self) -> Result<BuildReport, HostError> {
         let files = discover(&self.root.join(&self.config.source_dir))?;
-        if files != self.plugins.init().project.files {
+        // Parsers let go of the plugins while they start again: a plugin
+        // is shut down only once nothing else holds it.
+        self.share_parsers(false);
+        let started = if files != self.plugins.init().project.files {
             tracing::info!("source files added or removed; restarting plugins");
             let init = init_params(&self.config, &self.root, files);
             let _phase = Phase::start(
                 "start",
                 format_args!("{} plugin(s)", self.config.plugins.len()),
             );
-            self.plugins.restart(init).await?;
+            self.plugins.restart(init).await
         } else {
             // A plugin that exited (during the last build, say) is started
             // again; one still dead fails this build.
-            self.plugins.revive().await?;
-        }
+            self.plugins.revive().await.map(drop)
+        };
+        self.share_parsers(true);
+        started?;
         if let Some(cache) = &self.cache {
             cache.begin_build();
             cache.set_volatile(self.overlays.sources());
@@ -641,12 +679,23 @@ impl Session {
     /// A parser for one document at a time that runs beside builds (see
     /// [`DocumentParser`]).
     pub fn parser(&self) -> DocumentParser {
-        let syntax = self.plugins.syntax();
         DocumentParser {
-            plugins: self.plugins.clients().to_vec(),
-            syntax_key: Arc::new(serde_json::to_vec(&syntax).unwrap_or_default()),
-            syntax: Arc::new(syntax),
+            parsers: self.parsers.clone(),
             cache: self.cache.clone(),
+        }
+    }
+
+    /// Sets what this session's [`DocumentParser`]s parse with: the
+    /// running plugins or (`false`) none.
+    fn share_parsers(&self, running: bool) {
+        let parsers = Arc::new(if running {
+            Parsers::of(&self.plugins)
+        } else {
+            Parsers::default()
+        });
+        match self.parsers.write() {
+            Ok(mut p) => *p = parsers,
+            Err(e) => *e.into_inner() = parsers,
         }
     }
 
@@ -687,6 +736,7 @@ impl Session {
 
     /// Stops every plugin.
     pub async fn stop(self) {
+        self.share_parsers(false);
         self.plugins.stop().await;
     }
 }
@@ -2097,6 +2147,59 @@ mod tests {
         let parser = session.parser();
         assert!(!parser.handles("x.unknown"));
         assert!(parser.parse("x.unknown", "").await.unwrap().is_none());
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A `.txt` parser whose one diagnostic says how many files its
+    /// `initialize` listed.
+    struct Counting;
+
+    impl lsdocs_plugin_sdk::Parser for Counting {
+        fn extensions(&self) -> Vec<String> {
+            vec!["txt".into()]
+        }
+        fn builtins(&self) -> lsdocs_plugin_sdk::protocol::Builtins {
+            lsdocs_plugin_sdk::protocol::Builtins::default()
+        }
+        async fn parse(
+            &self,
+            params: lsdocs_plugin_sdk::protocol::ParseParams,
+            ctx: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<lsdocs_plugin_sdk::protocol::ParseResult> {
+            Ok(lsdocs_plugin_sdk::protocol::ParseResult {
+                document: lsdocs_plugin_sdk::doctree::Document::new(params.source),
+                diagnostics: vec![Diagnostic {
+                    message: format!("files: {}", ctx.project().files.len()),
+                    ..Diagnostic::default()
+                }],
+                ..Default::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn parser_follows_restarted_plugins() {
+        let root = txt_project("document-parser-restart");
+        let builtins = Builtins::new().with("txt", || {
+            lsdocs_plugin_sdk::Plugin::new("txt", "0").parser(Counting)
+        });
+        let mut session = Session::start(config_of(&["txt"]), &root, &builtins, &NO_OUTPUT)
+            .await
+            .unwrap();
+        let parser = session.parser();
+        let message = |r: Option<ParseResult>| r.map(|r| r.diagnostics[0].message.clone());
+        assert_eq!(
+            message(parser.parse("a.txt", "1").await.unwrap()).as_deref(),
+            Some("files: 2")
+        );
+        // A new file: the build restarts the plugins.
+        std::fs::write(root.join("docs/c.txt"), "c").unwrap();
+        session.build().await.unwrap();
+        assert_eq!(
+            message(parser.parse("a.txt", "2").await.unwrap()).as_deref(),
+            Some("files: 3")
+        );
         session.stop().await;
         let _ = std::fs::remove_dir_all(&root);
     }
