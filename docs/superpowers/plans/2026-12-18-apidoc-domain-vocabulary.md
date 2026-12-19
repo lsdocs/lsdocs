@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Each apidoc language declares its own directives, roles and aliases from one vocabulary; transform-links learns roles from a `link-roles` collection instead of a Sphinx table; C++ references fall back to C.
+**Goal:** Each apidoc language declares its own directives, roles and aliases from one vocabulary; transform-links learns roles from a `link-roles` collection instead of a Sphinx table; one apidoc-clang plugin hosts C and C++, and C++ references fall back to C.
 
-**Architecture:** lsdocs-apidoc's `Language` trait gets a `vocabulary()` that the framework turns into every directive, role and `link-roles` entry. transform-links reads `link-roles` (written by apidoc, ext-ref and sphinx-addons) and drops its table. apidoc-clang stops qualifying names by header and records `extern "C"` linkage.
+**Architecture:** lsdocs-apidoc's `Language` trait gets a `vocabulary()` that the framework turns into every directive, role and `link-roles` entry. A plugin hosts a family of languages (one, or C and C++) with one extraction, one set of hooks and one index, so fallback domains resolve inside the plugin. transform-links reads `link-roles` (written by apidoc, ext-ref and sphinx-addons) and drops its table. apidoc-clang becomes one family: a header's language comes from its extension or a per-path setting, names drop the header, and `extern "C"` items are also C targets.
 
 **Tech Stack:** Rust 2024, lsdocs-plugin-sdk, nur tasks (`mise exec -- nur ci`), libclang (apidoc-clang).
 
@@ -20,6 +20,8 @@
 - Entries of `link-roles` for one `(domain, role)` are united: `kinds` together, `domains` in order of first appearance.
 - Only `std:any` takes every kind of every domain.
 - No migration notes in docs; breaking changes go in PR bodies.
+- Fallback domains are domains of the same plugin; no plugin reads another apidoc plugin's index.
+- Header languages: `.h` is `c`; `.hh`, `.hpp`, `.hxx`, `.h++`, `.ipp`, `.tpp` are `cpp`; `extensions` overrides per extension; a `paths` entry's `language` wins over `extensions`.
 - Each repo's work is on a branch `feat/domain-vocabulary`; tier 2 builds against tier 1 with `nur link ../<repo>` and undoes it with `nur unlink <repo>` (never a bare `nur unlink`).
 - Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
@@ -27,7 +29,7 @@
 
 - A page using an old Sphinx name that is not an alias (`cpp:namespace` as a scope setter, `py:auto`): it gets an unknown-directive diagnostic, not silent output. Test: Task 2 `undeclared_names_are_not_directives`.
 - A domain alias page (`js:func` with the TypeScript plugin) resolves to `ts` items and still reaches a Sphinx JS inventory. Test: Task 4 `alias_domain_searches_target_then_own`, Task 9 `js_func_reaches_a_js_inventory_with_ts_configured`.
-- A C++ reference to a name in both `cpp` and `c` links the C++ item, never the C one. Test: Task 3 `own_domain_wins_over_fallback`.
+- A C++ reference to a name in both `cpp` and `c` links the C++ item, never the C one, on written and generated pages. Test: Task 12 `own_domain_wins_over_fallback`, `generated_page_falls_back_within_family`.
 - A scope construct with content followed by siblings: the siblings are outside it. Test: Task 2 `scope_with_content_ends_with_the_block`.
 - Two plugins writing `link-roles` for one role with different kinds: the union applies regardless of order. Test: Task 4 `entries_for_one_role_unite`.
 
@@ -116,7 +118,7 @@ pub struct LinkRoleEntry { pub domain: String, pub role: String, pub kinds: Vec<
 ```
 
 - `generate` writes one `LinkRoleEntry` per declared role and role alias: `domains` = `[domain] + fallback`; for the domain alias, `(alias, role)` with `domains` = `[domain, alias] + fallback`. `link_target` uses `entry.object_type`.
-- `apply` reads `apidoc-<f>-index` for each fallback `f` (declared reads at plugin build); a role that misses its own index tries each fallback's index in order before leaving a `pending_reference`.
+- `apply` reads `apidoc-<f>-index` for each fallback `f` (declared reads at plugin build); a role that misses its own index tries each fallback's index in order before leaving a `pending_reference`. (Superseded by Task 12: the fallback moves inside a family's own index.)
 
 - [ ] **Step 1: Write the failing tests:**
   - `link_roles_entries`: the test language with `fallback: ["c"]` writes `{domain:"tl", role:"func", kinds:["function","classmethod"], domains:["tl","c"]}` and `{domain:"tla", role:"func", kinds:[...], domains:["tl","tla","c"]}`, and the same for `meth`.
@@ -149,6 +151,55 @@ pub struct LinkRoleEntry { pub domain: String, pub role: String, pub kinds: Vec<
 - [ ] **Step 3: Implement.** Declare `.reads(&LINK_ROLES)` on `resolve`; build the united map once per run.
 - [ ] **Step 4: Run** `mise exec -- nur ci` — Expected: PASS (update the hook-declaration snapshot test for the new read).
 - [ ] **Step 5: Commit** `feat!: resolve roles from link-roles; drop the Sphinx table`.
+
+### Task 12: Language families (lsdocs-apidoc)
+
+Numbered 12 so Tasks 1–11 keep their numbers; it belongs to tier 1 and lands on lsdocs-apidoc's `feat/domain-vocabulary` branch (lsdocs-apidoc#35), after Task 3.
+
+**Files:**
+- Create: `crates/apidoc-plugin/src/family.rs`
+- Modify: `crates/apidoc-plugin/src/lib.rs` (`plugin`, `Options`, `FRAMEWORK_SETTINGS`, `Generate`, `Apply`, crate docs), `crates/apidoc-plugin/src/domain.rs`, `crates/apidoc-plugin/src/render.rs`, `crates/apidoc-plugin/src/vocabulary.rs` (`problems`), `crates/apidoc/src/model.rs` (`Item.domain`), `README.md`
+- Test: `crates/apidoc-plugin/src/tests.rs`
+
+**Interfaces:**
+- Consumes: Tasks 1–3.
+- Produces (re-exported from `lsdocs_apidoc_plugin`):
+
+```rust
+pub trait Family: Send + Sync + 'static {
+    type Language: Language;
+    /// "clang": the plugin is `apidoc-<name>`, its index `apidoc-<name>-index`.
+    fn name(&self) -> &str;
+    /// One per domain, in declaration order.
+    fn languages(&self) -> Vec<Self::Language>;
+    /// The package's own settings, besides the framework's.
+    fn settings(&self) -> &[(&str, lsdocs_plugin_sdk::config::Kind)];
+    /// One extraction for every language; top-level items name their domain.
+    fn extract(&self, options: &Value, root: &Path) -> Result<Extracted, String>;
+}
+pub fn family<F: Family>(family: F, version: &str) -> Plugin;
+// unchanged signature: a family of one whose name is the language's domain
+pub fn plugin<L: Language>(language: L, version: &str) -> Plugin;
+```
+
+- `Item.domain: Option<String>` (serde: skip if none) on top-level items; `None` is the family's first language; members inherit their parent's.
+- One index collection, `apidoc-<name>-index`, holding every domain's entries (`Entry.domain` already records it). The cross-plugin `apidoc-<f>-index` reads and `Fallbacks` from Task 3 are removed; a role that misses its own domain tries each fallback domain in the same index, in `apply` and on generated pages (`render.rs` no longer passes `&[]`).
+- `Vocabulary::problems` (as a family check, `family_problems(&F) -> Vec<String>`) also reports a fallback naming a domain outside the family.
+- Settings: `primary` is a domain name (`Kind::String`), not a flag; a table named after a domain overrides `output` and `title` for it (`[cpp] output = "api/cxx"`); `output` defaults to `api/<domain>` per domain.
+- The `Language::extract` and `Language::settings` methods stay for a family of one; a `Family` implementation is what multi-language packages write.
+
+- [ ] **Step 1: Write the failing tests** with a test family `tf` of the existing `Tl` language (domain `tl`, `fallback: ["c"]`) and a minimal `c` language (constructs function; role `func` [function]):
+  - `family_declares_every_language`: the plugin is `apidoc-tf`; it declares `c:function`, `c:auto-function`, `tl:...` (Task 1's list) and both domains' roles; it reads and writes `apidoc-tf-index` and no `apidoc-c-index`.
+  - `role_falls_back_within_family`: a written page `{tl:func}`add`` with `add` extracted as a `c` function → link to `api/c/<page>#c.add`.
+  - `generated_page_falls_back_within_family`: a generated `tl` item whose docstring has `{tl:func}`add`` → the same link, with no transform-links in the run.
+  - `own_domain_wins_over_fallback` (ported): `add` in both domains → the `tl` item.
+  - `fallback_outside_family_is_a_problem`: a family of `Tl` alone (fallback `c` absent) → `family_problems` names `c`.
+  - `primary_names_a_domain`: `primary = "c"` declares unprefixed `func` for `c` only; `primary = true` is a settings error naming the expected domain name.
+  - `output_per_domain`: default pages under `api/tl/` and `api/c/`; `[c] output = "api/cee"` moves only `c`'s.
+- [ ] **Step 2: Run** `cargo test -p lsdocs-apidoc-plugin family_declares` — Expected: FAIL to compile (`family` missing).
+- [ ] **Step 3: Implement** `family.rs`; `plugin()` wraps a language as a family of one; delete Task 3's cross-plugin reads and the `role_falls_back_to_c_index` / `apply_reads_fallback_indexes` tests they replaced.
+- [ ] **Step 4: Run** `mise exec -- nur ci` — Expected: PASS.
+- [ ] **Step 5: Commit** `feat!: language families share one plugin, index and fallback`. Update the crate docs and README (families, `primary` as a domain, per-domain tables) in the same commit, and the PR body (#35) for the new breaking changes.
 
 Open the tier 1 PRs (lsdocs-apidoc, lsdocs-transform-links). Tier 2 waits for their merge.
 
@@ -195,18 +246,21 @@ Each plugin task: replace `objects()`/`roles()` with `vocabulary()`, set `constr
 - [ ] **Step 1: Failing tests:** `declares_the_ts_vocabulary` (with the `js:` names) and asserts `vocabulary().problems()` is empty; `js_prefix_describes_ts_items` (`js:function:: f()` → anchor `ts.f`); `link_roles_for_js_search_ts_then_js`.
 - [ ] **Steps 2–5** as Task 5 (`cargo test -p lsdocs-apidoc-typescript declares_the_ts`).
 
-### Task 8: C and C++ vocabularies, header-free names, C linkage (lsdocs-apidoc-clang)
+### Task 8: apidoc-clang as one family: vocabularies, header languages, C linkage (lsdocs-apidoc-clang)
 
-**Files:** `crates/apidoc-clang/src/lib.rs`, `src/extract.rs`, `src/tests.rs`, `sample/` (if its pages name old directives)
+**Files:** `crates/apidoc-clang/src/lib.rs`, `src/extract.rs`, `src/tests.rs`, `src/bin/` (`lsdocs-apidoc-c.rs` and `lsdocs-apidoc-cpp.rs` replaced by `lsdocs-apidoc-clang.rs`), `Cargo.toml` (`[[bin]]`), `pyproject.toml`, `tests/executable.rs`, `.github/workflows/release-check.yml` and `tag.yml` (binary names), `README.md`, `crates/apidoc-clang/README.md`, `AGENTS.md`, `api/` (the sample project's `lsdocs.toml`, settings and pages)
 
+- **The family:** `pub fn plugin() -> Plugin` = `family(Clang, version)` with name `clang` and languages `c`, then `cpp`; `plugin_c` and `plugin_cpp` are removed. The executable is `lsdocs-apidoc-clang`.
+- **Settings** (`Clang::settings`): `paths` (entries are a path or `{ path, module, language }`), `args`, `c_args`, `cpp_args`, `extensions` (a table of extension → `"c"` or `"cpp"`).
+- **Header language:** `paths` entry `language` (at or below that path) > `extensions` > defaults (`h` → `c`; `hh`, `hpp`, `hxx`, `h++`, `ipp`, `tpp` → `cpp`). An unmapped extension is skipped with a warning naming `extensions`. Each header is parsed once: `-x c -std=c17` + `args` + `c_args`, or `-x c++ -std=c++20` + `args` + `cpp_args`; its top-level item gets `domain` `c` or `cpp`.
 - C constructs: header (Module, header, Page, no auto), function (Function, function), struct (Struct, struct), union (Union, union), enum (Enum, enum), enumerator (Variant, enumerator), member (Field, member), variable (Variable, var), type-alias (TypeAlias, type), macro (Macro, macro). No scope directive.
 - C++ constructs: the C set with struct's object type `class` and variable's `member`, plus namespace (Namespace, namespace, Names), class (Class, class), enum-class (Enum, enum-class), enum-struct (Enum, enum-struct), concept (`Other("concept")`, concept). Scope directive `current-namespace`. `fallback: ["c"]`.
 - C roles: `func` [function], `member`/`var`/`data` [member, var], `macro`, `struct`, `union`, `enum`, `enumerator` (each [its name]), `type` [type, struct, union, enum], `obj` [].
 - C++ roles: `func` [function], `member`/`var`/`data` [member, var], `macro` [macro], `class`/`struct` [class, struct], `union` [union], `enum` [enum, enum-class, enum-struct], `enumerator` [enumerator], `type` [type, class, struct, union, enum, enum-class, enum-struct], `concept` [concept], `any` [], `obj` [].
 - Aliases (both): directives `var`→`variable`, `type`→`type-alias`.
-- Extractor: member paths no longer start with the header's module name (a header item keeps `[header]`; its members are named by namespaces and classes only); headers get construct `header`; scoped enums `enum-class`/`enum-struct`; items in `extern "C"` blocks get `extra["linkage"] = "C"`. The `cpp` plugin's `generate` also writes a `c`-domain `link-targets` entry (`priority: Some(1)`) for each C-linkage item.
+- Extractor: member paths no longer start with the header's module name (a header item keeps `[header]`; its members are named by namespaces and classes only); headers get construct `header`; scoped enums `enum-class`/`enum-struct`; items in `extern "C"` blocks of a `cpp` header get `extra["linkage"] = "C"`, and `generate` also writes a `c` `link-targets` entry and a `c` index entry for each (no priority).
 
-- [ ] **Step 1: Failing tests:** `declares_the_c_and_cpp_vocabularies` (both `problems()` empty); `nested_namespaces` (`cpp:namespace:: inner` in `outer`'s content → `cpp.outer::inner`); `names_carry_no_header` (`add` in `mylib/foo.h` → path `["add"]`, anchor `c.add`; `ns::f` → `["ns","f"]`); `cpp_ref_reaches_c_function` (a C++ doc comment `\ref add`, with the `c` plugin documenting `add` → link to the C page); `extern_c_is_a_c_target` (an `extern "C"` function in a C++ header → a `c` `link-targets` entry with priority 1); `scoped_enum_construct`.
+- [ ] **Step 1: Failing tests:** `declares_the_c_and_cpp_vocabularies` (`family_problems` empty); `nested_namespaces` (`cpp:namespace:: inner` in `outer`'s content → `cpp.outer::inner`); `names_carry_no_header` (`add` in `mylib/foo.h` → path `["add"]`, anchor `c.add`; `ns::f` → `["ns","f"]`); `header_language_by_extension` (`a.h` → `c` items, `b.hpp` → `cpp` items, in one run); `extensions_override` (`extensions = { h = "cpp" }` → `a.h`'s items are `cpp`); `path_language_wins` (`{ path = "include/a.h", language = "c" }` with `extensions = { h = "cpp" }` → `c`); `unmapped_extension_warns` (`x.inl` under a path → skipped, a warning naming `extensions`); `language_args` (`c_args = ["-DONLY_C"]` reaches the C parse only); `cpp_ref_reaches_c_function` (a generated C++ item's doc comment `\ref add`, `add` in a `.h` header → link to `api/c/...#c.add` with no transform-links); `extern_c_is_a_c_target` (an `extern "C"` function in a `.hpp` header → a `cpp` item and a `c` `link-targets` entry); `scoped_enum_construct`.
 - [ ] **Step 2: Run** `cargo test -p lsdocs-apidoc-clang declares_the_c_and_cpp` — Expected: FAIL.
 - [ ] **Steps 3–5** as Task 5. Check lsdocs-apidoc-clang#27 (the sample's `@ref largest_of`) against the new naming while there, and close it in the PR if it now resolves.
 
@@ -232,11 +286,15 @@ Open the tier 2 PRs once tier 1 has merged (run `nur unlink lsdocs-apidoc` / `nu
 
 ## Tier 3
 
+Tasks 11 and 13 are independent of each other.
+
 ### Task 11: Docs (lsdocs.github.io)
 
 **Files:** `docs/content/plugins/index.md` (apidoc-python, apidoc-typescript, apidoc-rust, apidoc-c and apidoc-cpp sections; transform-links and ext-ref sections), `docs/content/guide/writing.md` and any page a `grep -rnE ':(py|js|cpp|c|rs):|currentmodule|::auto' docs/content` finds.
 
 - Each apidoc section lists its constructs, `auto-*` directives, scope directive, roles and aliases as Tasks 5–8 declare them; TypeScript's domain is `ts` (`js` accepted).
+- One apidoc-clang section replaces the apidoc-c and apidoc-cpp ones: `builtin = "apidoc-clang"`, header languages (defaults, `extensions`, a `paths` entry's `language`), `c_args`/`cpp_args`, per-domain `output`, `primary` as a domain name, C++ references falling back to C, `extern "C"` items as C targets.
+- The framework settings table: `primary` names a domain; per-domain tables for `output` and `title`.
 - transform-links: roles come from `link-roles`; no-entry rule; `std:any`.
 - ext-ref: publishes Sphinx's role tables for inventory domains.
 - No headings with apostrophes; no mention of superseded names except as aliases.
@@ -244,3 +302,15 @@ Open the tier 2 PRs once tier 1 has merged (run `nur unlink lsdocs-apidoc` / `nu
 - [ ] **Step 1:** Edit the pages.
 - [ ] **Step 2: Run** `LSDOCS_ORG_DIR="C:/dev/lsdocs WS" mise exec -- nur ci` — Expected: PASS with no unresolved-reference diagnostics.
 - [ ] **Step 3: Commit** `docs: per-language domain vocabularies`.
+
+### Task 13: The CLI's builtins (lsdocs)
+
+Independent of Task 11; both wait for tier 2.
+
+**Files:** `crates/cli/src/main.rs` (builtins and the builtin-names test), `crates/cli/Cargo.toml` (the `apidoc-clang` feature comment), `crates/cli/tests/build.rs`
+
+- `builtins.with("apidoc-clang", lsdocs_apidoc_clang::plugin)` replaces the `apidoc-c` and `apidoc-cpp` registrations; the builtin-names list has `apidoc-clang` instead of both.
+
+- [ ] **Step 1: Failing test:** update the builtin-names test to expect `apidoc-clang` and neither `apidoc-c` nor `apidoc-cpp`.
+- [ ] **Step 2: Run** `cargo test -p lsdocs-cli` (with the `apidoc-clang` feature) — Expected: FAIL.
+- [ ] **Steps 3–5:** implement, `mise exec -- nur ci`, commit `feat!: one apidoc-clang builtin for C and C++`.
