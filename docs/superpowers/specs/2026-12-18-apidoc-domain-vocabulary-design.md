@@ -122,7 +122,10 @@ declaration, `Language::vocabulary() -> Vocabulary`, which says:
   sets no scope.
 - **Roles:** a name and the object types it takes (empty: any of the
   domain). Only declared roles exist; construct names are not roles
-  unless a vocabulary declares them (`rs:method` is both).
+  unless a vocabulary declares them (`rs:method` is both). A
+  reference's link text gets `()` when its target is callable, whatever
+  else the role takes (`{ts:func}` shows `area()` for a function and
+  `Shape` for a class).
 - **Aliases:** an old directive or role name and the canonical name it
   stands for. Aliases are declared as their own directives and roles
   (so editors know them) whose description names the canonical one.
@@ -168,7 +171,7 @@ describe and an auto directive unless marked.
 | Domain | Constructs | Roles | Aliases |
 |---|---|---|---|
 | `py` | module (scope), class, exception, function, method, class-method, static-method, property, attribute, variable, constant, type-alias, decorator | `func` (function, method, class-method, static-method, decorator), `class` (class, exception), `exc`, `attr` (attribute, property), `data` (variable, constant), `mod`, `type`, `obj` (any) | `meth` = `func`; `currentmodule` = `current-module`; `data` (directive) = `variable`; `classmethod`, `staticmethod`, `automodule`, `autoclass`, `autofunction`, ... = their hyphenated forms |
-| `rs` | module (scope), struct, enum, variant, union, trait, function, method, field, constant, static, type-alias, macro | rustdoc's link prefixes: `fn` (function, method), `method`, `mod`, `struct`, `enum`, `union`, `trait`, `type`, `const`, `static`, `macro`, `field`, `variant`, `obj` | `currentmodule` = `current-module` |
+| `rs` | module (scope), struct, enum, variant, union, trait, function, method, field, constant, static, type-alias, macro | rustdoc's link prefixes: `fn` (function, method), `method` (= `fn`), `mod`, `struct`, `enum`, `union`, `trait`, `type` (struct, enum, union, trait, type-alias), `const`, `static`, `macro`, `field`, `variant`, `obj` | `currentmodule` = `current-module` |
 | `ts` | module (scope), namespace (scope), class, interface, function, method, property, variable, type-alias, enum | `func`, `meth`, `class`, `interface`, `type`, `enum`, `attr`, `data`, `mod`, `obj` | domain `js` = `ts`; `currentmodule` = `current-module` |
 | `c` | header (scope), function, struct, union, enum, enumerator, member, variable, type-alias, macro | `func`, `struct`, `union`, `enum`, `enumerator`, `member`, `var`, `data`, `macro`, `type`, `obj` | `var` (directive) = `variable`; `type` (directive) = `type-alias` |
 | `cpp` | the C set, plus namespace (scope), class, enum-class, enum-struct, concept | the C set, plus `class`, `concept`, `any` | as C; `cpp:namespace` has no alias (Sphinx's only set the scope) |
@@ -179,6 +182,24 @@ exact alias; Rust's are rustdoc's intra-doc link prefixes; TypeScript, C
 and C++ have no such convention, so today's names stay. The table lists
 what roles take in construct terms; each plugin writes them as object
 types.
+
+Every item an extractor produces has one of its language's constructs,
+so an auto directive can place it and the roles reach it; kinds a
+language has no construct for take the nearest one:
+
+- Python: a package is a `module`, an enum a `class`, an enum member an
+  `attribute`. An ALL_CAPS module name is a `constant`, whose kind is
+  variable: Python has no constants, so `py:auto-variable` (`autodata`)
+  places constants too, while `py:auto-constant` takes only them.
+- Rust: attribute and derive macros are `macro`s, a trait alias a
+  `trait`, an extern type a `type-alias`; a re-export takes the
+  construct of what it re-exports (one of a primitive or keyword has
+  none, and `rs:obj` links it).
+- TypeScript: a `const` is a `variable`, a class field a `property`, a
+  constructor a `method`. Enum members are placed with their enum.
+- C and C++: methods, constructors, destructors and conversion functions
+  are `function`s, `const` and `constexpr` variables `variable`s, and an
+  anonymous enum's constants `enumerator`s.
 
 The TypeScript domain is renamed `js` → `ts` (anchors become `ts.x`; its
 `objtype` branches follow), with `js` as its domain alias.
@@ -207,6 +228,9 @@ Python, Rust and TypeScript stay as they are. apidoc-clang is a family of
     several, the name of the one domain whose roles are also unprefixed
     (`primary = "cpp"`), since its domains share role names. `true`
     there is an error listing the domain names.
+- **Pages** are written only for domains with items: a C++-only
+  apidoc-clang project gets no empty C index page. A family of one keeps
+  its index page even when empty.
 - **link-roles** and **link-targets** are written per domain, as before.
 
 ### Header languages (apidoc-clang)
@@ -226,14 +250,22 @@ extensions = { h = "cpp" }
   project whose headers are `.h`); a `paths` entry's `language` sets it
   for every header at or below that path, and wins over `extensions`.
   (The user's choice: it follows breathe's `breathe_domain_by_extension`
-  and `breathe_domain_by_file_pattern`.) A header with an unmapped
-  extension is skipped, with a warning naming the setting.
+  and `breathe_domain_by_file_pattern`.) A path's `language` decides
+  which language, never which files: a directory walk keeps only files
+  whose extension is mapped, and skips the rest (sources, READMEs)
+  silently. A header given by name with an unmapped extension and no
+  `language`, or an unmapped header-like file in a walk (`.inl`,
+  `.inc`, `.ixx`), is skipped with a warning naming the setting.
 - **Each header is parsed once,** in its language (`-x c -std=c17` or
   `-x c++ -std=c++20`, then `args`), and its items go to that domain.
   `c_args` and `cpp_args` add arguments for one language only. (My call:
   standards and defines often differ between the two.)
 - **Names and pages** are as in C linkage below; each domain's pages go
-  under its own `output`.
+  under its own `output`. A header is named by its file name with its
+  extension (`geo.hpp`, anchor `cpp.geo.hpp`), so it never shares a page
+  or an anchor with a namespace or a type of the same stem (`namespace
+  geo`, `struct point` in `point.h`). A namespace opened in several
+  headers is one item, on the first header's page.
 
 ### The `link-roles` collection
 
@@ -252,7 +284,8 @@ roles and read by transform-links. One entry per role:
   (`js:func` searches `ts`, then `js`, so Sphinx JavaScript inventories
   stay reachable).
 - Entries for one domain and role are united: their `kinds` together,
-  their `domains` in order of first appearance. A configured language
+  their `domains` in order of first appearance; an entry taking any kind
+  keeps the union taking any. A configured language
   plugin therefore widens what ext-ref's Sphinx table takes instead of
   hiding it, and `:py:func:` still reaches an inventory's methods. (My
   call: with "lowest priority wins", a configured plugin would have to
@@ -263,7 +296,10 @@ Who writes it:
 - **apidoc** (each language plugin, from its vocabulary), in its project
   hook that writes `link-targets`, whether or not `generate` is on.
 - **ext-ref**, for each domain its inventories hold, Sphinx's role
-  tables for that domain (what transform-links' table holds today).
+  tables for that domain (what transform-links' table held), except
+  that `py:func` and `py:meth` take every Python callable, as the Python
+  plugin's do and as Sphinx's own lookup finds them; so `:py:func:`
+  reaches an inventory's method with or without the Python plugin.
 - **sphinx-addons**, for the `rst` roles it declares.
 - **transform-links**, for the `std` roles it resolves itself (`ref`,
   `numref`, `keyword`, `option`, `doc`, `term`, ...).
@@ -296,7 +332,9 @@ by name from another project.)
 
 Items inside `extern "C"` blocks of a `cpp` header (today flattened into
 their parent, linkage dropped) are marked as having C linkage
-(`extra["linkage"] = "C"`). They are documented as `cpp` items and are
+(`extra["linkage"] = "C"`), as are the items of namespaces inside such
+a block; record members and the items of an `extern "C++"` block nested
+in one are not. They are documented as `cpp` items and are
 also `c`'s, by their unqualified name, at the same page and anchor (the
 framework's `Family::also_in`), so `c` roles and other projects' C
 references find them. A header
@@ -347,7 +385,10 @@ No migration notes: breaking changes go in the PR bodies.
 - ext-ref: a `:py:func:` to a method in an inventory resolves, with and
   without the Python plugin configured; a `:js:func:` reaches a Sphinx
   JavaScript inventory with the TypeScript plugin configured.
-- apidoc-clang: C and C++ names and anchors carry no header.
+- apidoc-clang: C and C++ names and anchors carry no header; a header
+  and a namespace or type of the same stem get distinct pages and
+  anchors; a walk over a directory with sources and a README warns
+  nothing.
 
 ## Left to the builder
 
