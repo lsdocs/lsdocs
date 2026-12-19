@@ -111,9 +111,25 @@ scope settings, by path.
   namespace, so nothing needs this yet; the model and the rule leave
   room for it.
 - An item with no location (or none the entries cover) takes the
-  plugin-wide values.
+  plugin-wide values; under `auto` its docstring is detected on its own,
+  without a warning, as today. (My call.)
+- Where a doc comment is in fact written in another file than
+  `location.file` (rustdoc joins `///` on `mod x;` in the parent file
+  with `//!` in `x.rs`; libclang may attach a comment from elsewhere),
+  all of it is parsed in `location.file`'s syntax. Recording each
+  piece's file waits until merged docs are needed. (My call.)
+- apidoc-rust matches spans, normalised to the workspace, against its
+  entries' paths. Items whose spans no entry path holds (a rustdoc
+  `.json` entry, `include!` from `OUT_DIR`) take their crate entry's
+  values. (My call.)
 
 ### `auto`, once per file
+
+- Each file's style is resolved once, before pages render, and kept in
+  the plugin's state: hand-written `auto-*` directives (the `apply`
+  hook) use it, and outlier warnings are reported once. The majority
+  counts every docstring in the file, private ones included, since they
+  are written in it whether or not they are shown. (My call.)
 
 - In a file whose resolved `doc_style` is `auto`, the style is the one
   most of its sectioned docstrings use (`docstring::detect`); a tie goes
@@ -141,6 +157,9 @@ Languages keep declaring their defaults (unchanged): Python `rst` and
 
 ## Left to the builder
 
+- Entry types accept the two keys: apidoc-rust's `CrateEntry`
+  (`deny_unknown_fields`), apidoc-typescript's `Entry::Named` (requires
+  `module`), apidoc-python's `paths` (`Vec<String>` today).
 - Where entry parsing lives. My call: the framework reads `doc_format` /
   `doc_style` (and `path`) from the entries of the option each plugin
   names (a new `Language` method, `entries_option`, `paths` by default,
