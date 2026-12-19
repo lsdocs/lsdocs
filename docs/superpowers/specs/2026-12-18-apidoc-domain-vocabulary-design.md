@@ -203,8 +203,10 @@ Python, Rust and TypeScript stay as they are. apidoc-clang is a family of
   settings apply to every domain, except:
   - `output`, defaulting to `api/<domain>` per domain; a table per domain
     overrides it (`[cpp] output = "api/cxx"`), and `title` likewise;
-  - `primary` names the one domain whose roles are also unprefixed
-    (`primary = "cpp"`), instead of being a flag.
+  - `primary`: in a family of one, a flag as today; in a family of
+    several, the name of the one domain whose roles are also unprefixed
+    (`primary = "cpp"`), since its domains share role names. `true`
+    there is an error listing the domain names.
 - **link-roles** and **link-targets** are written per domain, as before.
 
 ### Header languages (apidoc-clang)

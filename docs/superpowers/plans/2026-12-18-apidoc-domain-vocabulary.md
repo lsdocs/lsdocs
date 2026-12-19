@@ -185,7 +185,7 @@ pub fn plugin<L: Language>(language: L, version: &str) -> Plugin;
 - `Item.domain: Option<String>` (serde: skip if none) on top-level items; `None` is the family's first language; members inherit their parent's.
 - One index collection, `apidoc-<name>-index`, holding every domain's entries (`Entry.domain` already records it). The cross-plugin `apidoc-<f>-index` reads and `Fallbacks` from Task 3 are removed; a role that misses its own domain tries each fallback domain in the same index, in `apply` and on generated pages (`render.rs` no longer passes `&[]`).
 - `Vocabulary::problems` (as a family check, `family_problems(&F) -> Vec<String>`) also reports a fallback naming a domain outside the family.
-- Settings: `primary` is a domain name (`Kind::String`), not a flag; a table named after a domain overrides `output` and `title` for it (`[cpp] output = "api/cxx"`); `output` defaults to `api/<domain>` per domain.
+- Settings: `primary` is a flag in a family of one (unchanged) and a domain name in a family of several (`true` there is an error listing the domains); a table named after a domain overrides `output` and `title` for it (`[cpp] output = "api/cxx"`); `output` defaults to `api/<domain>` per domain.
 - The `Language::extract` and `Language::settings` methods stay for a family of one; a `Family` implementation is what multi-language packages write.
 
 - [ ] **Step 1: Write the failing tests** with a test family `tf` of the existing `Tl` language (domain `tl`, `fallback: ["c"]`) and a minimal `c` language (constructs function; role `func` [function]):
@@ -194,12 +194,12 @@ pub fn plugin<L: Language>(language: L, version: &str) -> Plugin;
   - `generated_page_falls_back_within_family`: a generated `tl` item whose docstring has `{tl:func}`add`` → the same link, with no transform-links in the run.
   - `own_domain_wins_over_fallback` (ported): `add` in both domains → the `tl` item.
   - `fallback_outside_family_is_a_problem`: a family of `Tl` alone (fallback `c` absent) → `family_problems` names `c`.
-  - `primary_names_a_domain`: `primary = "c"` declares unprefixed `func` for `c` only; `primary = true` is a settings error naming the expected domain name.
+  - `primary_names_a_domain`: in `tf`, `primary = "c"` declares unprefixed `func` for `c` only; `primary = true` is a settings error listing `tl` and `c`; a family of one still takes `primary = true`.
   - `output_per_domain`: default pages under `api/tl/` and `api/c/`; `[c] output = "api/cee"` moves only `c`'s.
 - [ ] **Step 2: Run** `cargo test -p lsdocs-apidoc-plugin family_declares` — Expected: FAIL to compile (`family` missing).
 - [ ] **Step 3: Implement** `family.rs`; `plugin()` wraps a language as a family of one; delete Task 3's cross-plugin reads and the `role_falls_back_to_c_index` / `apply_reads_fallback_indexes` tests they replaced.
 - [ ] **Step 4: Run** `mise exec -- nur ci` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat!: language families share one plugin, index and fallback`. Update the crate docs and README (families, `primary` as a domain, per-domain tables) in the same commit, and the PR body (#35) for the new breaking changes.
+- [ ] **Step 5: Commit** `feat!: language families share one plugin, index and fallback`. Update the crate docs and README (families, `primary` in a family of several, per-domain tables) in the same commit, and the PR body (#35) for the new breaking changes.
 
 Open the tier 1 PRs (lsdocs-apidoc, lsdocs-transform-links). Tier 2 waits for their merge.
 
@@ -293,8 +293,8 @@ Tasks 11 and 13 are independent of each other.
 **Files:** `docs/content/plugins/index.md` (apidoc-python, apidoc-typescript, apidoc-rust, apidoc-c and apidoc-cpp sections; transform-links and ext-ref sections), `docs/content/guide/writing.md` and any page a `grep -rnE ':(py|js|cpp|c|rs):|currentmodule|::auto' docs/content` finds.
 
 - Each apidoc section lists its constructs, `auto-*` directives, scope directive, roles and aliases as Tasks 5–8 declare them; TypeScript's domain is `ts` (`js` accepted).
-- One apidoc-clang section replaces the apidoc-c and apidoc-cpp ones: `builtin = "apidoc-clang"`, header languages (defaults, `extensions`, a `paths` entry's `language`), `c_args`/`cpp_args`, per-domain `output`, `primary` as a domain name, C++ references falling back to C, `extern "C"` items as C targets.
-- The framework settings table: `primary` names a domain; per-domain tables for `output` and `title`.
+- One apidoc-clang section replaces the apidoc-c and apidoc-cpp ones: `builtin = "apidoc-clang"`, header languages (defaults, `extensions`, a `paths` entry's `language`), `c_args`/`cpp_args`, per-domain `output`, `primary = "c"` or `"cpp"`, C++ references falling back to C, `extern "C"` items as C targets.
+- The framework settings table: `primary` names a domain in a plugin of several languages; per-domain tables for `output` and `title`.
 - transform-links: roles come from `link-roles`; no-entry rule; `std:any`.
 - ext-ref: publishes Sphinx's role tables for inventory domains.
 - No headings with apostrophes; no mention of superseded names except as aliases.
