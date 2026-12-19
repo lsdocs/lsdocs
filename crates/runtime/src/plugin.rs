@@ -250,6 +250,23 @@ pub struct PluginClient {
     kind: Kind,
 }
 
+/// The `initialize` params of the plugin `name`: its config name, and
+/// its own stash directory, `<stash>/<name>` (created), when the host gives
+/// a stash.
+pub(crate) fn plugin_init(
+    name: &str,
+    init: &InitializeParams,
+) -> Result<InitializeParams, PluginError> {
+    let mut init = init.clone();
+    init.config.name = name.to_owned();
+    if !init.stash.is_empty() {
+        let stash = Path::new(&init.stash).join(name);
+        std::fs::create_dir_all(&stash).map_err(|e| PluginError::io(&stash, e))?;
+        init.stash = stash.to_string_lossy().into_owned();
+    }
+    Ok(init)
+}
+
 impl PluginClient {
     /// Starts and initializes the plugin described by `entry`.
     pub(crate) async fn start(
@@ -273,13 +290,7 @@ impl PluginClient {
     ) -> Result<Self, PluginError> {
         let name = entry.name.clone();
         let files = compile_globs(&name, &entry.files)?;
-        let mut init = init.clone();
-        init.config.name = name.clone();
-        if !init.stash.is_empty() {
-            let stash = Path::new(&init.stash).join(&name);
-            std::fs::create_dir_all(&stash).map_err(|e| PluginError::io(&stash, e))?;
-            init.stash = stash.to_string_lossy().into_owned();
-        }
+        let init = plugin_init(&name, init)?;
         let stash_dir = PathBuf::from(&init.stash);
 
         let version;

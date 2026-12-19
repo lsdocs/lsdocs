@@ -10,8 +10,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use lsdocs_config::{Config, Overrides};
+use lsdocs_config::{Config, Launch, Overrides};
 use lsdocs_host::command::{self, Offered};
 use lsdocs_plugin_sdk::protocol::{CommandParams, InitializeParams};
 
@@ -143,6 +144,9 @@ pub(crate) async fn run(cwd: &Path, words: Vec<OsString>) -> ExitCode {
     let Some(entry) = project.config.plugins.iter().find(|p| p.name == plugin) else {
         return usage(&format!("no plugin is named `{plugin}`"));
     };
+    if matches!(entry.launch, Launch::External { .. }) {
+        ignore_ctrl_c();
+    }
     let params = CommandParams {
         name,
         args,
@@ -159,9 +163,43 @@ pub(crate) async fn run(cwd: &Path, words: Vec<OsString>) -> ExitCode {
     {
         Ok(code) => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
         Err(e) => {
+            // The plugin and lsdocs get one Ctrl+C at once; give the signal
+            // task a moment to see it, in case the plugin's end came first.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if INTERRUPTED.load(Ordering::Relaxed) {
+                // Ctrl+C ended the plugin: an interrupted program's exit,
+                // 128 + SIGINT, with nothing more to say.
+                return ExitCode::from(130);
+            }
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Whether Ctrl+C came while a plugin's command ran.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// From here on, Ctrl+C does not end lsdocs: the plugin's process gets it
+/// too (one process group, or one console on Windows), and the command
+/// decides what it means, as cargo leaves it to a subcommand. lsdocs
+/// then exits with the command's code. A built-in's command runs inside
+/// lsdocs, so Ctrl+C still ends it.
+fn ignore_ctrl_c() {
+    // Registered here, not on a task's first poll, so there is no gap.
+    #[cfg(unix)]
+    let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+    #[cfg(windows)]
+    let signal = tokio::signal::windows::ctrl_c();
+    match signal {
+        Ok(mut signal) => {
+            tokio::spawn(async move {
+                while signal.recv().await.is_some() {
+                    INTERRUPTED.store(true, Ordering::Relaxed);
+                }
+            });
+        }
+        Err(e) => tracing::warn!("Ctrl+C will end lsdocs before the command: {e}"),
     }
 }
 

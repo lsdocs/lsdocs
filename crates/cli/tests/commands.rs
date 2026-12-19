@@ -225,3 +225,78 @@ fn a_shadowed_command_is_warned() {
         "{err}"
     );
 }
+
+/// Ctrl+C (SIGINT) while a plugin's command runs is the plugin's to
+/// handle: lsdocs keeps waiting and exits with the command's code.
+#[cfg(unix)]
+#[test]
+fn sigint_waits_for_the_command() {
+    use std::io::{BufRead, BufReader};
+
+    let dir = project("sigint", &entry("test"));
+    let mut child = Command::new(LSDOCS)
+        .arg("echo-line")
+        .current_dir(&dir)
+        .env_remove("LSDOCS_LOG")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let early = child.try_wait().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"after\n").ok();
+    drop(input);
+    let status = child.wait().unwrap();
+    assert!(early.is_none(), "lsdocs ended on SIGINT: {early:?}");
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
+    assert_eq!(rest, "after\n");
+    assert_eq!(status.code(), Some(0));
+}
+
+/// Ctrl+C in a terminal reaches the whole process group: a plugin that
+/// does not handle it dies, and lsdocs exits quietly with 130 (128 +
+/// SIGINT), as a shell expects of an interrupted program.
+#[cfg(unix)]
+#[test]
+fn sigint_to_the_group_exits_130() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt;
+
+    let dir = project("sigint-group", &entry("test"));
+    let mut child = Command::new(LSDOCS)
+        .arg("echo-line")
+        .current_dir(&dir)
+        .env_remove("LSDOCS_LOG")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let group = format!("-{}", child.id());
+    let sent = Command::new("kill")
+        .args(["-INT", "--", &group])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(130), "{stderr}");
+    assert!(!stderr.contains("error"), "{stderr}");
+}

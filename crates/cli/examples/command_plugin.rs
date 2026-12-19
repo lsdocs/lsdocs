@@ -1,7 +1,8 @@
 //! A plugin with commands, for `lsdocs <name>`'s tests: `echo-args`
 //! prints each argument on its own line, `exit-with` exits with the code
 //! given, `cat-stdin` copies stdin to stdout, and `show-cwd` prints the
-//! directory it was run from and the project's root. With
+//! directory it was run from and the project's root, and `echo-line`
+//! prints `ready`, then copies one line of stdin to stdout. With
 //! `TEST_COMMANDS_SHADOW` set it also offers `build`, which `lsdocs build`
 //! shadows.
 
@@ -42,6 +43,22 @@ fn main() -> ExitCode {
                 if out.write_all(&input).and_then(|()| out.flush()).is_err() {
                     return 1;
                 }
+                0
+            },
+        )
+        .command(
+            "echo-line",
+            "Print ready, then copy one line of stdin to stdout",
+            |_: Vec<String>, _: PathBuf, _: &Context| {
+                let mut out = std::io::stdout();
+                if writeln!(out, "ready").and_then(|()| out.flush()).is_err() {
+                    return 1;
+                }
+                let mut line = String::new();
+                if std::io::stdin().read_line(&mut line).is_err() {
+                    return 1;
+                }
+                print!("{line}");
                 0
             },
         )

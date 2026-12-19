@@ -26,8 +26,25 @@ fn cmds() -> Plugin {
     )
 }
 
+/// `where`: 0 if the command's stash is `<stash>/<plugin name>` and exists.
+fn stash_check() -> Plugin {
+    Plugin::new("stash-check", "0").command(
+        "where",
+        "Check the stash directory",
+        |_: Vec<String>, _: PathBuf, ctx: &Context| {
+            let ok = ctx
+                .stash()
+                .dir()
+                .is_some_and(|dir| dir.ends_with("mine") && dir.is_dir());
+            i32::from(!ok)
+        },
+    )
+}
+
 fn builtins() -> Builtins {
-    Builtins::new().with("cmds", cmds)
+    Builtins::new()
+        .with("cmds", cmds)
+        .with("stash-check", stash_check)
 }
 
 fn builtin_entry(name: &str) -> lsdocs_config::Plugin {
@@ -144,4 +161,29 @@ async fn failing_plugin_is_reported() {
     assert_eq!(offered.len(), 1);
     assert_eq!(failed.len(), 1);
     assert!(failed[0].to_string().contains("missing"), "{}", failed[0]);
+}
+
+#[tokio::test]
+async fn a_builtin_command_gets_its_own_stash() {
+    let stash = std::env::temp_dir().join(format!("lsdocs-command-stash-{}", std::process::id()));
+    let init = InitializeParams {
+        stash: stash.to_string_lossy().into_owned(),
+        ..InitializeParams::default()
+    };
+    let entry = lsdocs_config::Plugin {
+        launch: Launch::Builtin {
+            name: "stash-check".into(),
+        },
+        ..builtin_entry("mine")
+    };
+    let params = CommandParams {
+        name: "where".into(),
+        args: Vec::new(),
+        cwd: ".".into(),
+    };
+    let code = run(&entry, &init, root(), &builtins(), params)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&stash).ok();
+    assert_eq!(code, 0, "the command's stash is not <stash>/mine");
 }

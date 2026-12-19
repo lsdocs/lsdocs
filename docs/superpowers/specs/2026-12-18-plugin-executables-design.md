@@ -172,9 +172,11 @@ How a command runs:
 - `lsdocs <name> [args...]`, for a `<name>` that is not a built-in
   subcommand: every argument after `<name>` is passed on untouched
   (`--help` and `-c` included; clap's external subcommand).
-- Which plugin: the project's (the nearest `lsdocs.toml`, as `lint`
-  and `lsp` find it, or `--config` before `<name>`) configured plugins,
-  and only those. A built-in the project does not configure is not
+- Which plugin: the project's (the nearest `lsdocs.toml` at or above
+  the working directory, as `lint` and `lsp` find it) configured
+  plugins, and only those. There is no `--config` before `<name>`: a
+  top-level `-c/--config` would clash with the subcommands' own, so a
+  project elsewhere is reached with `cd`. A built-in the project does not configure is not
   asked, so a `command` plugin replacing parser-rst answers
   `rst-linter` without naming what it replaces.
 - Outside a project, `lsdocs <name>` fails (exit 2): "not in an lsdocs
@@ -186,8 +188,14 @@ How a command runs:
   reads each one's `commands` from `initialize`, and ends them. The
   plugin offering `<name>` is then started again over `pipe` if it is a
   `command` plugin, or called in-process if it is a built-in, and sent
-  `command`. A `command` plugin already on `pipe` is kept, not
-  restarted. Caching the declarations is left for later.
+  `command`. Every plugin asked is ended, even one on `pipe`, and the
+  one that answers starts again: discovery starts plugins with no stdin,
+  and a command needs the terminal's. Caching the declarations is left
+  for later (lsdocs/lsdocs#74).
+- Ctrl+C while a `command` plugin's command runs is the plugin's: lsdocs
+  ignores it and exits with the command's code, as cargo does for a
+  subcommand, or quietly with 130 (128 + SIGINT) if it ended the plugin. A built-in's command runs inside lsdocs, so Ctrl+C ends
+  both.
 - Clashes: two of the project's plugins offering one name is an error
   naming both (nothing runs).
 - A candidate that fails to start during discovery is reported on
