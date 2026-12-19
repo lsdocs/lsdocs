@@ -376,7 +376,7 @@ fn config_errors_are_reported() {
     assert!(!output.status.success());
     let err = stderr(&output);
     assert!(
-        err.contains("plugin `x`: no builtin named `no-such-plugin` (available: apidoc-c, apidoc-cpp, apidoc-python, apidoc-rust, apidoc-typescript, ext-links, ext-ref, extras, parser-myst, parser-pulldown-cmark, parser-rst, render-html, sphinx-addons, transform-highlight, transform-links, transform-nav, transform-toc, versions)"),
+        err.contains("plugin `x`: no builtin named `no-such-plugin` (available: apidoc-clang, apidoc-python, apidoc-rust, apidoc-typescript, ext-links, ext-ref, extras, parser-myst, parser-pulldown-cmark, parser-rst, render-html, sphinx-addons, transform-highlight, transform-links, transform-nav, transform-toc, versions)"),
         "{err}"
     );
 
@@ -384,6 +384,38 @@ fn config_errors_are_reported() {
     let output = lsdocs(&["build", "-c", &config_arg]);
     assert!(!output.status.success());
     assert!(stderr(&output).contains("titel"), "{}", stderr(&output));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apidoc_clang_takes_family_settings() {
+    let dir = temp_dir("apidoc-clang-settings");
+    write(&dir.join("docs/index.md"), "# Hi\n\n{cpp:func}`add`\n");
+    let config = dir.join("lsdocs.toml");
+    write(
+        &config,
+        "[[plugins]]\nname = \"md\"\nbuiltin = \"parser-myst\"\n\n\
+         [[plugins]]\nname = \"html\"\nbuiltin = \"render-html\"\n\n\
+         [[plugins]]\nname = \"clang\"\nbuiltin = \"apidoc-clang\"\n",
+    );
+    let settings = dir.join(".config/lsdocs/clang/settings.toml");
+    let config_arg = config.to_string_lossy().into_owned();
+    // A family's settings: `primary` names a domain, `output` is per domain.
+    write(
+        &settings,
+        "generate = false\nprimary = \"cpp\"\n\n[cpp]\noutput = \"api/cxx\"\n",
+    );
+    let output = lsdocs(&["build", "-c", &config_arg]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    // A top-level `output` belongs in a domain's table.
+    write(&settings, "generate = false\noutput = \"api\"\n");
+    let output = lsdocs(&["build", "-c", &config_arg]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("unknown setting `output`"),
+        "{}",
+        stderr(&output)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

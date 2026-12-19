@@ -210,9 +210,7 @@ impl BuildTarget {
 fn builtins() -> Builtins {
     let builtins = Builtins::new();
     #[cfg(feature = "apidoc-clang")]
-    let builtins = builtins
-        .with("apidoc-c", lsdocs_apidoc_clang::plugin_c)
-        .with("apidoc-cpp", lsdocs_apidoc_clang::plugin_cpp);
+    let builtins = builtins.with("apidoc-clang", lsdocs_apidoc_clang::plugin);
     #[cfg(feature = "apidoc-python")]
     let builtins = builtins.with("apidoc-python", lsdocs_apidoc_python::plugin);
     #[cfg(feature = "apidoc-rust")]
@@ -619,8 +617,7 @@ mod tests {
         assert_eq!(
             super::builtins().names(),
             [
-                "apidoc-c",
-                "apidoc-cpp",
+                "apidoc-clang",
                 "apidoc-python",
                 "apidoc-rust",
                 "apidoc-typescript",
