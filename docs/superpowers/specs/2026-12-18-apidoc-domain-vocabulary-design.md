@@ -89,7 +89,10 @@ declaration, `Language::vocabulary() -> Vocabulary`, which says:
     described with content, it is the scope of that content only;
     described without content, it is the current scope until the next
     scope directive or the end of the page, as `py:module` is today.
-    (My call: it matches how nesting reads in both rST and MyST.)
+    (My call: it matches how nesting reads in both rST and MyST.) One
+    on the page is named in full; one in the content of another item
+    is named inside it (`cpp:namespace:: inner` in `outer`'s content is
+    `outer::inner`), as namespaces nest in source.
 - **A scope directive** per language that has named scopes, which sets
   the current scope without documenting anything: `current-module` (py,
   rs, ts), `current-namespace` (cpp); C has none, its names being global.
@@ -119,7 +122,10 @@ Several constructs share an `ItemKind` (Python's `method`,
 construct name, set where the extractor already knows it: Python's
 `@classmethod` and `@staticmethod`, C++'s scoped enums, C/C++ headers. An
 auto directive checks the item's construct when it is set and its
-`ItemKind` otherwise (`py:auto-exception` takes any class; nothing in a
+`ItemKind` otherwise; a kind's generic construct (the first of that kind
+declared) takes every finer construct of its kind, as Sphinx's
+`automethod` documents class methods (`py:auto-method` takes a
+`class-method`; `py:auto-class-method` takes only those) (`py:auto-exception` takes any class; nothing in a
 static read tells an exception or a decorator apart reliably). Roles
 match object types, so `py:exc` takes classes, as Sphinx's lenient
 resolution does. (My call: it adds no extraction, and the strict check

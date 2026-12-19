@@ -165,7 +165,7 @@ Each plugin task: replace `objects()`/`roles()` with `vocabulary()`, set `constr
 - Aliases: role `meth`→`func`; directives `currentmodule`→`current-module`, `data`→`variable`, `classmethod`→`class-method`, `staticmethod`→`static-method`, `automodule`→`auto-module`, `autoclass`→`auto-class`, `autoexception`→`auto-exception`, `autofunction`→`auto-function`, `automethod`→`auto-method`, `autoproperty`→`auto-property`, `autoattribute`→`auto-attribute`, `autodata`→`auto-variable`, `autodecorator`→`auto-decorator`.
 - Extractor: methods decorated `@classmethod`/`@staticmethod` get construct `class-method`/`static-method`.
 
-- [ ] **Step 1: Failing tests:** `declares_the_python_vocabulary` (snapshot of the names above); `classmethod_has_its_construct` (generated `C.m` with `@classmethod` → construct `class-method`, link target kind `classmethod`); `py_func_resolves_a_method` (`:py:func:`C.m`` links); `meth_alias_is_func` (`:py:meth:` resolves the same as `:py:func:`).
+- [ ] **Step 1: Failing tests:** `declares_the_python_vocabulary` (snapshot of the names above) and asserts `vocabulary().problems()` is empty; `classmethod_has_its_construct` (generated `C.m` with `@classmethod` → construct `class-method`, link target kind `classmethod`); `py_func_resolves_a_method` (`:py:func:`C.m`` links); `meth_alias_is_func` (`:py:meth:` resolves the same as `:py:func:`).
 - [ ] **Step 2: Run** `cargo test -p lsdocs-apidoc-python declares_the_python` — Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `mise exec -- nur ci` — Expected: PASS.
@@ -180,7 +180,7 @@ Each plugin task: replace `objects()`/`roles()` with `vocabulary()`, set `constr
 - Aliases: directive `currentmodule`→`current-module`.
 - Extractor: statics get construct `static`.
 
-- [ ] **Step 1: Failing tests:** `declares_the_rust_vocabulary`; `static_is_its_own_construct` (a `pub static X` → link target kind `static`, `:rs:static:`X`` links, `:rs:const:`X`` does not).
+- [ ] **Step 1: Failing tests:** `declares_the_rust_vocabulary` and asserts `vocabulary().problems()` is empty; `static_is_its_own_construct` (a `pub static X` → link target kind `static`, `:rs:static:`X`` links, `:rs:const:`X`` does not).
 - [ ] **Steps 2–5** as Task 5 (`cargo test -p lsdocs-apidoc-rust declares_the_rust`).
 
 ### Task 7: TypeScript vocabulary and the `ts` domain (lsdocs-apidoc-typescript)
@@ -192,7 +192,7 @@ Each plugin task: replace `objects()`/`roles()` with `vocabulary()`, set `constr
 - Roles: `func` [function, class], `meth` [method], `class` [class], `interface` [interface], `type` [type, class, interface, enum], `enum` [enum], `attr` [attribute], `data` [data], `mod` [module, namespace], `obj` [].
 - Aliases: directives `currentmodule`→`current-module`, `data`→`variable`, `attribute`→`property`.
 
-- [ ] **Step 1: Failing tests:** `declares_the_ts_vocabulary` (with the `js:` names); `js_prefix_describes_ts_items` (`js:function:: f()` → anchor `ts.f`); `link_roles_for_js_search_ts_then_js`.
+- [ ] **Step 1: Failing tests:** `declares_the_ts_vocabulary` (with the `js:` names) and asserts `vocabulary().problems()` is empty; `js_prefix_describes_ts_items` (`js:function:: f()` → anchor `ts.f`); `link_roles_for_js_search_ts_then_js`.
 - [ ] **Steps 2–5** as Task 5 (`cargo test -p lsdocs-apidoc-typescript declares_the_ts`).
 
 ### Task 8: C and C++ vocabularies, header-free names, C linkage (lsdocs-apidoc-clang)
@@ -206,7 +206,7 @@ Each plugin task: replace `objects()`/`roles()` with `vocabulary()`, set `constr
 - Aliases (both): directives `var`→`variable`, `type`→`type-alias`.
 - Extractor: member paths no longer start with the header's module name (a header item keeps `[header]`; its members are named by namespaces and classes only); headers get construct `header`; scoped enums `enum-class`/`enum-struct`; items in `extern "C"` blocks get `extra["linkage"] = "C"`. The `cpp` plugin's `generate` also writes a `c`-domain `link-targets` entry (`priority: Some(1)`) for each C-linkage item.
 
-- [ ] **Step 1: Failing tests:** `declares_the_c_and_cpp_vocabularies`; `names_carry_no_header` (`add` in `mylib/foo.h` → path `["add"]`, anchor `c.add`; `ns::f` → `["ns","f"]`); `cpp_ref_reaches_c_function` (a C++ doc comment `\ref add`, with the `c` plugin documenting `add` → link to the C page); `extern_c_is_a_c_target` (an `extern "C"` function in a C++ header → a `c` `link-targets` entry with priority 1); `scoped_enum_construct`.
+- [ ] **Step 1: Failing tests:** `declares_the_c_and_cpp_vocabularies` (both `problems()` empty); `nested_namespaces` (`cpp:namespace:: inner` in `outer`'s content → `cpp.outer::inner`); `names_carry_no_header` (`add` in `mylib/foo.h` → path `["add"]`, anchor `c.add`; `ns::f` → `["ns","f"]`); `cpp_ref_reaches_c_function` (a C++ doc comment `\ref add`, with the `c` plugin documenting `add` → link to the C page); `extern_c_is_a_c_target` (an `extern "C"` function in a C++ header → a `c` `link-targets` entry with priority 1); `scoped_enum_construct`.
 - [ ] **Step 2: Run** `cargo test -p lsdocs-apidoc-clang declares_the_c_and_cpp` — Expected: FAIL.
 - [ ] **Steps 3–5** as Task 5. Check lsdocs-apidoc-clang#27 (the sample's `@ref largest_of`) against the new naming while there, and close it in the PR if it now resolves.
 
