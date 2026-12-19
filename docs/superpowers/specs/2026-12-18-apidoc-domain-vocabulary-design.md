@@ -104,8 +104,8 @@ declaration, `Language::vocabulary() -> Vocabulary`, which says:
     content may nest the constructs inside it, so `cpp:namespace` holds
     its members and `py:class` its methods);
   - an auto directive `<domain>:auto-<name>` (places the generated
-    documentation of the item named in its argument; an error if that
-    item is another kind);
+    documentation of the item named in its argument; if that item is
+    another kind, a warning, and nothing is placed);
   - whether it is a scope construct (a module, header or namespace):
     described with content, it is the scope of that content only;
     described without content, it is the current scope until the next
@@ -171,11 +171,11 @@ describe and an auto directive unless marked.
 
 | Domain | Constructs | Roles | Aliases |
 |---|---|---|---|
-| `py` | module (scope), class, exception, function, method, class-method, static-method, property, attribute, variable, constant, type-alias, decorator | `func` (function, method, class-method, static-method, decorator), `class` (class, exception), `exc`, `attr` (attribute, property), `data` (variable, constant), `mod`, `type`, `obj` (any) | `meth` = `func`; `currentmodule` = `current-module`; `data` (directive) = `variable`; `classmethod`, `staticmethod`, `automodule`, `autoclass`, `autofunction`, ... = their hyphenated forms |
+| `py` | module (scope), class, exception, function, method, class-method, static-method, property, attribute, variable, constant, type-alias, decorator | `func` (function, method, class-method, static-method, decorator), `class` (class, exception), `exc`, `attr` (attribute, property), `data` (variable, constant), `const` (variable, constant, attribute), `mod`, `type`, `obj` (any) | `meth` = `func`; `currentmodule` = `current-module`; `data` (directive) = `variable`; `classmethod`, `staticmethod`, `automodule`, `autoclass`, `autofunction`, ... = their hyphenated forms |
 | `rs` | module (scope), struct, enum, variant, union, trait, function, method, field, constant, static, type-alias, macro | rustdoc's link prefixes: `fn` (function, method), `method` (= `fn`), `mod`, `struct`, `enum`, `union`, `trait`, `type` (struct, enum, union, trait, type-alias), `const`, `static`, `macro`, `field`, `variant`, `obj` | `currentmodule` = `current-module` |
-| `ts` | module (scope), namespace (scope), class, interface, function, method, property, variable, type-alias, enum | `func`, `meth`, `class`, `interface`, `type`, `enum`, `attr`, `data`, `mod`, `obj` | domain `js` = `ts`; `currentmodule` = `current-module` |
-| `c` | header (scope), function, struct, union, enum, enumerator, member, variable, type-alias, macro | `func`, `struct`, `union`, `enum`, `enumerator`, `member`, `var`, `data`, `macro`, `type`, `obj` | `var` (directive) = `variable`; `type` (directive) = `type-alias` |
-| `cpp` | the C set, plus namespace (scope), class, enum-class, enum-struct, concept | the C set, plus `class`, `concept`, `any` | as C; `cpp:namespace` has no alias (Sphinx's only set the scope) |
+| `ts` | module (scope), namespace (scope), class, interface, function, method, property, variable, type-alias, enum | `func` (function, class), `meth`, `class`, `interface`, `type` (type-alias, class, interface, enum), `enum`, `attr`, `data`, `mod` (module, namespace), `obj` | domain `js` = `ts`; `currentmodule` = `current-module`; `data` (directive) = `variable`; `attribute` (directive) = `property` |
+| `c` | header (scope, no auto directive), function, struct, union, enum, enumerator, member, variable, type-alias, macro | `func`, `struct`, `union`, `enum`, `enumerator`, `member`, `var`, `data`, `macro`, `type`, `obj` | `var` (directive) = `variable`; `type` (directive) = `type-alias` |
+| `cpp` | the C set, plus namespace (scope), class, enum-class, enum-struct, concept | the C set, plus `class`, `concept`, `any`; `class` and `struct` each take classes and structs, `enum` takes scoped enums too | as C; `cpp:namespace` has no alias (Sphinx's only set the scope) |
 
 Roles keep each language's terse names: Python's `func` takes any
 callable (a method is a function defined in a class) and `meth` is its
@@ -266,7 +266,7 @@ extensions = { h = "cpp" }
   extension (`geo.hpp`, anchor `cpp.geo.hpp`), so it never shares a page
   or an anchor with a namespace or a type of the same stem (`namespace
   geo`, `struct point` in `point.h`). A namespace opened in several
-  headers is one item, on the first header's page.
+  headers is one item, with one page of its own.
 
 ### The `link-roles` collection
 
@@ -302,8 +302,9 @@ Who writes it:
   plugin's do and as Sphinx's own lookup finds them; so `:py:func:`
   reaches an inventory's method with or without the Python plugin.
 - **sphinx-addons**, for the `rst` roles it declares.
-- **transform-links**, for the `std` roles it resolves itself (`ref`,
-  `numref`, `keyword`, `option`, `doc`, `term`, ...).
+- **transform-links** adds its own entries for the `std` roles it
+  resolves itself (`ref`, `numref`, `keyword`, `option`, `doc`, `term`,
+  ...), united with the collection's as if they were written to it.
 
 transform-links resolves a `pending_reference` by its `(domain, role)`
 entry: it searches each domain in `domains` in order (all of a domain's
@@ -366,10 +367,11 @@ No migration notes: breaking changes go in the PR bodies.
 
 - Framework: a test language's vocabulary produces exactly its declared
   directives and roles (no `module`/`currentmodule`/`auto` unless
-  declared); an auto directive on an item of another kind is an error; in
-  a family of two, a role falls back to the other domain, on a written
-  page and on a generated one; a fallback to a domain outside the family
-  is a vocabulary problem; aliases behave like their canonical names.
+  declared); an auto directive on an item of another kind warns and
+  places nothing; in a family of two, a role falls back to the other
+  domain, on a written page and on a generated one; a fallback to a
+  domain outside the family is a vocabulary problem; aliases behave like
+  their canonical names.
 - transform-links: resolution from `link-roles` entries (kinds, domain
   order, united entries), the no-entry fallback, domainless `any`
   versus `cpp:any`.
