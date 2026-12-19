@@ -36,6 +36,8 @@ follow docs.rs). Every plugin accepts every format and style.
 - `auto` decides once per file; a docstring in another style warns.
 - Every plugin accepts every format and style; languages declare
   defaults only.
+- A nested entry overrides; nothing is documented twice.
+- Extractors hand over a language's own comment constructs as nodes.
 
 ## Non-goals
 
@@ -48,6 +50,8 @@ follow docs.rs). Every plugin accepts every format and style.
 
 ## Anti-goals
 
+- A translation layer: an extractor writing a comment's constructs as
+  text in some markup format.
 - Hard-coding a language's convention as the only syntax it may use.
 - Parsing a doc comment in the syntax of the page or module it is shown
   on rather than the file it is written in.
@@ -71,6 +75,11 @@ is written covers those cases and needs no language's definition of
 "module"; it matches how ruff, pydocstyle, ESLint and `.editorconfig`
 scope settings, by path.
 
+For a comment's own constructs (links, code blocks) in a file whose
+format is not Markdown, extractors writing them in each file's format
+was considered and dropped: it is a translation layer per format. The
+user chose placeholders standing for doctree nodes.
+
 ## Design
 
 ### Settings on entries
@@ -90,9 +99,24 @@ scope settings, by path.
   neither does. Each of the two settings is resolved on its own (an
   entry setting only `doc_style` keeps the format from further out).
 - The longest entry path holding the file wins.
-- An entry inside another entry's path only sets settings for its
-  files (syntax here; apidoc-clang's `language` already works so): they
-  are not documented a second time.
+- An entry inside another entry's path documents nothing new: its
+  fields override the outer entry's for the files under it. This ends
+  today's duplicates:
+  - apidoc-typescript: `["src", { path = "src/index.ts", module =
+    "my-pkg" }]` names `index.ts` `my-pkg` once, rather than documenting
+    it as `index` and as `my-pkg`.
+  - apidoc-python: a nested folder entry is no longer a second top-level
+    package (`legacy` beside `pkg.legacy`).
+  - apidoc-clang: a nested entry's `language` works as today; a header
+    is named from the outermost entry holding it, and a nested
+    directory adds no include directory of its own.
+  - apidoc-rust: entries naming a `package` stay crates (several may
+    share a path, and a workspace crate's directory holds its members');
+    an entry with only a `path` inside a crate's directory is an
+    override.
+- A nested entry may still name something the outer walk skips (a file
+  apidoc-clang only parses with a `language`); it is then documented,
+  as part of the outer entry.
 - Values: `doc_format` names any parser extension the project parses (a
   build with none for it reports the doc comments it cannot parse, as it
   does today); `doc_style` any style. Unknown style names are settings
@@ -122,6 +146,43 @@ scope settings, by path.
   entries' paths. Items whose spans no entry path holds (a rustdoc
   `.json` entry, `include!` from `OUT_DIR`) take their crate entry's
   values. (My call.)
+
+### Language constructs become nodes, not text
+
+Doc comments keep their own syntax: there is no translation layer from
+a language's comment conventions into a markup format. Today three
+extractors write Markdown into the docs they extract (apidoc-clang turns
+Doxygen into fenced code and `{c:obj}` roles, apidoc-typescript turns
+`{@link X}` into `{ts:obj}` roles, apidoc-rust rewrites intra-doc links
+and appends a Markdown "Re-export of" line); that goes.
+
+- An extractor replaces each construct of the language's own comment
+  syntax that no markup format parses (a `{@link}`, `\ref`, an
+  intra-doc link, a `\code` block) with a placeholder token in the doc
+  text, and records the node it stands for on the item: a link is a
+  `PendingReference` (domain, role, target, scope), a code block a code
+  block node, a re-export note a paragraph.
+- The framework splits the text into sections by `doc_style`, as today,
+  parses each piece with host/parse in the file's `doc_format`, and
+  puts each recorded node where its token is. A block node replaces the
+  paragraph its token stands alone in.
+- Tokens are private-use characters every parser keeps as text (e.g.
+  U+E000, the node's index, U+E001); a token found where its node cannot
+  go (a block node inside a sentence) warns and keeps the token's
+  original text.
+- The item model gains the recorded nodes beside `docs`.
+- Section syntax (`@param`, `Args:`, `# Panics`) is not a construct: it
+  stays text, read by `doc_style`.
+
+### Diagnostic offsets through placeholders
+
+The same problem as `include` fragments: diagnostics in parsed text must
+point into the file it came from. `Origin.lines` (protocol) maps each
+line's start only, which cannot express a token shifting columns within
+a line. It becomes a list of points (text offset, source offset), each
+mapping text from that offset on: a line start is one point, the end of
+a token another. `include` fragments and doc comments share it. A
+breaking protocol change, in the PR bodies.
 
 ### `auto`, once per file
 
@@ -170,6 +231,8 @@ Languages keep declaring their defaults (unchanged): Python `rst` and
   otherwise normalise them.
 - Where per-file detection runs (before pages render, over every item of
   the file, whichever page it is on).
+- The construct-to-node mapping in apidoc-clang, apidoc-typescript and
+  apidoc-rust, replacing their Markdown output, and their tests.
 - Tests: one per rule above, in the framework; one per plugin that its
   entries accept the two keys.
 - Docs: the plugins page's "API documentation" section and each plugin's
