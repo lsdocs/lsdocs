@@ -90,9 +90,12 @@ declaration, `Language::vocabulary() -> Vocabulary`, which says:
     described without content, it is the current scope until the next
     scope directive or the end of the page, as `py:module` is today.
     (My call: it matches how nesting reads in both rST and MyST.)
-- **A scope directive** per language, which sets the current scope
-  without documenting anything: `current-module` (py, rs, ts),
-  `current-header` (c, cpp). Its argument is the qualified name.
+- **A scope directive** per language that has named scopes, which sets
+  the current scope without documenting anything: `current-module` (py,
+  rs, ts), `current-namespace` (cpp); C has none, its names being global.
+  Its argument is the qualified name. A header is a scope construct that
+  does not qualify names (see C linkage): describing one documents it and
+  sets no scope.
 - **Roles:** a name and the object types it takes (empty: any of the
   domain). Only declared roles exist; construct names are not roles
   unless a vocabulary declares them (`rs:method` is both).
