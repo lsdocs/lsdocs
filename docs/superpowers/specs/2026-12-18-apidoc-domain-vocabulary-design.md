@@ -1,0 +1,216 @@
+# Apidoc domain vocabularies and the C fallback
+
+## Intent
+
+Each apidoc plugin owns its language's documentation vocabulary: the
+directives, roles and node kinds it declares are named the way that
+language talks about itself, not copied from Sphinx's Python-shaped
+domains. A construct the language has is a construct an author can
+document by hand (`cpp:namespace` documents a namespace; it does not set
+page metadata, as Sphinx's does). Authors write API docs by hand with
+these directives as readily as they generate them.
+
+apidoc-clang mimics Doxygen, so a C++ doc comment refers to a C entity as
+easily as C++ code calls it: C++ references fall back to the C domain.
+
+This is the first of several pieces of apidoc work. Grouping (headings
+within a parent's page), a per-path doc comment parser setting and a
+`doxygen` preset in parser-myst come after it, each with its own design.
+
+## Goals
+
+- Every directive and role a domain has is declared by its language
+  package, from one vocabulary; the framework adds none by itself.
+- Directive names are real words, hyphenated where they are two
+  (`py:auto-module`, `py:class-method`, `cpp:enum-class`).
+- Role names may stay terse (they are written inline), following the
+  language's own terms.
+- Old (Sphinx) names stay as aliases, but only where the alias behaves
+  exactly like the name it stands for.
+- The site's link resolver (transform-links) holds no knowledge of any
+  domain's roles; whoever declares a domain's roles says what they take.
+- `cpp` references fall back to `c`, here and in other projects'
+  inventories.
+
+## Non-goals
+
+- Grouping, `group` tags and their settings (the next design).
+- Choosing the parser per doc comment path; the `doxygen` preset.
+- New item kinds or new extraction (concepts, Objective-C and the like
+  stay in their issues).
+- Matching all of Sphinx's domains or its role semantics.
+
+## Anti-goals
+
+- Anything plugin-specific in the doctree. Doctree nodes may change only
+  for something every plugin can use; no field exists for one plugin or
+  one group of plugins. `pending_reference` keeps its fields as they are.
+- An alias whose behavior differs from its canonical name.
+- A catch-all directive a language did not declare.
+
+## Approaches
+
+Every approach shares the framework change (a declared vocabulary per
+language). They differ in how transform-links learns which kinds a role
+takes and which domains it searches; today it has a hard-coded table of
+Sphinx's roles (`TABLE` in `transform-links/src/resolve.rs`).
+
+- **A. References carry their own answer.** `pending_reference` would
+  gain the kinds its role takes and the domains to search. Self-contained
+  references, but it adds to a doctree node what only the domain plugins
+  need. Rejected: it comes too close to plugin-specific doctree content.
+- **B. Each domain publishes its role table (chosen).** Whoever declares
+  a domain's roles writes them to a shared collection, `link-roles`;
+  transform-links reads it instead of its table. References and the
+  doctree do not change.
+- Ruled out: keeping and renaming transform-links' table (the Sphinx
+  knowledge stays in the resolver); each plugin implementing its own
+  directives without the framework (indexing and resolving four times).
+
+## Design
+
+### The vocabulary (lsdocs-apidoc)
+
+`Language::objects()` and `Language::roles()` are replaced by one
+declaration, `Language::vocabulary() -> Vocabulary`, which says:
+
+- **Constructs:** a name (`class-method`), the `ItemKind` it is, and what
+  the construct gets:
+  - a describe directive `<domain>:<name>` (documents one by hand; its
+    content may nest the constructs inside it, so `cpp:namespace` holds
+    its members and `py:class` its methods);
+  - an auto directive `<domain>:auto-<name>` (places the generated
+    documentation of the item named in its argument; an error if that
+    item is another kind);
+  - whether it is a scope construct (a module, header or namespace):
+    describing one makes it the current scope, as `py:module` does today.
+- **A scope directive** per language, which sets the current scope
+  without documenting anything: `current-module` (py, rs, ts),
+  `current-header` (c, cpp). Its argument is the qualified name.
+- **Roles:** a name and the kinds it takes (empty: any kind of the
+  domain).
+- **Aliases:** an old directive or role name and the canonical name it
+  stands for. Aliases are declared as their own directives and roles
+  (so editors know them) whose description names the canonical one.
+- **Domain alias:** another domain name whose directives and roles mean
+  this domain's (`js` for `ts`).
+- **Fallback domains:** the domains this domain's references search after
+  its own, in order (`cpp`: `["c"]`).
+
+The framework builds every directive and role declaration from the
+vocabulary, and nothing else: `module`, `currentmodule` and `auto` are no
+longer added to every domain. `primary` still adds unprefixed roles.
+
+The framework's node kinds (`api-item`, `api-kind`, `api-scope`,
+`api-auto`) stay shared. A language declares its own node kinds only when
+it needs one; none does in this work.
+
+### The vocabularies
+
+Canonical directive constructs, roles, and aliases. Each construct gets a
+describe and an auto directive unless marked.
+
+| Domain | Constructs | Roles | Aliases |
+|---|---|---|---|
+| `py` | module (scope), class, exception, function, method, class-method, static-method, property, attribute, variable, constant, type-alias, decorator | `func` (function, method, class-method, static-method, decorator), `class` (class, exception), `exc`, `attr` (attribute, property), `data` (variable, constant), `mod`, `type`, `obj` (any) | `meth` = `func`; `currentmodule` = `current-module`; `data` (directive) = `variable`; `classmethod`, `staticmethod`, `automodule`, `autoclass`, `autofunction`, ... = their hyphenated forms |
+| `rs` | module (scope), struct, enum, variant, union, trait, function, method, field, constant, static, type-alias, macro | rustdoc's link prefixes: `fn` (function, method), `method`, `mod`, `struct`, `enum`, `union`, `trait`, `type`, `const`, `static`, `macro`, `field`, `variant`, `obj` | `currentmodule` = `current-module` |
+| `ts` | module (scope), namespace (scope), class, interface, function, method, property, variable, type-alias, enum | `func`, `meth`, `class`, `interface`, `type`, `enum`, `attr`, `data`, `mod`, `obj` | domain `js` = `ts`; `currentmodule` = `current-module` |
+| `c` | header (scope), function, struct, union, enum, enumerator, member, variable, type-alias, macro | `func`, `struct`, `union`, `enum`, `enumerator`, `member`, `var`, `data`, `macro`, `type`, `obj` | `var` (directive) = `variable`; `type` (directive) = `type-alias` |
+| `cpp` | the C set, plus namespace (scope), class, enum-class, enum-struct, concept | the C set, plus `class`, `concept`, `any` | as C; `cpp:namespace` has no alias (Sphinx's only set the scope) |
+
+Roles keep each language's terse names: Python's `func` takes any
+callable (a method is a function defined in a class) and `meth` is its
+exact alias; Rust's are rustdoc's intra-doc link prefixes; TypeScript, C
+and C++ have no such convention, so today's names stay. Every role also
+takes the object types its language declares by name (`py:function`
+resolves functions), so inventories from other projects resolve.
+
+### The `link-roles` collection
+
+A project collection, written by every plugin that declares a domain's
+roles and read by transform-links. One entry per role:
+
+```json
+{ "domain": "cpp", "role": "func", "kinds": ["function", "method"],
+  "domains": ["cpp", "c"], "priority": 0 }
+```
+
+- `kinds`: the object types (`link-targets` entry `kind`) it takes;
+  empty takes any.
+- `domains`: the domains searched, in order; usually just the role's own.
+  A domain alias's roles search the domain they alias (`js:func`
+  searches `ts`).
+- `priority`: among entries for one domain and role, the lowest wins
+  (missing is `0`).
+
+Who writes it:
+
+- **apidoc** (each language plugin, from its vocabulary), in its project
+  hook that writes `link-targets`, whether or not `generate` is on.
+- **ext-ref**, for each domain its inventories hold, Sphinx's role
+  tables for that domain (what transform-links' table holds today), at a
+  priority above the language plugins' so a configured language wins.
+- **sphinx-addons**, for the `rst` roles it declares.
+- **transform-links**, for the `std` roles it resolves itself (`ref`,
+  `numref`, `keyword`, `option`, `doc`, `term`, ...).
+
+transform-links resolves a `pending_reference` by its `(domain, role)`
+entry: it searches each domain in `domains` in order (all of a domain's
+locality and scope rules apply within each), taking entries of `kinds`.
+With no entry, the role takes entries whose kind is the role's name, in
+its own domain only (today's fallback). `any` still takes every kind of
+every domain. The table in `resolve.rs` is removed.
+
+Within one project, apidoc's own `apply` resolves a role against its
+domain's index first; on a miss it tries the fallback domains' indexes
+(the `apidoc-<domain>-index` collections) before leaving a
+`pending_reference`, so a `cpp` reference to a C function documented in
+the same project links even without transform-links.
+
+### C linkage (apidoc-clang)
+
+Items inside `extern "C"` blocks (today flattened into their parent,
+linkage dropped) are marked as having C linkage. Besides their `cpp`
+entries, the `cpp` plugin writes `link-targets` entries for them in the
+`c` domain, so C documentation and other projects' C references find
+them.
+
+## Repos and order
+
+1. **lsdocs-apidoc** (the vocabulary, the `link-roles` writer, fallback
+   lookup in `apply`) and **lsdocs-transform-links** (reads `link-roles`,
+   drops its table): independent of each other.
+2. **The four language plugins** (their vocabularies, docs, tests;
+   apidoc-clang's linkage), **ext-ref** (writes Sphinx's tables) and
+   **sphinx-addons** (`rst` roles), on the new apidoc and transform-links.
+3. **lsdocs.github.io**: the plugin pages' domain sections, the
+   transform-links and ext-ref sections, authoring docs that name
+   directives.
+
+No migration notes: breaking changes go in the PR bodies.
+
+## Testing
+
+- Framework: a test language's vocabulary produces exactly its declared
+  directives and roles (no `module`/`currentmodule`/`auto` unless
+  declared); an auto directive on an item of another kind is an error; a
+  role falls back to a second domain's index; aliases behave like their
+  canonical names.
+- transform-links: resolution from `link-roles` entries (kinds, domain
+  order, priority), the no-entry fallback, `any`.
+- Each plugin: its declared vocabulary (snapshot of directive and role
+  names), a describe/auto/role round trip per construct family.
+- apidoc-clang: a `cpp` doc comment's `\ref` to a function of a header
+  the `c` plugin documents links; an `extern "C"` function in a C++
+  header is a `c` link target.
+- ext-ref: a `:py:func:` to a method in an inventory resolves with no
+  Python plugin configured.
+
+## Left to the builder
+
+- The exact Rust types of `Vocabulary` and its builder API.
+- Where the `link-roles` collection handle lives (transform-links exports
+  `LINK_TARGETS` today; the same pattern fits).
+- Diagnostic wording.
+- Whether `apply`'s fallback lookup reads the other domain's index
+  collection or the `link-targets` collection.
