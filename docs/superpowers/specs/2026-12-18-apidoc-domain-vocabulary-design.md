@@ -296,9 +296,10 @@ by name from another project.)
 
 Items inside `extern "C"` blocks of a `cpp` header (today flattened into
 their parent, linkage dropped) are marked as having C linkage
-(`extra["linkage"] = "C"`). They are documented as `cpp` items, and the
-plugin also writes a `c` `link-targets` entry and a `c` index entry for
-each, so `c` roles and other projects' C references find them. A header
+(`extra["linkage"] = "C"`). They are documented as `cpp` items and are
+also `c`'s, by their unqualified name, at the same page and anchor (the
+framework's `Family::also_in`), so `c` roles and other projects' C
+references find them. A header
 has one language, so no header yields both a `c` item and a C-linkage
 `cpp` item for the same name; no priority rule is needed. (A C header
 whose `extern "C"` sits behind `#ifdef __cplusplus` is parsed as C, where
