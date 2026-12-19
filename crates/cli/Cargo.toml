@@ -93,8 +93,8 @@ apidoc-typescript = ["dep:lsdocs-apidoc-typescript"]
 # Needs no more than the workspace's MSRV; using it needs a nightly
 # toolchain installed (rustdoc's JSON).
 apidoc-rust = ["dep:lsdocs-apidoc-rust"]
-# `apidoc-c` and `apidoc-cpp`. Needs no more than the workspace's MSRV,
-# and no LLVM to build; using them needs libclang installed.
+# C and C++ in one builtin. Needs no more than the workspace's MSRV,
+# and no LLVM to build; using it needs libclang installed.
 apidoc-clang = ["dep:lsdocs-apidoc-clang"]
 
 [dev-dependencies]
