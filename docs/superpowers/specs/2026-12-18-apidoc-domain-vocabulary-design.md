@@ -123,9 +123,10 @@ declaration, `Language::vocabulary() -> Vocabulary`, which says:
 - **Roles:** a name and the object types it takes (empty: any of the
   domain). Only declared roles exist; construct names are not roles
   unless a vocabulary declares them (`rs:method` is both). A
-  reference's link text gets `()` when its target is callable, whatever
-  else the role takes (`{ts:func}` shows `area()` for a function and
-  `Shape` for a class).
+  reference's link text gets `()` when its target is callable and its
+  role takes some callable, whatever else it takes (`{ts:func}` shows
+  `area()` for a function and `Shape` for a class; `obj` never shows
+  `()`, as Sphinx's `:obj:` does not).
 - **Aliases:** an old directive or role name and the canonical name it
   stands for. Aliases are declared as their own directives and roles
   (so editors know them) whose description names the canonical one.
