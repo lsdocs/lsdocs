@@ -112,7 +112,8 @@ user chose placeholders standing for doctree nodes.
     directory adds no include directory of its own.
   - apidoc-rust: entries naming a `package` stay crates (several may
     share a path, and a workspace crate's directory holds its members');
-    an entry with only a `path` inside a crate's directory is an
+    an entry with only a `path`, inside a crate's directory and not
+    itself a crate (no `Cargo.toml` or rustdoc `.json` of its own), is an
     override.
 - A nested entry may still name something the outer walk skips (a file
   apidoc-clang only parses with a `language`); it is then documented,
@@ -159,9 +160,14 @@ and appends a Markdown "Re-export of" line); that goes.
 - An extractor replaces each construct of the language's own comment
   syntax that no markup format parses (a `{@link}`, `\ref`, an
   intra-doc link, a `\code` block) with a placeholder token in the doc
-  text, and records the node it stands for on the item: a link is a
-  `PendingReference` (domain, role, target, scope), a code block a code
-  block node, a re-export note a paragraph.
+  text, and records the node it stands for on the item: a link to an
+  item is a `Role` node (`c:obj`, its target as text), which the
+  domain resolves as it does a role written by hand (scope, fallback,
+  `()`, `~`); a link to a page elsewhere a `Link`; a code block a
+  `CodeBlock`; Doxygen's `\b`, `\e`, `\c` `Strong`, `Emphasis` and
+  `InlineCode`; a re-export note a paragraph. rustdoc's fenced code
+  blocks are its own construct too (hidden lines dropped, `rust` by
+  default), so they become `CodeBlock`s.
 - The framework splits the text into sections by `doc_style`, as today,
   parses each piece with host/parse in the file's `doc_format`, and
   puts each recorded node where its token is. A block node replaces the
