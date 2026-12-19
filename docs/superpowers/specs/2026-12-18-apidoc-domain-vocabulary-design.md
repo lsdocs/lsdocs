@@ -12,6 +12,10 @@ these directives as readily as they generate them.
 
 apidoc-clang mimics Doxygen, so a C++ doc comment refers to a C entity as
 easily as C++ code calls it: C++ references fall back to the C domain.
+Like Doxygen, it is one tool for both languages: one plugin, one set of
+settings, each header read once, in the language its extension (or a
+per-path setting) gives it, as breathe maps Doxygen's output to Sphinx's
+`c` and `cpp` domains.
 
 This is the first of several pieces of apidoc work. Grouping (headings
 within a parent's page), a per-path doc comment parser setting and a
@@ -30,7 +34,9 @@ within a parent's page), a per-path doc comment parser setting and a
 - The site's link resolver (transform-links) holds no knowledge of any
   domain's roles; whoever declares a domain's roles says what they take.
 - `cpp` references fall back to `c`, here and in other projects'
-  inventories.
+  inventories, on pages authors write and pages apidoc generates alike.
+- One plugin may host several languages that live together in source
+  (C and C++); apidoc-clang becomes one plugin.
 
 ## Non-goals
 
@@ -67,6 +73,21 @@ Sphinx's roles (`TABLE` in `transform-links/src/resolve.rs`).
 - Ruled out: keeping and renaming transform-links' table (the Sphinx
   knowledge stays in the resolver); each plugin implementing its own
   directives without the framework (indexing and resolving four times).
+
+A second choice is how C++ reaches C within a project. The first version
+of this design kept apidoc-c and apidoc-cpp as two plugins:
+
+- **Two plugins, reading each other's index.** C++'s `apply` reads the
+  `apidoc-c-index` collection. Its `generate` cannot: the host orders a
+  reader after a writer only by stage, priority, or declaration within
+  one plugin, never by config order, and both `generate` hooks tie. So
+  generated C++ pages leave C references to transform-links, or C++'s
+  `generate` takes a later priority to be ordered after C's. Either way
+  the same headers are configured and parsed twice, and `extern "C"`
+  items need a cross-plugin priority rule.
+- **One plugin hosting both languages (chosen).** A language family: its
+  hooks are one plugin's, so the C index exists before C++ resolves
+  anything, in every stage; one configuration; one parse per header.
 
 ## Design
 
@@ -108,7 +129,9 @@ declaration, `Language::vocabulary() -> Vocabulary`, which says:
 - **Domain alias:** another domain name whose directives and roles mean
   this domain's (`js` for `ts`).
 - **Fallback domains:** the domains this domain's references search after
-  its own, in order (`cpp`: `["c"]`).
+  its own, in order (`cpp`: `["c"]`). Each must be a domain of the same
+  plugin (see Language families); `Vocabulary::problems` reports one
+  that is not.
 
 The framework builds every directive and role declaration from the
 vocabulary, and nothing else: `module`, `currentmodule` and `auto` are no
@@ -124,9 +147,11 @@ construct name, set where the extractor already knows it: Python's
 auto directive checks the item's construct when it is set and its
 `ItemKind` otherwise; a kind's generic construct (the first of that kind
 declared) takes every finer construct of its kind, as Sphinx's
-`automethod` documents class methods (`py:auto-method` takes a
-`class-method`; `py:auto-class-method` takes only those) (`py:auto-exception` takes any class; nothing in a
-static read tells an exception or a decorator apart reliably). Roles
+`automethod` documents class methods: `py:auto-method` takes a
+`class-method`; `py:auto-class-method` takes only those. Without a
+construct, the kind decides: `py:auto-exception` takes any class, as
+nothing in a static read tells an exception or a decorator apart
+reliably. Roles
 match object types, so `py:exc` takes classes, as Sphinx's lenient
 resolution does. (My call: it adds no extraction, and the strict check
 applies wherever the facts exist.)
@@ -157,6 +182,56 @@ types.
 
 The TypeScript domain is renamed `js` → `ts` (anchors become `ts.x`; its
 `objtype` branches follow), with `js` as its domain alias.
+
+### Language families (lsdocs-apidoc)
+
+A plugin hosts one or more languages, each with its own domain,
+vocabulary, `describe` and `signature`. One language is a family of one:
+Python, Rust and TypeScript stay as they are. apidoc-clang is a family of
+`c` and `cpp`.
+
+- **One extraction.** The family extracts once; each item it returns
+  names its domain (top-level items carry it; members inherit it).
+- **One set of hooks.** `collect`, `generate` and `apply` handle every
+  domain of the family. The plugin's syntax declares each language's
+  directives and roles; a page is sent to it if it uses any of them.
+- **One index,** `apidoc-<plugin>-index`, holding every domain's entries
+  (each entry records its domain). Fallback lookups read it, so a `cpp`
+  role falls back to `c` in `apply` and on generated pages alike; no
+  plugin reads another's index.
+- **Settings** are the family's: one settings file. The framework's
+  settings apply to every domain, except:
+  - `output`, defaulting to `api/<domain>` per domain; a table per domain
+    overrides it (`[cpp] output = "api/cxx"`), and `title` likewise;
+  - `primary` names the one domain whose roles are also unprefixed
+    (`primary = "cpp"`), instead of being a flag.
+- **link-roles** and **link-targets** are written per domain, as before.
+
+### Header languages (apidoc-clang)
+
+The plugin is one builtin, `apidoc-clang`, with one executable,
+`lsdocs-apidoc-clang`; `apidoc-c` and `apidoc-cpp` go away. Its settings:
+
+```toml
+paths = ["include/mylib", { path = "include/compat", language = "cpp" }]
+args = ["-DMYLIB_API="]
+extensions = { h = "cpp" }
+```
+
+- **A header's language** is the one its extension maps to: `.h` is `c`;
+  `.hh`, `.hpp`, `.hxx`, `.h++`, `.ipp` and `.tpp` are `cpp`.
+  `extensions` changes or adds mappings for the whole project (a C++
+  project whose headers are `.h`); a `paths` entry's `language` sets it
+  for every header at or below that path, and wins over `extensions`.
+  (The user's choice: it follows breathe's `breathe_domain_by_extension`
+  and `breathe_domain_by_file_pattern`.) A header with an unmapped
+  extension is skipped, with a warning naming the setting.
+- **Each header is parsed once,** in its language (`-x c -std=c17` or
+  `-x c++ -std=c++20`, then `args`), and its items go to that domain.
+  `c_args` and `cpp_args` add arguments for one language only. (My call:
+  standards and defines often differ between the two.)
+- **Names and pages** are as in C linkage below; each domain's pages go
+  under its own `output`.
 
 ### The `link-roles` collection
 
@@ -201,11 +276,11 @@ ordinary entry, with no kinds and its domain's search order (today
 transform-links treats every role named `any` as the domainless one).
 The table in `resolve.rs` is removed.
 
-Within one project, apidoc's own `apply` resolves a role against its
-domain's index first; on a miss it tries the fallback domains' indexes
-(the `apidoc-<domain>-index` collections) before leaving a
-`pending_reference`, so a `cpp` reference to a C function documented in
-the same project links even without transform-links.
+Within one project, apidoc resolves a role against its domain's entries
+first; on a miss it tries the fallback domains' entries in its own index
+before leaving a `pending_reference`, on written and generated pages
+alike, so a `cpp` reference to a C function documented by the same
+plugin links even without transform-links.
 
 ### C linkage (apidoc-clang)
 
@@ -217,21 +292,28 @@ plugins. Other projects' references and Sphinx inventories use these
 bare names. (My call: today's header-qualified names cannot be reached
 by name from another project.)
 
-Items inside `extern "C"` blocks (today flattened into their parent,
-linkage dropped) are marked as having C linkage. Besides their `cpp`
-entries, the `cpp` plugin writes `link-targets` entries for them in the
-`c` domain, with `priority` 1, so C documentation and other projects' C
-references find them, and the `c` plugin's own entry (priority 0) wins
-when both plugins read the same header.
+Items inside `extern "C"` blocks of a `cpp` header (today flattened into
+their parent, linkage dropped) are marked as having C linkage
+(`extra["linkage"] = "C"`). They are documented as `cpp` items, and the
+plugin also writes a `c` `link-targets` entry and a `c` index entry for
+each, so `c` roles and other projects' C references find them. A header
+has one language, so no header yields both a `c` item and a C-linkage
+`cpp` item for the same name; no priority rule is needed. (A C header
+whose `extern "C"` sits behind `#ifdef __cplusplus` is parsed as C, where
+the guard is off: its items are plain `c` items.)
 
 ## Repos and order
 
-1. **lsdocs-apidoc** (the vocabulary, the `link-roles` writer, fallback
-   lookup in `apply`) and **lsdocs-transform-links** (reads `link-roles`,
-   drops its table): independent of each other.
+1. **lsdocs-apidoc** (the vocabulary, language families, the
+   `link-roles` writer, fallback lookup within a family) and
+   **lsdocs-transform-links** (reads `link-roles`, drops its table):
+   independent of each other.
 2. **The four language plugins** (their vocabularies, docs, tests;
-   apidoc-clang's linkage), **ext-ref** (writes Sphinx's tables) and
-   **sphinx-addons** (`rst` roles), on the new apidoc and transform-links.
+   apidoc-clang as one family with header languages and linkage),
+   **ext-ref** (writes Sphinx's tables) and **sphinx-addons** (`rst`
+   roles), on the new apidoc and transform-links; **lsdocs** (the CLI's
+   builtins: `apidoc-clang` replaces `apidoc-c` and `apidoc-cpp`), after
+   apidoc-clang.
 3. **lsdocs.github.io**: the plugin pages' domain sections, the
    transform-links and ext-ref sections, authoring docs that name
    directives.
@@ -242,9 +324,10 @@ No migration notes: breaking changes go in the PR bodies.
 
 - Framework: a test language's vocabulary produces exactly its declared
   directives and roles (no `module`/`currentmodule`/`auto` unless
-  declared); an auto directive on an item of another kind is an error; a
-  role falls back to a second domain's index; aliases behave like their
-  canonical names.
+  declared); an auto directive on an item of another kind is an error; in
+  a family of two, a role falls back to the other domain, on a written
+  page and on a generated one; a fallback to a domain outside the family
+  is a vocabulary problem; aliases behave like their canonical names.
 - transform-links: resolution from `link-roles` entries (kinds, domain
   order, united entries), the no-entry fallback, domainless `any`
   versus `cpp:any`.
@@ -252,9 +335,12 @@ No migration notes: breaking changes go in the PR bodies.
   sibling is not in that namespace.
 - Each plugin: its declared vocabulary (snapshot of directive and role
   names), a describe/auto/role round trip per construct family.
-- apidoc-clang: a `cpp` doc comment's `\ref` to a function of a header
-  the `c` plugin documents links; an `extern "C"` function in a C++
-  header is a `c` link target.
+- apidoc-clang: a `cpp` doc comment's `\ref` to a function of a `.h`
+  header links (on the generated page, without transform-links); an
+  `extern "C"` function in a C++ header is a `c` link target; with
+  `extensions = { h = "cpp" }` a `.h` header's items are `cpp`; a
+  `paths` entry's `language` wins over `extensions`; an unmapped
+  extension warns.
 - ext-ref: a `:py:func:` to a method in an inventory resolves, with and
   without the Python plugin configured; a `:js:func:` reaches a Sphinx
   JavaScript inventory with the TypeScript plugin configured.
@@ -266,5 +352,6 @@ No migration notes: breaking changes go in the PR bodies.
 - Where the `link-roles` collection handle lives (transform-links exports
   `LINK_TARGETS` today; the same pattern fits).
 - Diagnostic wording.
-- Whether `apply`'s fallback lookup reads the other domain's index
-  collection or the `link-targets` collection.
+- The Rust shape of a family (a trait over several languages, or a list
+  of them with a shared extractor), as long as one language stays a
+  family of one with no extra code.
