@@ -90,7 +90,7 @@ follow docs.rs). Every plugin accepts every format and style.
   build's dependencies is a host change (a Known limitation of the
   framework until then). (My call.)
 - Noticing a source file added under an entry with nothing else
-  changed: neither the host's cache of the `items` hook nor the
+  changed: neither the host's cache of the `generate` hook nor the
   plugin's own lists anything but files read, and a directory cannot be
   a dependency. Today's `generate` has the same gap; a clean build, or
   an edit to a file already read, picks the new file up. A Known
@@ -170,9 +170,10 @@ return in their own design, built on the directives.
   the settings `generate`, `output` and `title` (also in a family's
   per-domain tables, which keep no keys; a table there is a settings
   error naming the domain). `private` and `primary` stay.
-- The project hook keeps its stage (`generate`) and priority and is
-  renamed `items` (my call: it generates nothing). It reads `described`,
-  writes the plugin's index, `link-targets` and `link-roles`.
+- The project hook `generate` keeps its name, stage and priority, as
+  generated pages return to it later. It reads `described` and writes
+  the plugin's index, `link-targets` and `link-roles`, and no longer
+  `documents`.
 - `link-targets` entries are written for items a page describes by hand
   and for items an auto directive places, at that page and anchor. An
   extracted item no page places has no page: a role naming it is left a
@@ -182,7 +183,7 @@ return in their own design, built on the directives.
   is written. So `collect` (which already reads every page with a
   describing directive) also reads the auto directives and records each
   placement (domain, the name as written, page, scope) in `described`;
-  the `items` hook resolves each against the extracted items and writes
+  the `generate` hook resolves each against the extracted items and writes
   their targets. An auto directive naming no item is reported once, by
   `apply`, as today. (My call.)
 - An item placed on two pages: the first page in document order owns the
@@ -192,7 +193,7 @@ return in their own design, built on the directives.
 ### Extraction in the background
 
 - **When it starts:** on the plugin's first hook request of a session
-  (`collect`, `items` or `apply`), not at `initialized`, so sessions
+  (`collect`, `generate` or `apply`), not at `initialized`, so sessions
   that run no build (`lsdocs <command>`, `build --graph`, `shapes`, a
   language-server restart before its first build) extract nothing. The
   first request starts it and does not wait for it unless it needs
@@ -210,17 +211,16 @@ return in their own design, built on the directives.
   hand. (My call.)
 - **SDK (lsdocs-plugin-sdk, additive):** the plugin builder gains a
   `shutdown` callback (run when `shutdown` arrives, before the SDK
-  answers it), and a progress handle that sends a
-  `progress` notification with its current message (and percentage, if
-  set) when changed and at least every 10 s while held, so a plugin that
-  cannot measure its work still shows it is alive. (My call: the
-  interval.) `progress` has no effect on the host's timers, and the host
-  logs it at debug level only (`lsdocs-runtime`), which stays so: the
+  answers it). Progress needs nothing new: extractors send it when they
+  have something to report, with the SDK's existing
+  `Context::progress(message, percentage)`; the SDK sends none on its
+  own. `progress` has no effect on the host's timers, and the host logs
+  it at debug level only (`lsdocs-runtime`), which stays so: the
   notifications are in place for when the CLI shows them.
 - **Framework:** the first hook request starts the family's extraction
   on a blocking thread and keeps a shared handle to its result. Every hook
-  that needs items (`items`, `apply`, the language server's requests
-  through them) awaits it. An extraction error is the `items` hook's
+  that needs items (`generate`, `apply`, the language server's requests
+  through them) awaits it. An extraction error is the `generate` hook's
   error, as today.
 - **Progress:** `Language::extract` (and `Family::extract`) gain a
   progress argument: a plain message by default ("Extracting the Rust
@@ -247,7 +247,7 @@ return in their own design, built on the directives.
 
 ### Source changes
 
-- The `items` hook lists the extraction's files as its dependencies, as
+- The `generate` hook lists the extraction's files as its dependencies, as
   `generate` does today, so the host's cache reuses its result while they
   are unchanged.
 - When the hook runs, it compares the extraction's file digests with the
@@ -376,9 +376,17 @@ and appends a Markdown "Re-export of" line); that goes.
 The same problem as `include` fragments: diagnostics in parsed text must
 point into the file it came from. `Origin.lines` (protocol) maps each
 line's start only, which cannot express a token shifting columns within
-a line. It becomes a list of points (text offset, source offset), each
-mapping text from that offset on: a line start is one point, the end of
-a token another. `include` fragments and doc comments share it. A
+a line. It becomes `Origin.spans`: a list of pairs of spans, `{ text,
+source }`, each a `Span` (`start`, `end`, as in the doctree), sorted by
+`text.start` and not overlapping. A text offset inside a pair's `text`
+maps into its `source`: by its distance from `text.start` where the two
+spans are the same length (a line of a doc comment without its
+markers), else to `source.start` (a placeholder token, whose `source` is
+the whole construct it stands for, so a diagnostic on it points at the
+`{@link Foo}` it replaced); a span's end at `text.end` maps to
+`source.end`. An offset in no pair is unmapped, as an
+offset on a line `lines` did not cover is today. Empty: the text is
+contiguous at `offset`. `include` fragments and doc comments share it. A
 breaking change to the field (no new message), so the protocol becomes
 `0.9.0` (a renamed field needs a new minor version before 1.0); it goes
 in the PR bodies. Every reader of `origin` moves with it: the SDK,
@@ -391,7 +399,7 @@ mapping (`lsdocs-rst`), and lsdocs' no-SDK example plugin
 - Each file's style is resolved once per extraction, by the framework
   right after extracting (or loading the cache), and kept with the
   items: every auto directive uses it, and outlier warnings are reported
-  once, by the `items` hook. The majority counts every docstring in the
+  once, by the `generate` hook. The majority counts every docstring in the
   file, private ones included, since they are written in it whether or
   not they are shown. (My call.)
 - In a file whose resolved `doc_style` is `auto`, the style is the one
@@ -413,10 +421,10 @@ Languages keep declaring their defaults (unchanged): Python `rst` and
 ## Constraints
 
 - No protocol message changes; the one protocol change is `Origin.lines`
-  becoming `points` (`0.9.0`).
+  becoming `spans` (`0.9.0`).
 - No host changes.
 - No migration guides: breaking changes (no pages, removed settings, the
-  hook renamed, `Origin.points`, entry handling) go in PR bodies only.
+  `Origin.spans`, entry handling) go in PR bodies only.
 - Terminology: "project" for the input, "output" for anything rendered,
   "site" only for HTML websites.
 - Diagnostics are warnings, as for the framework's other doc-comment
@@ -424,13 +432,13 @@ Languages keep declaring their defaults (unchanged): Python `rst` and
 
 ## Repos and order
 
-1. **lsdocs-protocol** (`Origin.points`, version `0.9.0`).
-2. **lsdocs-plugin-sdk** (the `shutdown` callback, the progress handle,
-   mapping diagnostics through points), on the new protocol.
+1. **lsdocs-protocol** (`Origin.spans`, version `0.9.0`).
+2. **lsdocs-plugin-sdk** (the `shutdown` callback,
+   mapping diagnostics through spans), on the new protocol.
 3. **lsdocs-apidoc** (no pages, background extraction and its cache,
    placements in `collect`, entry settings, per-file `auto`,
    placeholders), **lsdocs-markdown** and **lsdocs-rst** (reading
-   `origin.points`), each on the new SDK and independent of each other.
+   `origin.spans`), each on the new SDK and independent of each other.
 4. **The four language plugins** (entry keys, nested entries,
    placeholders, progress, cancelling, `cache_key` for Rust) and
    **lsdocs** (the protocol bump, the txt-parser example, the CLI's
@@ -450,11 +458,10 @@ Languages keep declaring their defaults (unchanged): Python `rst` and
 - Background extraction: hooks wait for an extraction still running; a
   second start with unchanged files and settings loads the cache and
   does not extract (a test language counting calls); a changed file, a
-  changed setting or a changed `cache_key` extracts again; the `items`
+  changed setting or a changed `cache_key` extracts again; the `generate`
   hook re-extracts when a file changed after start, and the next
   `apply` places the new docstring on a page whose text did not change.
-- SDK: the progress handle sends on change and at its interval; the
-  `shutdown` callback runs before `shutdown` is answered.
+- SDK: the `shutdown` callback runs before `shutdown` is answered.
 - Extraction: a session that runs no hook extracts nothing; a
   `shutdown` during extraction writes no cache and leaves the previous
   one.
