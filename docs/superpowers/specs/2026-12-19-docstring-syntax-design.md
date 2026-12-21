@@ -38,8 +38,8 @@ follow docs.rs). Every plugin accepts every format and style.
   and `doc_style` (`auto`, `plain`, `google`, `numpy`, `sphinx`, `tags`,
   `headings`) are plugin-wide settings, with defaults each language
   declares (`Language::doc_format`, `Language::doc_style`).
-- `auto` is detected separately for each docstring, so siblings can mix
-  styles.
+- `auto` (Python's default) is detected separately for each docstring,
+  so siblings can mix styles.
 - Each plugin lists what it documents as entries: apidoc-python `paths`
   (strings), apidoc-typescript `paths` (strings or `{ path, module }`),
   apidoc-rust `crates` (strings or `{ path, package, features }`),
@@ -60,7 +60,8 @@ follow docs.rs). Every plugin accepts every format and style.
   depended on changes), and the language server's next rebuild.
 - `doc_format` and `doc_style` can be set for a file or folder; every
   doc comment's syntax comes from the file it is written in.
-- `auto` decides once per file; a docstring in another style warns.
+- `doc_style` is always explicit: no `auto`; Python defaults to
+  `sphinx`.
 - Every plugin accepts every format and style; languages declare
   defaults only.
 - A nested entry overrides; nothing is documented twice.
@@ -314,8 +315,7 @@ return in their own design, built on the directives.
   namespace, so nothing needs this yet; the model and the rule leave
   room for it.
 - An item with no location (or none the entries cover) takes the
-  plugin-wide values; under `auto` its docstring is detected on its own,
-  without a warning, as today. (My call.)
+  plugin-wide values. (My call.)
 - Where a doc comment is in fact written in another file than
   `location.file` (rustdoc joins `///` on `mod x;` in the parent file
   with `//!` in `x.rs`; libclang may attach a comment from elsewhere),
@@ -394,29 +394,27 @@ parser-myst (`lsdocs-markdown`), parser-rst and lsdocs-rst's line
 mapping (`lsdocs-rst`), and lsdocs' no-SDK example plugin
 (`examples/plugins/txt-parser`).
 
-### `auto`, once per file
+### Styles are explicit
 
-- Each file's style is resolved once per extraction, by the framework
-  right after extracting (or loading the cache), and kept with the
-  items: every auto directive uses it, and outlier warnings are reported
-  once, by the `generate` hook. The majority counts every docstring in the
-  file, private ones included, since they are written in it whether or
-  not they are shown. (My call.)
-- In a file whose resolved `doc_style` is `auto`, the style is the one
-  most of its sectioned docstrings use (`docstring::detect`); a tie goes
-  to the one first in source order.
-- A docstring with no sections takes the file's style without a word.
-- A docstring whose detected style differs warns, naming the file, the
-  style chosen for it, and the entry that would set the style; it is
-  parsed in the file's style.
-- A file with no sectioned docstrings is `plain`.
-- `auto` works in every language.
+`doc_style` names a style; there is no `auto`. Every doc comment is split
+by the style its file resolves to (entry, plugin-wide, language
+default), never by detecting one from its text: a project writing Google
+or NumPy docstrings says so, as a Sphinx project turns on napoleon. A
+docstring written in another style than its file's is parsed in its
+file's style, without a warning. `DocStyle::Auto` and
+`docstring::detect` go; `auto` is an unknown style name, a settings
+error. (The user's choice: detection guessed per docstring and could
+disagree with its siblings.)
 
 ### Language defaults
 
-Languages keep declaring their defaults (unchanged): Python `rst` and
-`auto`, TypeScript `md` and `tags`, Rust `md` and `headings`, C and C++
-`md` and `tags`. Docs describe them as defaults, not rules.
+Languages keep declaring their defaults: Python `rst` and `sphinx`
+(reST field lists, which Sphinx's autodoc reads with no extension; it
+was `auto`), TypeScript `md` and `tags`, Rust `md` and `headings`, C and
+C++ `md` and `tags`. A language that declares none gets `md` and
+`plain`. Docs describe them as defaults, not rules: apidoc-python's
+README and settings table say a Google or NumPy project sets
+`doc_style`.
 
 ## Constraints
 
@@ -439,7 +437,7 @@ Languages keep declaring their defaults (unchanged): Python `rst` and
    other plugin repositories' SDK bumps: apidoc dev-depends on the
    parsers, so they move first.
 4. **lsdocs-apidoc** (no pages, background extraction and its cache,
-   placements in `collect`, entry settings, per-file `auto`,
+   placements in `collect`, entry settings, explicit styles,
    placeholders), on the new SDK and parsers.
 5. **The four language plugins** (entry keys, nested entries,
    placeholders, progress, cancelling, `cache_key` for Rust) and
@@ -468,8 +466,8 @@ Languages keep declaring their defaults (unchanged): Python `rst` and
   `shutdown` during extraction writes no cache and leaves the previous
   one.
 - One test per rule of settings on entries, where a doc comment is
-  written, placeholders and `auto` (as in the first version of this
-  design), in the framework; one per plugin that its entries accept the
+  written and placeholders, in the framework; `auto` is a settings
+  error, and an unset Python style is `sphinx`; one per plugin that its entries accept the
   two keys; an `rst` page placing a Markdown doc comment parses it as
   Markdown.
 

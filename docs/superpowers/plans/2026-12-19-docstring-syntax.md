@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The apidoc plugins stop generating pages and only extract, index and serve items to hand-written pages (describe directives, `auto-*`, roles). Extraction runs in the background, cached by each plugin. Every doc comment is parsed in the syntax of the file it is written in (`doc_format`/`doc_style` per path on entries, `auto` once per file). A language's own comment constructs become doctree nodes behind placeholder tokens, and diagnostics map back through `Origin.spans`.
+**Goal:** The apidoc plugins stop generating pages and only extract, index and serve items to hand-written pages (describe directives, `auto-*`, roles). Extraction runs in the background, cached by each plugin. Every doc comment is parsed in the syntax of the file it is written in (`doc_format`/`doc_style` per path on entries; styles are always explicit, with no `auto`). A language's own comment constructs become doctree nodes behind placeholder tokens, and diagnostics map back through `Origin.spans`.
 
 **Architecture:** The protocol's `Origin.lines` becomes `Origin.spans` (text span to source span pairs; protocol `0.9.0`), and the SDK maps diagnostics through them and gains a shutdown callback. lsdocs-apidoc's model gains `docs_map` and `docs_nodes`. The framework (lsdocs-apidoc-plugin):
 
@@ -23,8 +23,9 @@ The four language plugins accept the entry keys, stop documenting nested entries
 - The project hook keeps its name `generate`, its stage and priority. It no longer writes `documents`.
 - The SDK sends no progress on its own. Extractors call the existing `Context::progress(message, percentage)`, through the framework's `Run`.
 - The host logs progress at debug only. Nothing in host or CLI changes for it.
-- Every plugin accepts every `doc_format` and every `doc_style`. Languages only declare defaults: Python `rst`/`auto`, TypeScript `md`/`tags`, Rust `md`/`headings`, C and C++ `md`/`tags`.
+- Every plugin accepts every `doc_format` and every `doc_style`. Languages only declare defaults: Python `rst`/`sphinx`, TypeScript `md`/`tags`, Rust `md`/`headings`, C and C++ `md`/`tags`.
 - No translation layer: no extractor writes a comment construct as text in a markup format.
+- `doc_style` has no `auto`: `DocStyle::Auto` and `docstring::detect` are removed, `auto` is an unknown style (a settings error), and a language declaring no defaults gets `md`/`plain`.
 - Settings resolve per key: entry (longest path holding the file) > plugin-wide > language default.
 - Paths compare normalised: `/` separators, no `./` segments, `..` folded lexically, no trailing `/`, both relative to the project directory.
 - Placeholder token for node `i`: `"\u{E000}{i}\u{E001}"` (decimal `i`).
@@ -141,7 +142,7 @@ All of Tier 4 is one branch and one PR. The tasks run in order.
 ### Task 5: Doc maps and doc nodes in the model (lsdocs-apidoc)
 
 **Files:**
-- Modify: `crates/apidoc/src/model.rs` (`Item`), `crates/apidoc/src/docstring.rs` (`locate`), `crates/apidoc/src/lib.rs` (exports)
+- Modify: `crates/apidoc/src/model.rs` (`Item`), `crates/apidoc/src/docstring.rs` (`locate`; remove `DocStyle::Auto`, `detect` and `resolve_style`'s detection, and their tests and the module doc example), `crates/apidoc/src/lib.rs` (exports), `crates/apidoc-plugin/src/lib.rs` (`Language::doc_style` defaults to `DocStyle::Plain`)
 
 **Interfaces:**
 - Produces, all in `lsdocs_apidoc`, which stays free of lsdocs dependencies:
@@ -258,7 +259,7 @@ All of Tier 4 is one branch and one PR. The tasks run in order.
   - `each_key_resolves_on_its_own`.
   - `plugin_wide_then_default`.
   - `location_paths_are_normalised`: `.\src\pkg\a.py` and `./src/pkg/../pkg/a.py` both match entry `src/pkg/`.
-  - `unknown_style_is_a_settings_error`.
+  - `unknown_style_is_a_settings_error`, with `auto` among the unknown names.
   - `rst_page_places_markdown_docs`: an `rst` page places an item whose file is `md`. Its docstring `*x*` becomes `Emphasis`, parsed by the Markdown parser, which the test sees in its parser calls.
   - `item_without_location_takes_plugin_wide`.
 - [ ] **Step 2:** Run `cargo test -p lsdocs-apidoc-plugin syntax`. Expected: compile errors.
@@ -266,31 +267,21 @@ All of Tier 4 is one branch and one PR. The tasks run in order.
 - [ ] **Step 4:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: doc_format and doc_style per path on entries`.
 
-### Task 9: `auto` once per file, and doc nodes at their tokens (lsdocs-apidoc-plugin)
+### Task 9: Doc nodes at their tokens (lsdocs-apidoc-plugin)
 
 **Files:**
-- Modify: `crates/apidoc-plugin/src/syntax.rs` (`resolve_styles`), `src/render.rs` (put `docs_nodes` at their tokens), `src/tests.rs`
+- Modify: `crates/apidoc-plugin/src/render.rs` (put `docs_nodes` at their tokens), `src/tests.rs`
 
 **Interfaces:**
 - Consumes: Task 5's `DocNode`, `RecordedNode`, `placeholder` and `docs_map`; Task 8's `FileSyntax`.
-- Produces:
-  - `pub(crate) fn resolve_styles(items: &[Item], syntax: &mut BTreeMap<String, FileSyntax>) -> Vec<Diagnostic>`, run right after each extraction, over every item, private ones included. Its diagnostics are reported by `generate` (Task 7's once-per-extraction path).
-    - For a file whose style is `auto`, the style is the one most of its sectioned docstrings use (`docstring::detect`). A tie goes to the one first in source order.
-    - A file with no sectioned docstrings is `plain`.
-    - Each docstring whose detected style differs warns, naming the file, the style chosen, and the entry (`<entries_option>` entry for the file's folder) that would set it.
-    - A docstring with no sections takes the file's style without a word.
-  - `pub(crate) fn put_nodes(nodes: Vec<Node>, docs_nodes: &[RecordedNode]) -> (Vec<Node>, Vec<Diagnostic>)` in `render.rs`:
-    - It replaces each token in `Text` nodes with the node's doctree form: `Role` becomes the same `role` node a hand-written role is, so `apply`'s role pass, which runs after the auto directives expand, resolves it with scope, fallback, `()` and `~`, `Link` a link, `CodeBlock` a code block, `Strong`/`Emphasis`/`InlineCode` the inline nodes, and `Paragraph` a paragraph.
-    - A block node whose token stands alone in a paragraph replaces the paragraph.
-    - A block node inside a sentence warns, and its token is replaced by `RecordedNode::original` as text.
-    - A token whose index has no node stays as text, silently.
+- Produces: `pub(crate) fn put_nodes(nodes: Vec<Node>, docs_nodes: &[RecordedNode]) -> (Vec<Node>, Vec<Diagnostic>)` in `render.rs`.
+  - It replaces each token in `Text` nodes with the node's doctree form. `Role` becomes the same `role` node a hand-written role is, so `apply`'s role pass, which runs after the auto directives expand, resolves it with scope, fallback, `()` and `~`. `Link` becomes a link, `CodeBlock` a code block, `Strong`/`Emphasis`/`InlineCode` the inline nodes, and `Paragraph` a paragraph.
+  - A block node whose token stands alone in a paragraph replaces the paragraph.
+  - A block node inside a sentence warns, and its token is replaced by `RecordedNode::original` as text.
+  - A token whose index has no node stays as text, silently.
 
 - [ ] **Step 1:** Write tests:
-  - `auto_takes_the_files_majority`: in one file, the first sectioned docstring is NumPy and the other two are Google. The file is Google, and only the NumPy one warns.
-  - `tie_goes_to_first_in_source_order`.
-  - `file_without_sections_is_plain`.
-  - `apply_uses_the_files_resolved_style`: a page places a member of a `numpy` file and it parses as NumPy. The outlier warning comes from `generate` only, not again from `apply`.
-  - `role_token_resolves_like_a_written_role`: `{py:func}`-equivalent `DocNode::Role` to a placed item links to its anchor.
+  - `role_token_resolves_like_a_written_role`: a `DocNode::Role` to a placed item links to its anchor.
   - `code_block_token_replaces_its_paragraph`.
   - `block_node_inside_a_sentence_keeps_its_text`: a warning, and the paragraph contains `\code x\endcode` as text.
   - `token_with_unknown_index_stays_text`.
@@ -298,12 +289,12 @@ All of Tier 4 is one branch and one PR. The tasks run in order.
 - [ ] **Step 2:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: FAIL on the new tests.
 - [ ] **Step 3:** Implement as in Interfaces.
 - [ ] **Step 4:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: auto style once per file; doc nodes at their tokens`.
+- [ ] **Step 5:** Commit `feat: doc nodes at their tokens`.
 
 ### Task 10: Framework docs and PR (lsdocs-apidoc)
 
 **Files:**
-- Modify: `crates/apidoc-plugin/src/lib.rs` (crate docs: no pages, the settings table without `output`/`title`/`generate`, hooks, background extraction, the stash cache), `crates/apidoc-plugin/Cargo.toml` (description: "domain directives and roles", no "generated pages"), `README.md` (Known limitations and TODO)
+- Modify: `crates/apidoc-plugin/src/lib.rs` (crate docs: no pages, the settings table without `output`/`title`/`generate` and with `doc_style` defaulting to the language's (no `auto`), hooks, background extraction, the stash cache), `crates/apidoc-plugin/Cargo.toml` (description: "domain directives and roles", no "generated pages"), `README.md` (Known limitations and TODO)
 
 README changes:
 
@@ -327,11 +318,13 @@ The five tasks of this tier touch separate repos and can run in parallel. Each s
 
 **Files:** `crates/apidoc-python/src/lib.rs` (`paths` takes strings or `{ path, doc_format, doc_style }`), `src/extract.rs` (nested entries override; progress), `src/tests.rs`, `README.md`
 
+- Default style: `Language::doc_style` returns `DocStyle::Sphinx` (it was `Auto`). The README and the settings table say so, and that a Google or NumPy project sets `doc_style` (plugin-wide or on a `paths` entry), as a Sphinx project turns on napoleon.
 - Nested entries: a folder entry inside another documents nothing new, so `legacy` is no longer a second top-level package beside `pkg.legacy`. It only overrides the syntax keys.
 - `docs_lines` becomes `docs_map_of_lines(..)`.
 - Progress: `run.progress("Reading Python files", Some(read * 100 / found))` per file. Check `run.cancelled()` per file.
 
 - [ ] **Step 1:** Write tests:
+  - `default_style_is_sphinx`: with no `doc_style`, `:param x: The x.` becomes a parameter section.
   - `paths_take_syntax_tables`: the entry is accepted, and the item's file resolves to `numpy`.
   - `nested_entry_is_no_second_package`: only `pkg.legacy` exists, no `legacy`.
 - [ ] **Step 2:** Run `cargo test`. Expected: FAIL.
@@ -399,7 +392,7 @@ The five tasks of this tier touch separate repos and can run in parallel. Each s
 ### Task 16: lsdocs.github.io
 
 **Files:**
-- `docs/content/plugins/index.md`, "API documentation": pages are written with the directives; no generated pages; per-path `doc_format`/`doc_style` on entries; `auto` per file; the framework settings table without `generate`, `output` and `title`.
+- `docs/content/plugins/index.md`, "API documentation": pages are written with the directives; no generated pages; per-path `doc_format`/`doc_style` on entries; styles are explicit (no `auto`; Python defaults to `sphinx`); the framework settings table without `generate`, `output` and `title`.
 - Each language plugin's settings table: the entry keys.
 - Any authoring page that shows generated API pages.
 
