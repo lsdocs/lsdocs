@@ -15,8 +15,15 @@
 //!   it, each reader's entries reduced to its shape, a stage barrier when
 //!   every document is done with the earlier stages' document hooks and
 //!   their project hooks have run. A stage's document hooks wait for its
-//!   barrier; its project hooks need none, as every hook of an earlier
-//!   stage precedes them in the graph.
+//!   barrier; its project hooks need none, as they wait for every
+//!   document to be past the document hooks before them.
+//! - **Project hooks** run once every node they come after has fired: the
+//!   collections they read, and the earlier project hooks that write what
+//!   they read, that write `documents` and precede them (the documents they
+//!   generate must join the latches of later nodes before those fire), or
+//!   that belong to the same plugin (which may keep state between its
+//!   hooks). Any other two project hooks, such as two plugins' generators,
+//!   may run at the same time, whatever their stages.
 //! - **Walk.** Each document runs one hook at a time. Next it runs the
 //!   first of its hooks, in graph order, that is not done, whose
 //!   preceding hooks (those of the document's hooks that precede it in the
@@ -72,7 +79,7 @@ use lsdocs_protocol::{
     HookProjectParams, HookProjectResult, PAGES, Scope, Severity, Stage,
 };
 use lsdocs_runtime::collections::{CollectionPlan, HookOrRender};
-use lsdocs_runtime::graph::{BuildGraph, HookRef, post_render};
+use lsdocs_runtime::graph::{BuildGraph, HookRef, items_overlap, post_render};
 use lsdocs_runtime::{PluginClient, Plugins, default_concurrency};
 use tokio::task::JoinSet;
 
@@ -391,7 +398,9 @@ impl<'a> Run<'a> {
         // document is done with every document hook of the earlier stages,
         // and every project hook of those stages has run (adding the
         // documents it generates to the latch first). Project hooks need
-        // none: every hook of an earlier stage precedes them in the graph.
+        // none: they wait for every document to be past the document hooks
+        // of the earlier stages, and for the project hooks they depend on
+        // (below).
         let mut barriers = Vec::new();
         for stage in [Stage::Draft, Stage::Edit, Stage::Layout] {
             if !doc_hooks.iter().any(|&h| graph.decl(h).stage == stage) {
@@ -410,12 +419,32 @@ impl<'a> Run<'a> {
             nodes.push(node);
         }
 
-        // Project hooks wait for the project hooks before them, the collections
-        // they read and every document past the document hooks before them.
-        for &(n, q) in &projects {
-            let mut preds: Vec<usize> = projects
+        // Project hooks wait for the earlier project hooks that write what
+        // they read, write `documents` (what they generate joins the
+        // latches of the nodes after them) or belong to the same plugin;
+        // for the collections they read; and for every document to be past
+        // the document hooks before them. Other project hooks may run at
+        // the same time.
+        let writes_documents = |h: HookRef| {
+            graph
+                .decl(h)
+                .writes
                 .iter()
-                .filter(|&&(_, q2)| graph.precedes(q2, q))
+                .any(|d| matches!(d, Data::Documents(_)))
+        };
+        for (x, &(n, q)) in projects.iter().enumerate() {
+            let reads = &graph.decl(q).reads;
+            let mut preds: Vec<usize> = projects[..x]
+                .iter()
+                .filter(|&&(_, p)| {
+                    p.plugin == q.plugin
+                        || graph
+                            .decl(p)
+                            .writes
+                            .iter()
+                            .any(|w| reads.iter().any(|r| items_overlap(w, r)))
+                        || (writes_documents(p) && graph.precedes(p, q))
+                })
                 .map(|&(m, _)| m)
                 .collect();
             preds.extend(
@@ -1145,7 +1174,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{LazyLock, Mutex};
     use std::time::Duration;
 
@@ -1317,7 +1346,8 @@ mod tests {
     // ---------------------------------------------------------------
 
     /// One signal per test using [`Wait`] / [`Signal`].
-    static SIGNALS: LazyLock<[Notify; 2]> = LazyLock::new(|| [Notify::new(), Notify::new()]);
+    static SIGNALS: LazyLock<[Notify; 3]> =
+        LazyLock::new(|| [Notify::new(), Notify::new(), Notify::new()]);
     /// Whether [`Wait`] and [`Signal`] sleep a random while per call.
     static JITTER: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 
@@ -1900,6 +1930,235 @@ mod tests {
         let (result, _) = run(&plugins, &mut docs).await;
         let error = result.expect_err("the build should fail").to_string();
         assert!(error.contains("boom"), "{error}");
+        plugins.stop().await;
+    }
+
+    // ---------------------------------------------------------------
+    // project_hooks_of_other_plugins_overlap, project_reader_waits_for_writer,
+    // project_hook_waits_for_generator, project_hooks_of_one_plugin_keep_order
+    // ---------------------------------------------------------------
+
+    /// Waits for [`ProjectSignal`].
+    struct ProjectWait<const T: usize>;
+
+    impl<const T: usize> RunProject for ProjectWait<T> {
+        async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            SIGNALS[T].notified().await;
+            Ok(())
+        }
+    }
+
+    /// Signals [`ProjectWait`].
+    struct ProjectSignal<const T: usize>;
+
+    impl<const T: usize> RunProject for ProjectSignal<T> {
+        async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            SIGNALS[T].notify_one();
+            Ok(())
+        }
+    }
+
+    const WAITED: Collection<Value> = Collection::new("waited");
+    const SIGNALLED: Collection<Value> = Collection::new("signalled");
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn project_hooks_of_other_plugins_overlap() {
+        let plugins = start(
+            "project-overlap",
+            &[
+                ("waits", || {
+                    Plugin::new("waits", "0").hook(
+                        Hook::project("wait", Stage::Draft).writes(&WAITED),
+                        ProjectWait::<2>,
+                    )
+                }),
+                ("signals", || {
+                    Plugin::new("signals", "0").hook(
+                        Hook::project("signal", Stage::Edit).writes(&SIGNALLED),
+                        ProjectSignal::<2>,
+                    )
+                }),
+            ],
+            &SOURCES,
+        )
+        .await;
+        // Ordered in the graph (an earlier stage), but sharing no data:
+        // `signal` runs while `wait` waits for it.
+        let graph = plugins.graph();
+        assert!(graph.precedes(graph.order[0], graph.order[1]));
+        let mut docs = documents();
+        let (result, report) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        plugins.stop().await;
+    }
+
+    /// Sleeps, then runs `then`.
+    async fn slowly<T>(then: impl FnOnce() -> T) -> T {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        then()
+    }
+
+    const WRITTEN: Collection<String> = Collection::new("written");
+    static READ: Mutex<Option<String>> = Mutex::new(None);
+
+    struct WriteSlowly;
+
+    impl RunProject for WriteSlowly {
+        async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            slowly(|| out.add(&WRITTEN, "written".to_owned())).await
+        }
+    }
+
+    struct ReadWritten;
+
+    impl RunProject for ReadWritten {
+        async fn run(&self, _: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+            *READ.lock().unwrap() = Some(whole(ctx, &WRITTEN)?);
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn project_reader_waits_for_writer() {
+        let plugins = start(
+            "project-reader",
+            &[
+                ("writes", || {
+                    Plugin::new("writes", "0").hook(
+                        Hook::project("write", Stage::Draft).writes(&WRITTEN),
+                        WriteSlowly,
+                    )
+                }),
+                ("reads", || {
+                    Plugin::new("reads", "0").hook(
+                        Hook::project("read", Stage::Edit)
+                            .reads(&WRITTEN)
+                            .writes(&UNUSED),
+                        ReadWritten,
+                    )
+                }),
+            ],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, report) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(*READ.lock().unwrap(), Some("written".to_owned()));
+        plugins.stop().await;
+    }
+
+    static GENERATED: AtomicBool = AtomicBool::new(false);
+    static SAW_GENERATED: Mutex<Option<bool>> = Mutex::new(None);
+
+    struct GenerateSlowly;
+
+    impl RunProject for GenerateSlowly {
+        async fn run(&self, out: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            slowly(|| GENERATED.store(true, Ordering::SeqCst)).await;
+            let mut doc = Document::new("gen.md");
+            doc.children.push(text("generated"));
+            out.document(doc);
+            Ok(())
+        }
+    }
+
+    struct SeeGenerated;
+
+    impl RunProject for SeeGenerated {
+        async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            *SAW_GENERATED.lock().unwrap() = Some(GENERATED.load(Ordering::SeqCst));
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn project_hook_waits_for_generator() {
+        let plugins = start(
+            "project-generator",
+            &[
+                ("gen", || {
+                    Plugin::new("gen", "0").hook(
+                        Hook::project("gen", Stage::Draft).writes_documents(),
+                        GenerateSlowly,
+                    )
+                }),
+                // `after` shares no data with `gen`, but every document
+                // must be past `mark`, which `gen.md` still walks. With no
+                // parsed documents, only waiting for `gen` holds it back.
+                ("after", || {
+                    Plugin::new("after", "0")
+                        .hook(
+                            Hook::document("mark", Stage::Draft)
+                                .priority(lsdocs_plugin_sdk::Priority::LAST)
+                                .reads_metadata(&["title"])
+                                .writes_metadata(&["marked"]),
+                            Mark("marked"),
+                        )
+                        .hook(
+                            Hook::project("after", Stage::Edit).writes(&UNUSED),
+                            SeeGenerated,
+                        )
+                }),
+            ],
+            &[],
+        )
+        .await;
+        let mut docs = Vec::new();
+        let (result, report) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(*SAW_GENERATED.lock().unwrap(), Some(true));
+        assert_eq!(
+            doc(&docs, "gen.md").metadata["marked"],
+            serde_json::json!(true)
+        );
+        plugins.stop().await;
+    }
+
+    static FIRST_RAN: AtomicBool = AtomicBool::new(false);
+    static SAW_FIRST: Mutex<Option<bool>> = Mutex::new(None);
+
+    struct First;
+
+    impl RunProject for First {
+        async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            slowly(|| FIRST_RAN.store(true, Ordering::SeqCst)).await;
+            Ok(())
+        }
+    }
+
+    struct Second;
+
+    impl RunProject for Second {
+        async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+            *SAW_FIRST.lock().unwrap() = Some(FIRST_RAN.load(Ordering::SeqCst));
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn project_hooks_of_one_plugin_keep_order() {
+        let plugins = start(
+            "project-one-plugin",
+            &[("one", || {
+                Plugin::new("one", "0")
+                    .hook(Hook::project("first", Stage::Layout).writes(&WAITED), First)
+                    .hook(
+                        Hook::project("second", Stage::Layout).writes(&SIGNALLED),
+                        Second,
+                    )
+            })],
+            &SOURCES,
+        )
+        .await;
+        let mut docs = documents();
+        let (result, report) = run(&plugins, &mut docs).await;
+        result.unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(*SAW_FIRST.lock().unwrap(), Some(true));
         plugins.stop().await;
     }
 
