@@ -1,211 +1,410 @@
-# Docstring Syntax by Path Implementation Plan
+# Directives-first API docs, docstring syntax by path: Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Projects set `doc_format` and `doc_style` per file or folder on their `paths`/`crates` entries; every doc comment is parsed in the syntax of the file it is written in, `auto` decides once per file, nested entries override instead of documenting twice, and extractors hand over a language's own comment constructs as doctree nodes behind placeholder tokens.
+**Goal:** The apidoc plugins stop generating pages and only extract, index and serve items to hand-written pages (describe directives, `auto-*`, roles). Extraction runs in the background, cached by each plugin. Every doc comment is parsed in the syntax of the file it is written in (`doc_format`/`doc_style` per path on entries, `auto` once per file). A language's own comment constructs become doctree nodes behind placeholder tokens, and diagnostics map back through `Origin.spans`.
 
-**Architecture:** The protocol's `Origin` maps fragment text to its source through points (text offset, source offset) instead of line starts, and the SDK maps diagnostics through them. lsdocs-apidoc's model gains placeholder nodes and points per item; the framework reads the syntax keys from each plugin's entries, resolves each file's format and style once (in `generate`, kept in `State`), parses each docstring piece with host/parse in its file's format and puts recorded nodes where their tokens are. The four plugins accept the keys, stop documenting nested entries twice, and (clang, TypeScript, Rust) replace their Markdown output with placeholder nodes.
+**Architecture:** The protocol's `Origin.lines` becomes `Origin.spans` (text span to source span pairs; protocol `0.9.0`), and the SDK maps diagnostics through them and gains a shutdown callback. lsdocs-apidoc's model gains `docs_map` and `docs_nodes`. The framework (lsdocs-apidoc-plugin):
 
-**Tech Stack:** Rust 2024, lsdocs-protocol, lsdocs-plugin-sdk, lsdocs-doctree, nur tasks (`mise exec -- nur ci`), libclang (apidoc-clang), PyO3 (apidoc-python).
+- drops page generation;
+- starts the family's extraction on the first hook request, cached in the stash;
+- records `auto-*` placements in `collect`, so `generate` can write their link targets;
+- resolves each file's syntax once, and parses each placed doc comment in its file's syntax, putting recorded nodes at their tokens.
+
+The four language plugins accept the entry keys, stop documenting nested entries twice, and hand over constructs as `DocNode`s instead of Markdown.
+
+**Tech Stack:** Rust 2024, lsdocs-protocol, lsdocs-plugin-sdk, lsdocs-doctree, nur tasks (`mise exec -- nur ci`), libclang (apidoc-clang), PyO3 (apidoc-python), a rustdoc nightly (apidoc-rust).
 
 **Spec:** `docs/superpowers/specs/2026-12-19-docstring-syntax-design.md` (lsdocs)
 
 ## Global Constraints
 
-- Conventions are defaults, not limits: every plugin accepts every `doc_format` and every `doc_style`; languages only declare defaults (Python `rst`/`auto`, TypeScript `md`/`tags`, Rust `md`/`headings`, C and C++ `md`/`tags`).
+- No page is generated. The settings `generate`, `output` and `title` are removed, and so are a family's per-domain tables: a table there is a settings error naming the domain. `private` and `primary` stay.
+- The project hook keeps its name `generate`, its stage and priority. It no longer writes `documents`.
+- The SDK sends no progress on its own. Extractors call the existing `Context::progress(message, percentage)`, through the framework's `Run`.
+- The host logs progress at debug only. Nothing in host or CLI changes for it.
+- Every plugin accepts every `doc_format` and every `doc_style`. Languages only declare defaults: Python `rst`/`auto`, TypeScript `md`/`tags`, Rust `md`/`headings`, C and C++ `md`/`tags`.
 - No translation layer: no extractor writes a comment construct as text in a markup format.
-- Settings resolve per key: entry (longest path holding the file) > plugin-wide (or the family domain's table) > language default.
-- Paths compare normalised: `/` separators, no `./` segments, `..` folded lexically, no trailing `/`; both relative to the project directory.
+- Settings resolve per key: entry (longest path holding the file) > plugin-wide > language default.
+- Paths compare normalised: `/` separators, no `./` segments, `..` folded lexically, no trailing `/`, both relative to the project directory.
 - Placeholder token for node `i`: `"\u{E000}{i}\u{E001}"` (decimal `i`).
 - Diagnostics are warnings.
-- No migration guides; breaking changes (`Origin.lines` → `points`, `Item.docs_lines` → `docs_points`, entry handling) go in PR bodies.
+- No migration guides. Breaking changes (`Origin.spans`, protocol `0.9.0`, no pages, removed settings, `Item.docs_lines` replaced by `docs_map`, entry handling) go in PR bodies.
 - Terminology: "project" is the input, "output" anything rendered, "site" only HTML websites.
-- Each repo's work is on a branch `feat/docstring-syntax`; a tier builds against the tier before with `nur link ../<repo>` and undoes it with `nur unlink <repo>` (never a bare `nur unlink`). Don't commit Cargo.lock changes caused by local `.cargo/config.toml` patches.
-- One tier of PRs at a time; the next tier's work starts after the user merges the previous tier and its lock bumps.
-- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; PR bodies end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+- Each repo's work is on a branch `feat/docstring-syntax`. A tier builds against the tier before with `nur link ../<repo>` and undoes it with `nur unlink <repo>` (never a bare `nur unlink`). Don't commit Cargo.lock changes caused by local `.cargo/config.toml` patches.
+- One tier of PRs at a time. The next tier's work is pushed after the user merges the previous tier and its lock bumps. Feature PRs wait for the user's review; only approved mechanical bumps merge on CI.
+- Comments and docs: ASCII only. Commits: Conventional Commits, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. PR bodies end with the Claude Code attribution line.
 
 ## Review Focus
 
-- A Python file whose first sectioned docstring is NumPy but most are Google: the file is Google, and only the NumPy one warns. Test: Task 5 `auto_takes_the_files_majority`.
-- A hand-written `py:auto-function` placing a member of a file set to `numpy` on a written page: it parses as NumPy, and the outlier warning is not repeated by the page. Test: Task 5 `apply_uses_the_files_resolved_style`.
-- A placeholder token inside an inline sentence whose node is a block (`\code` mid-sentence): a warning, and the construct's original text stays. Test: Task 6 `block_node_inside_a_sentence_keeps_its_text`.
-- A diagnostic reported after a placeholder on the same line points at the right column of the source file. Test: Task 2 `points_map_after_a_placeholder`, Task 6 `diagnostic_after_a_token_points_into_the_source`.
-- The apidoc-rust README's `crates = ["../crates/my-crate", { path = "..", package = "other" }]` documents both crates. Test: Task 9 `a_crate_inside_another_crates_directory_stays_a_crate`.
+- A truncated or garbage `extract.msgpack` in the stash: extract in full, with no error and no warning beyond a debug log. Test: Task 7 `corrupt_cache_extracts_in_full`.
+- A source file deleted after it was cached: its digest no longer matches, so the next start extracts again. Its items are gone, and an `auto-*` naming one warns "no item named". Test: Task 7 `deleted_file_invalidates_the_cache`.
+- The same item placed twice on one page: the second placement warns, as a second page does. Test: Task 6 `item_placed_twice_on_one_page_warns`.
+- U+E000 written literally in a docstring, or a token whose index has no recorded node: kept as text, with no panic and no warning. Test: Task 9 `token_with_unknown_index_stays_text`.
+- An extractor's `location.file` with `\` separators (Windows) or `./` against an entry `src/pkg`: it matches. Test: Task 8 `location_paths_are_normalised`.
 
 ---
 
 ## Tier 1
 
-### Task 1: `Origin` maps through points (lsdocs-protocol)
+### Task 1: `Origin` maps through spans (lsdocs-protocol)
 
 **Files:**
-- Modify: `crates/protocol/src/lib.rs` (`Origin`, test `origin_lines_round_trip`)
+- Modify: `crates/protocol/src/lib.rs` (`Origin`, `PROTOCOL_VERSION`, the `compatible` tests, test `origin_lines_round_trip`)
+- Modify: `spec/wire.md` ("Fragments" `origin`; "Versions": what `0.9.0` changed), `AGENTS.md` (the version example)
 
 **Interfaces:**
-- Produces: `Origin { source: String, offset: u32, points: Vec<[u32; 2]> }`. `points` replaces `lines`: each `[text_offset, source_offset]` maps text from `text_offset` on (to the next point) to `source_offset` plus the distance from `text_offset`; sorted by `text_offset`; empty means contiguous at `offset`. Serialised as `points`, skipped when empty.
+- Produces:
+  - `pub struct OriginSpan { pub text: Span, pub source: Span }`, where `Span` is `lsdocs_protocol::doctree::Span`.
+  - `Origin { source: String, offset: u32, spans: Vec<OriginSpan> }`. `spans` replaces `lines`, is serialised as `spans`, and is skipped when empty.
+  - `PROTOCOL_VERSION = "0.9.0"`.
+  - The doc comment states the spec's mapping rule:
+    - Pairs are sorted by `text.start` and do not overlap.
+    - An offset inside a pair's `text` maps by its distance from `text.start` when the two spans have equal lengths. Otherwise it maps to `source.start`.
+    - A span end at `text.end` maps to `source.end`.
+    - An offset in no pair is unmapped.
+    - An empty list means the text is contiguous at `offset`.
 
-- [ ] **Step 1:** Rename the test to `origin_points_round_trip`: `Origin { source: "a.py", offset: 0, points: vec![[0, 10], [5, 25]] }` round-trips through msgpack; `Origin { source: "a.py", offset: 3, points: vec![] }` serialises to `{"source":"a.py","offset":3}`.
-- [ ] **Step 2:** Run `cargo test -p lsdocs-protocol origin_points`. Expected: compile error (no field `points`).
-- [ ] **Step 3:** Replace `lines` with `points` and rewrite its doc comment to the rule above.
+- [ ] **Step 1:** Rename the test to `origin_spans_round_trip`.
+  - `Origin { source: "a.py".into(), offset: 0, spans: vec![OriginSpan { text: Span::new(0, 5), source: Span::new(10, 15) }] }` round-trips through msgpack.
+  - `Origin { source: "a.py".into(), offset: 3, spans: vec![] }` serialises to JSON `{"source":"a.py","offset":3}`.
+  - Change the compatibility asserts to `compatible("0.9.0", "0.9.2")` and `!compatible("0.8.0", "0.9.0")`.
+- [ ] **Step 2:** Run `cargo test -p lsdocs-protocol origin_spans`. Expected: compile error (no `OriginSpan`).
+- [ ] **Step 3:** Implement as in Interfaces, then update `spec/wire.md` and `AGENTS.md`.
 - [ ] **Step 4:** Run `mise exec -- nur ci`. Expected: exit 0.
-- [ ] **Step 5:** Commit `feat!: Origin maps text through points`; open the PR (body: the breaking change).
+- [ ] **Step 5:** Commit `feat!: Origin maps text through spans (protocol 0.9.0)`, push, and open the PR. The body names the breaking change and that every peer needs `0.9.0`.
 
 ## Tier 2 (after Task 1 merges)
 
-### Task 2: The SDK maps diagnostics through points (lsdocs-plugin-sdk)
+### Task 2: The SDK maps diagnostics through spans (lsdocs-plugin-sdk)
 
 **Files:**
-- Modify: `crates/plugin-sdk/src/fragment.rs` (`apply_origin`, `map_offset`, their tests)
+- Modify: `crates/plugin-sdk/src/fragment.rs` (`apply_origin`, `map_offset`, the doc of `finish`, tests)
 
 **Interfaces:**
-- Consumes: Task 1's `Origin.points`.
-- Produces: `pub fn map_offset(points: &[[u32; 2]], at: u32) -> Option<u32>`: the last point with `text_offset <= at` gives `source_offset + (at - text_offset)`; `None` if `points` is empty or `at` is before the first point. `apply_origin` maps spans through it when `points` is non-empty (fixes dropped, as today) and shifts by `offset` otherwise.
+- Consumes: Task 1's `OriginSpan`.
+- Produces: `pub fn map_offset(text: &str, spans: &[OriginSpan], at: u32, end: bool) -> Option<u32>`.
+  - A start offset (`end == false`) maps through the pair with `text.start <= at < text.end`.
+  - An end offset maps through the pair with `text.start < at <= text.end`.
+  - Equal lengths map linearly. Otherwise a start maps to `source.start` and an end to `source.end`.
+  - An end offset past the last pair, with only whitespace in `text` after that pair, maps to the last pair's `source.end`. This keeps today's rule for diagnostics at the end of the text.
+  - Anything else is `None`.
+  - `apply_origin` uses `map_offset(.., s.start, false)` and `map_offset(.., s.end, true)` when `spans` is non-empty, and drops fixes as today.
 
-- [ ] **Step 1:** Tests in `fragment.rs`: `points_map_line_starts` (points `[[0,100],[4,200]]`, text `"abc\ndef"`: 1→101, 5→201); `points_map_after_a_placeholder` (points `[[0,100],[3,120]]`, as if a 3-byte token replaced 20 source bytes at 100: 2→102, 4→121); `before_the_first_point_maps_to_none` (points `[[2,100]]`: 1→None). Replace the old `lines` tests.
-- [ ] **Step 2:** Run `cargo test -p lsdocs-plugin-sdk fragment`. Expected: compile errors.
-- [ ] **Step 3:** Implement as the interface says; drop the line-walking code and `map_offset`'s `text` parameter.
-- [ ] **Step 4:** `nur link ../lsdocs-protocol`, `mise exec -- nur ci` (exit 0), `nur unlink lsdocs-protocol`.
-- [ ] **Step 5:** Commit `feat!: map fragment diagnostics through Origin points`; after Task 1 merges, bump `lsdocs-protocol` in Cargo.lock in the same branch, rerun CI, open the PR.
+- [ ] **Step 1:** Rewrite the `lines` tests as span tests:
+  - `maps_through_equal_spans`: spans `[(0,4)->(100,104), (5,9)->(200,204)]` on text `"abcd\nefgh"`. `at 6` start maps to `201`, and `at 9` end maps to `204`.
+  - `token_maps_to_the_whole_construct`: spans `[(0,3)->(10,13), (3,8)->(13,25), (8,10)->(25,27)]`, where the middle pair is a 5-byte token for a 12-byte `{@link Foo}`. A start at `4` maps to `13`, an end at `8` maps to `25`, and a start at `9` maps to `26`.
+  - `offset_in_no_span_is_unmapped`: spans `[(0,2)->(0,2), (4,6)->(10,12)]`. A start at `3` is `None`.
+  - `trailing_whitespace_maps_to_the_last_end`: text `"ab\n  "` with spans `[(0,2)->(50,52)]`. An end at `5` maps to `52`.
+  - Keep the `finish` test: a diagnostic `Span::new(4, 8)` with the token spans above comes back as `Span::new(13, 25)`, named by `origin.source`, with no fixes.
+- [ ] **Step 2:** Run `cargo test -p lsdocs-plugin-sdk fragment`. Expected: compile errors on `lines`.
+- [ ] **Step 3:** Implement `map_offset` and `apply_origin` as in Interfaces.
+- [ ] **Step 4:** Run `cargo test -p lsdocs-plugin-sdk fragment`. Expected: PASS.
+- [ ] **Step 5:** Commit `feat!: map fragment diagnostics through Origin.spans`.
 
-## Tier 3 (after Task 2 merges): lsdocs-apidoc, one branch, one PR
-
-### Task 3: The model carries placeholder nodes and points (lsdocs-apidoc)
+### Task 3: A shutdown callback (lsdocs-plugin-sdk)
 
 **Files:**
-- Modify: `Cargo.toml` (workspace dep `lsdocs-doctree`, git `main`), `crates/apidoc/Cargo.toml`, `crates/apidoc/src/model.rs` (`Item`), `crates/apidoc/src/docstring.rs` (`locate`), `crates/apidoc/src/lib.rs` (exports)
-- Test: the same files' test modules
+- Modify: `crates/plugin-sdk/src/lib.rs` (`Plugin` builder; `serve_on`'s `request::Shutdown` handler, about line 1584)
 
 **Interfaces:**
 - Produces:
-  - `Item.docs_nodes: Vec<lsdocs_doctree::Node>` (serde default, skipped when empty): node `i` stands where `placeholder(i)` is in `docs`.
-  - `Item.entry: Option<String>` (skipped when `None`): the path of the entry the item was extracted through, for items whose file no entry path holds (apidoc-rust sets it; others may leave it `None`).
-  - `Item.docs_points: Vec<[u32; 2]>` replacing `docs_lines`: `docs` text offsets to byte offsets in `location.file`, with Task 1's rule.
-  - `pub fn placeholder(index: usize) -> String` and `pub fn placeholders(text: &str) -> Vec<(std::ops::Range<usize>, usize)>` (each token's byte range and index) in `crates/apidoc/src/lib.rs`.
-  - `pub fn locate(docs: &str, docs_points: &[[u32; 2]], piece: &str) -> Vec<[u32; 2]>`: the piece's points (shifted to the piece's own offsets), empty when the piece is not found in `docs` or `docs_points` is empty.
+  - `Plugin::on_shutdown(self, f: impl Fn(&Context) + Send + Sync + 'static) -> Self`.
+  - `pub fn shutdown(&self, ctx: &Context)`, which runs the callback if one is set.
+  - `serve_on` calls `plugin.shutdown(ctx)` before answering `shutdown` (when a session exists).
+  - In-process builtins are not covered: the runtime does not send them `shutdown`. That is a known limitation of the framework (Task 11's README).
 
-- [ ] **Step 1:** Tests: `placeholder_round_trips` (`placeholders(&format!("a {} b {}", placeholder(0), placeholder(12)))` gives indices `[0, 12]` at the tokens' ranges); `item_docs_nodes_round_trip` (an item with one `Node::InlineCode` serialises and back, and an item without nodes has no `docs_nodes` key); `locate_shifts_points_to_the_piece` (docs `"Intro.\n\nArgs:\n    a: x"`, points `[[0,10],[8,30],[14,50]]`, piece `"Args:\n    a: x"` → `[[0,30],[6,50]]`).
+- [ ] **Step 1:** Write `shutdown_runs_the_callback_before_answering` next to `served_over_rpc`. A plugin with `on_shutdown` sets an `AtomicBool`. After `host.request::<request::Shutdown>(&()).await` returns, the flag is `true`.
+- [ ] **Step 2:** Run it. Expected: compile error (no `on_shutdown`).
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run `mise exec -- nur ci`. Expected: exit 0.
+- [ ] **Step 5:** Commit `feat: a shutdown callback for plugins`. Push Tasks 2 and 3 as one PR (it needs the protocol bump: `nur bump lsdocs-protocol`).
+
+## Tier 3 (after Tier 2 merges): the other repos on the new SDK
+
+### Task 4: Parsers and plugins on protocol 0.9.0 (lsdocs-rst, lsdocs-markdown, and the rest)
+
+**Files:**
+- Modify: `lsdocs-rst/crates/parser-rst/src/lint_tests.rs` (`fn origin(source, offset, lines: Vec<u32>)` becomes `spans: Vec<OriginSpan>`). The call at line 204 becomes the equal-length spans that start each line at `10`, `30` and `50`.
+- Modify: `Cargo.lock` in lsdocs-rst, lsdocs-markdown, lsdocs-transform-highlight, lsdocs-transform-links, lsdocs-transform-nav, lsdocs-transform-toc, lsdocs-render-html, lsdocs-ext-ref, lsdocs-extras, lsdocs-sphinx-addons and lsdocs-versions (`nur bump lsdocs-plugin-sdk`, which brings lsdocs-protocol).
+
+The parsers construct `Origin` with `..Default::default()` and leave the mapping to the SDK's `fragment::finish`, so only the rst test helper changes.
+
+- [ ] **Step 1:** In each repo, run `nur bump lsdocs-plugin-sdk`, then `mise exec -- nur ci`. Expected in lsdocs-rst: the compile error in `lint_tests.rs`. Expected elsewhere: exit 0.
+- [ ] **Step 2:** Fix `lint_tests.rs` as above. Run `mise exec -- nur ci` in lsdocs-rst. Expected: exit 0.
+- [ ] **Step 3:** In lsdocs-rst, commit `test: Origin.spans in lint tests` and `chore: bump lsdocs-plugin-sdk (protocol 0.9.0)`. In every other repo, commit `chore: bump lsdocs-plugin-sdk (protocol 0.9.0)`. Open one PR per repo. These are the mechanical bumps the user approves to merge on CI.
+
+## Tier 4 (after Tier 3 merges): lsdocs-apidoc
+
+All of Tier 4 is one branch and one PR. The tasks run in order.
+
+### Task 5: Doc maps and doc nodes in the model (lsdocs-apidoc)
+
+**Files:**
+- Modify: `crates/apidoc/src/model.rs` (`Item`), `crates/apidoc/src/docstring.rs` (`locate`), `crates/apidoc/src/lib.rs` (exports)
+
+**Interfaces:**
+- Produces, all in `lsdocs_apidoc`, which stays free of lsdocs dependencies:
+  - `pub struct DocSpan { pub text: [u32; 2], pub source: [u32; 2] }`: start and end, end exclusive.
+  - `Item.docs_map: Vec<DocSpan>` replaces `docs_lines`. Each pair maps a run of `docs` text to the bytes of `location.file` it came from. A token's pair has the construct's whole source as `source`. It is skipped when empty.
+  - `pub fn docs_map_of_lines(docs: &str, line_starts: &[u32]) -> Vec<DocSpan>`: one equal-length pair per line, for extractors that know only line starts. It replaces their `docs_lines`.
+  - `pub enum DocNode`, with serde `tag = "kind"`, `rename_all = "kebab-case"`:
+    - `Role { domain: String, role: String, target: String, title: Option<String> }`
+    - `Link { url: String, title: Option<String> }`
+    - `CodeBlock { language: Option<String>, code: String }`
+    - `Strong(String)`, `Emphasis(String)`, `InlineCode(String)`
+    - `Paragraph(String)`
+  - `DocNode::is_block(&self) -> bool`: true for `CodeBlock` and `Paragraph`.
+  - `pub struct RecordedNode { pub node: DocNode, pub original: String }`: the node and the construct's text as written (`{@link Foo}`), kept for when the node cannot go where its token is.
+  - `Item.docs_nodes: Vec<RecordedNode>`, skipped when empty. Index `i` is the node of token `i`.
+  - `pub fn placeholder(i: usize) -> String`.
+  - `docstring::locate(docs: &str, map: &[DocSpan], piece: &str) -> Vec<DocSpan>`: the pairs covering `piece`, with `text` relative to the piece. Empty if the piece is not found, as today.
+
+- [ ] **Step 1:** Port the `locate` tests to `DocSpan`s (same inputs, through `docs_map_of_lines`). Add these tests:
+  - `locate_keeps_a_token_pair`: a piece containing a token gets its pair with `source` unchanged and `text` shifted.
+  - `doc_node_round_trips_through_json`: `DocNode::Role { domain: "ts", role: "obj", target: "Foo", title: None }` serialises to `{"kind":"role","domain":"ts","role":"obj","target":"Foo"}` and back.
+  - `placeholder(12)` is `"\u{E000}12\u{E001}"`.
 - [ ] **Step 2:** Run `cargo test -p lsdocs-apidoc`. Expected: compile errors.
-- [ ] **Step 3:** Implement; `locate` finds the piece by its offset in `docs` (first exact occurrence at or after a line start), keeps the point at or before that offset and those inside it.
-- [ ] **Step 4:** `cargo test -p lsdocs-apidoc`. Expected: pass. (apidoc-plugin is fixed in Task 6; don't run the workspace CI yet.)
-- [ ] **Step 5:** Commit `feat!: items carry placeholder nodes and docs points`.
+- [ ] **Step 3:** Implement. In apidoc-plugin, `render.rs` `origin()` builds `Origin { source, offset: 0, spans }` from `locate`'s pairs, converting `[u32; 2]` to `Span`.
+- [ ] **Step 4:** Run `cargo test --workspace`. Expected: PASS.
+- [ ] **Step 5:** Commit `feat!: doc maps and doc nodes on items`.
 
-### Task 4: Syntax from entries (lsdocs-apidoc)
+### Task 6: No pages; placements in `collect` (lsdocs-apidoc-plugin)
+
+**Files:**
+- Modify: `crates/apidoc-plugin/src/lib.rs` (`FRAMEWORK_SETTINGS`, `Options`, `State`, the `collect` and `generate` hooks, crate docs table), `src/render.rs` (remove `pages`, `Pages`, `Renderer::documents`, the index page), `src/domain.rs` (a `placed` walk beside `described`; auto lookup), `src/family.rs` (per-domain tables are errors), `src/tests.rs`
+
+**Interfaces:**
+- Produces:
+  - `pub(crate) struct Placement { domain: String, name: String, construct: String, scope: Vec<String>, members: bool }`, written by `collect` to a new collection `apidoc-<name>-placed`. The page is the entry's source. `collect` also reads the auto directives.
+  - `pub(crate) fn placed(language: &impl Language, document: &Document) -> Vec<Placement>` in `domain.rs`, which walks scopes as `described` does.
+  - `pub(crate) fn find_auto<'s>(state: &'s State, vocabulary: &Vocabulary, domain: &str, name: &str, scope: &[String], construct: &str) -> Result<&'s Item, AutoMiss>`, with `enum AutoMiss { NoItem, WrongConstruct(String) }`. It is the lookup and fit check `expand_page` does today, moved out and shared by `generate` and `apply`.
+  - `State` gains `extracted: Opaque<Index>`: every extracted item, with `page` and `anchor` empty, used only for auto lookup by scope. `index` holds only described and placed items, and roles resolve against it.
+  - `pub(crate) fn placed_items(item: &Item, members: bool) -> Vec<&Item>`: the items `Renderer::block` shows. `block` uses it too, so the two never disagree.
+  - The `generate` hook:
+    - reads `described` and `placed`, and writes `index`, `LINK_TARGETS` and `LINK_ROLES` (no `writes_documents()`);
+    - indexes every placement's `placed_items` at its page with anchor `lsdocs_apidoc::anchor(domain, path)`, plus `Family::also_in` as today;
+    - lets the first placement in document order own an item, and warns on a later one at its page: "`<domain>:auto-<construct>`: `<name>` is already placed on `<page>`";
+    - leaves misses unreported, since `apply` reports them as today.
+
+- [ ] **Step 1:** Replace the generated-page tests in `src/tests.rs` with these:
+  - `writes_no_documents`: a test language with items, and one page with `py:auto-function:: pkg.f`. The run's `documents` is empty.
+  - `removed_settings_are_errors`: each of `generate`, `output` and `title` fails settings with "unknown setting". `[cpp]` in a family of two is an error naming `cpp`.
+  - `placed_item_is_a_link_target`: a `link-targets` entry for `pkg.f` with `page == "guide.md"` and anchor `py.pkg.f`.
+  - `unplaced_item_is_no_link_target`: `{py:func}` naming `pkg.g`, which no page places, stays a `pending_reference`.
+  - `item_placed_twice_warns`: pages `a.md` and `b.md` both place `pkg.f`. One warning, on `b.md`, naming `a.md`. The target is `a.md`.
+  - `item_placed_twice_on_one_page_warns`: the same, with both placements on `a.md`.
+  - `members_are_placed_with_their_parent`: `py:auto-class:: pkg.C` with `:members:` gives a target for `pkg.C.m` on that page.
+  - Keep the auto tests: wrong construct warns, a missing name warns.
+- [ ] **Step 2:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: FAIL. Documents are written and the settings are still accepted.
+- [ ] **Step 3:** Implement as in Interfaces. Delete the page code and its tests' snapshots.
+- [ ] **Step 4:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: PASS.
+- [ ] **Step 5:** Commit `feat!: no generated pages; auto placements are link targets`.
+
+### Task 7: Background extraction and its cache (lsdocs-apidoc-plugin)
+
+**Files:**
+- Create: `crates/apidoc-plugin/src/extraction.rs` (start once, await, refresh, cancel), `src/stash_cache.rs` (load and store)
+- Modify: `src/lib.rs` (`Language`, `Extracted`, the hooks, `on_shutdown`), `src/family.rs` (`Family::extract`, `Family::cache_key`), `src/tests.rs`
+
+**Interfaces:**
+- Consumes: Task 3's `Plugin::on_shutdown`.
+- Produces:
+  - `pub struct Run`: `pub fn progress(&self, message: &str, percentage: Option<u8>)`, which is sync and safe from a blocking thread; it forwards over a channel to a task calling `Context::progress`. Also `pub fn cancelled(&self) -> bool`.
+  - `Language::extract(&self, options: &Value, root: &Path, run: &Run) -> Result<Extracted, String>`, and the same on `Family`. Extractors check `run.cancelled()` between files and return `Err` when it is set.
+  - `Language::cache_key(&self) -> String`, default empty. `Family::cache_key` joins its languages' keys.
+  - `pub(crate) struct Extractor<F>`, held by the three hooks:
+    - `async fn get(&self, ctx: &Context) -> Result<Arc<Extract>, String>` starts the extraction once, on `spawn_blocking`, and awaits it. Each hook's first call starts it: `collect` calls `start(ctx)`, which does not wait; `generate` and `apply` call `get`.
+    - `async fn refresh(&self, ctx: &Context) -> Result<Arc<Extract>, String>`, called by `generate`, re-extracts when a file's digest changed since the extraction.
+    - `fn cancel(&self)` sets the flag. `on_shutdown` calls it.
+  - `pub(crate) struct Extract { items: Vec<Item>, files: Vec<(String, Digest)>, diagnostics: Vec<Diagnostic> }`, where `Digest` is the builder's choice.
+  - `stash_cache::load(dir: &Path, key: &str) -> Option<Extract>` returns the cache only if `key` matches and every file's digest does. A missing file counts as changed. An unreadable cache is `None`, with a debug log.
+  - `stash_cache::store(dir: &Path, key: &str, extract: &Extract) -> io::Result<()>` writes `extract.msgpack.tmp` and renames it to `extract.msgpack`. Nothing is stored for a cancelled or failed extraction.
+  - The key is a hash of the plugin's version, `ctx.settings()` as JSON, and `cache_key()`.
+  - `generate` lists every file of the extraction with `out.depends_on` and reports the extraction's diagnostics, once per extraction.
+
+- [ ] **Step 1:** Write tests with a test family whose `extract` counts its calls in an `AtomicUsize` and reads files listed in its settings:
+  - `hooks_wait_for_a_running_extraction`: `extract` blocks on a barrier; `apply` returns only after the barrier is released.
+  - `no_hook_no_extraction`: a session that only initialises has a count of `0`.
+  - `unchanged_start_loads_the_cache`: two sessions on one stash give a count of `1`.
+  - `changed_file_extracts_again`, `changed_setting_extracts_again`, `changed_cache_key_extracts_again`: each gives a count of `2`.
+  - `corrupt_cache_extracts_in_full`: garbage bytes in `extract.msgpack` give a count of `1` and no warnings.
+  - `deleted_file_invalidates_the_cache`: the next session extracts again, and an `auto-*` for its item warns "no item named".
+  - `generate_reextracts_after_an_edit`: in one session, run a build, edit the file, build again. The count is `2`, and the second build's page, unchanged, shows the new docstring.
+  - `shutdown_during_extraction_stores_nothing`: cancel while `extract` waits, then release it. There is no `extract.msgpack`, and an earlier one is left as it was.
+  - `progress_reaches_the_host`: `run.progress("x", Some(50))` from `extract` shows up as an `Event::Progress` in the test events.
+- [ ] **Step 2:** Run `cargo test -p lsdocs-apidoc-plugin extraction`. Expected: compile errors.
+- [ ] **Step 3:** Implement as in Interfaces. Update the test languages in `src/tests.rs` to the new `extract` signature.
+- [ ] **Step 4:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: PASS.
+- [ ] **Step 5:** Commit `feat!: extract in the background, cached in the stash`.
+
+### Task 8: Syntax by path on entries (lsdocs-apidoc-plugin)
 
 **Files:**
 - Create: `crates/apidoc-plugin/src/syntax.rs`
-- Modify: `crates/apidoc-plugin/src/lib.rs` (`Language::entries_option`, module wiring, crate docs' settings table)
-- Test: `crates/apidoc-plugin/src/syntax.rs` (unit tests)
+- Modify: `src/lib.rs` (`Language::entries_option`), `src/render.rs` (the format and style come from the item's file, not `Options`), `src/tests.rs`
 
 **Interfaces:**
 - Produces:
-  - `Language::entries_option(&self) -> &str` defaulting to `"paths"` (apidoc-rust overrides with `"crates"`).
-  - `pub fn normalise(path: &str) -> String` (Global Constraints' rule).
-  - `pub struct SyntaxEntry { pub path: String, pub doc_format: Option<String>, pub doc_style: Option<DocStyle> }` and `pub fn syntax_entries(settings: &Value, option: &str) -> Result<Vec<SyntaxEntry>, String>`: every entry of `settings[option]`, a string (no syntax) or a table whose `path` and the two keys are read and other keys ignored; an unknown style name is an error naming the entry.
-  - `pub struct Syntax { pub format: String, pub style: DocStyle }` and `pub struct Resolver { .. }` with `Resolver::new(entries: Vec<SyntaxEntry>, plugin_wide: Syntax)` and `fn resolve(&self, file: Option<&str>, entry: Option<&str>) -> Syntax`: per key, the longest normalised entry path that equals the file or is a directory prefix of it (at a `/` boundary) and sets the key; if no entry path holds the file, the entry whose path equals `entry`; else `plugin_wide`. No file and no entry gives `plugin_wide`.
+  - `Language::entries_option(&self) -> &str`, default `"paths"`.
+  - `pub(crate) fn normalise(path: &str) -> String`: the rule in Global Constraints.
+  - `pub(crate) struct Entries` and `pub(crate) fn read_entries(options: &Value, option: &str) -> Result<Entries, String>`. It reads `path`, `doc_format` and `doc_style` from table entries and `path` from string entries, and ignores every other field. An unknown `doc_style` is an error naming the entry.
+  - `pub(crate) struct FileSyntax { format: String, style: DocStyle }`.
+  - `Entries::resolve(&self, file: &str, plugin: (Option<&str>, Option<DocStyle>), default: (&str, DocStyle)) -> FileSyntax`. Each key resolves separately: the longest entry path holding `file`, then the plugin-wide value, then the default. A `None` file takes the plugin-wide values, then the default.
+  - `State.syntax: Opaque<BTreeMap<String, FileSyntax>>` is filled per extraction, keyed by normalised `location.file`.
 
-- [ ] **Step 1:** Tests: `normalise_folds_dots_and_separators` (`"./src\\pkg/../pkg/"` → `"src/pkg"`); `longest_entry_wins_per_key` (entries `src` style google, `src/legacy` style numpy format rst; plugin-wide md/auto: `src/legacy/a.py` → rst/numpy, `src/b.py` → md/google, `srcx/c.py` → md/auto); `a_key_left_unset_falls_through` (`src/legacy` sets only style: its format is `src`'s or plugin-wide); `string_entries_set_nothing`; `unknown_style_is_an_error` (message names the entry's path); `no_location_takes_plugin_wide`; `an_uncovered_file_takes_its_entrys_syntax` (file `/abs/target/out/gen.rs`, entry `crates/a` set to `plain` → `plain`).
+- [ ] **Step 1:** Write tests:
+  - `longest_entry_wins`: entries `src/pkg` (`rst`) and `src/pkg/legacy` (`numpy`). File `src/pkg/legacy/a.py` gets format `rst` from the outer entry and style `numpy`.
+  - `each_key_resolves_on_its_own`.
+  - `plugin_wide_then_default`.
+  - `location_paths_are_normalised`: `.\src\pkg\a.py` and `./src/pkg/../pkg/a.py` both match entry `src/pkg/`.
+  - `unknown_style_is_a_settings_error`.
+  - `rst_page_places_markdown_docs`: an `rst` page places an item whose file is `md`. Its docstring `*x*` becomes `Emphasis`, parsed by the Markdown parser, which the test sees in its parser calls.
+  - `item_without_location_takes_plugin_wide`.
 - [ ] **Step 2:** Run `cargo test -p lsdocs-apidoc-plugin syntax`. Expected: compile errors.
-- [ ] **Step 3:** Implement `syntax.rs`; add `entries_option` to `Language`.
-- [ ] **Step 4:** Run the same tests. Expected: pass.
-- [ ] **Step 5:** Commit `feat: resolve docstring syntax from entries`.
+- [ ] **Step 3:** Implement. `render.rs` asks `State.syntax` for each item's file when it splits sections and calls `host/parse`.
+- [ ] **Step 4:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: PASS.
+- [ ] **Step 5:** Commit `feat: doc_format and doc_style per path on entries`.
 
-### Task 5: `auto` once per file, kept in `State` (lsdocs-apidoc)
+### Task 9: `auto` once per file, and doc nodes at their tokens (lsdocs-apidoc-plugin)
 
 **Files:**
-- Modify: `crates/apidoc-plugin/src/syntax.rs` (`FileSyntax`), `lib.rs` (`State`, `Generate::run`, `Apply::run`), `render.rs` (`Renderer`)
-- Test: `crates/apidoc-plugin/src/tests.rs`
+- Modify: `crates/apidoc-plugin/src/syntax.rs` (`resolve_styles`), `src/render.rs` (put `docs_nodes` at their tokens), `src/tests.rs`
 
 **Interfaces:**
-- Consumes: Task 4's `Resolver`, `normalise`; `docstring::detect`.
+- Consumes: Task 5's `DocNode`, `RecordedNode`, `placeholder` and `docs_map`; Task 8's `FileSyntax`.
 - Produces:
-  - `pub struct FileSyntax { files: HashMap<String, Syntax>, plugin_wide: Syntax }` (Serialize/Deserialize), `fn decide(resolver: &Resolver, items: &[Item]) -> (FileSyntax, Vec<Diagnostic>)` and `fn of(&self, item: &Item) -> Syntax`.
-  - `decide` walks every item (private ones included, before the `private` filter) grouped by normalised `location.file`; for a file whose resolved style is `auto`, it counts `detect` over docstrings with sections (not `Plain`), takes the most frequent (ties: first in source order), `Plain` when none; each docstring detected otherwise warns: `` `<file>`: this docstring is <found>, the file's is <chosen> (set `doc_style` on an entry for `<file>`) `` with the docstring's span through `docs_points`. Items with no location under `auto` keep per-docstring detection, no warning.
-  - `State.syntax: Opaque<FileSyntax>`, set in `Generate::run` per family domain (computed with that domain's plugin-wide options), read by `Apply::run`; `Renderer::new(language, options, ctx, syntax: &FileSyntax)` and `Renderer::docs(item)` parse with `syntax.of(item).style`.
+  - `pub(crate) fn resolve_styles(items: &[Item], syntax: &mut BTreeMap<String, FileSyntax>) -> Vec<Diagnostic>`, run right after each extraction, over every item, private ones included. Its diagnostics are reported by `generate` (Task 7's once-per-extraction path).
+    - For a file whose style is `auto`, the style is the one most of its sectioned docstrings use (`docstring::detect`). A tie goes to the one first in source order.
+    - A file with no sectioned docstrings is `plain`.
+    - Each docstring whose detected style differs warns, naming the file, the style chosen, and the entry (`<entries_option>` entry for the file's folder) that would set it.
+    - A docstring with no sections takes the file's style without a word.
+  - `pub(crate) fn put_nodes(nodes: Vec<Node>, docs_nodes: &[RecordedNode]) -> (Vec<Node>, Vec<Diagnostic>)` in `render.rs`:
+    - It replaces each token in `Text` nodes with the node's doctree form: `Role` becomes the same `role` node a hand-written role is, so `apply`'s role pass, which runs after the auto directives expand, resolves it with scope, fallback, `()` and `~`, `Link` a link, `CodeBlock` a code block, `Strong`/`Emphasis`/`InlineCode` the inline nodes, and `Paragraph` a paragraph.
+    - A block node whose token stands alone in a paragraph replaces the paragraph.
+    - A block node inside a sentence warns, and its token is replaced by `RecordedNode::original` as text.
+    - A token whose index has no node stays as text, silently.
 
-- [ ] **Step 1:** Tests (in `tests.rs`, with the `Fake` extractor): `auto_takes_the_files_majority` (one file: NumPy, Google, Google, a plain one-liner → three docs parsed as Google, one warning naming the NumPy docstring's file); `files_decide_separately` (two files, one NumPy, one Google: no warning); `entry_style_skips_detection` (an entry `doc_style = "numpy"`: a Google-looking docstring is parsed as NumPy, no warning); `private_docstrings_count` (the majority's deciding docstrings are private, `private = false`: the decision still follows them); `apply_uses_the_files_resolved_style` (a written page with `ts:auto-function` of an item whose file is set to NumPy parses NumPy sections, and the page's own diagnostics have no outlier warning).
-- [ ] **Step 2:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: the new tests fail.
-- [ ] **Step 3:** Implement as the interface says; `Generate` builds the `Resolver` from `syntax_entries(ctx.settings(), first_language.entries_option())` and the domain's options.
-- [ ] **Step 4:** Run the same. Expected: pass.
-- [ ] **Step 5:** Commit `feat: auto decides once per file`.
+- [ ] **Step 1:** Write tests:
+  - `auto_takes_the_files_majority`: in one file, the first sectioned docstring is NumPy and the other two are Google. The file is Google, and only the NumPy one warns.
+  - `tie_goes_to_first_in_source_order`.
+  - `file_without_sections_is_plain`.
+  - `apply_uses_the_files_resolved_style`: a page places a member of a `numpy` file and it parses as NumPy. The outlier warning comes from `generate` only, not again from `apply`.
+  - `role_token_resolves_like_a_written_role`: `{py:func}`-equivalent `DocNode::Role` to a placed item links to its anchor.
+  - `code_block_token_replaces_its_paragraph`.
+  - `block_node_inside_a_sentence_keeps_its_text`: a warning, and the paragraph contains `\code x\endcode` as text.
+  - `token_with_unknown_index_stays_text`.
+  - `diagnostic_after_a_token_points_into_the_source`: a Markdown lint finding after a token on the same line maps to the right byte of the source file.
+- [ ] **Step 2:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: FAIL on the new tests.
+- [ ] **Step 3:** Implement as in Interfaces.
+- [ ] **Step 4:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: PASS.
+- [ ] **Step 5:** Commit `feat: auto style once per file; doc nodes at their tokens`.
 
-### Task 6: Pieces parse in their file's format; placeholders become nodes (lsdocs-apidoc)
+### Task 10: Framework docs and PR (lsdocs-apidoc)
 
 **Files:**
-- Modify: `crates/apidoc-plugin/src/render.rs` (`parse_docs`, `origin`, a new `fill_placeholders`), crate docs in `lib.rs`
-- Test: `crates/apidoc-plugin/src/tests.rs`
+- Modify: `crates/apidoc-plugin/src/lib.rs` (crate docs: no pages, the settings table without `output`/`title`/`generate`, hooks, background extraction, the stash cache), `crates/apidoc-plugin/Cargo.toml` (description: "domain directives and roles", no "generated pages"), `README.md` (Known limitations and TODO)
 
-**Interfaces:**
-- Consumes: Task 3's `docs_nodes`, `placeholders`, `locate`, `docs_points`; Task 5's `FileSyntax::of`; Task 1's `Origin.points`.
-- Produces: `fn fill_placeholders(nodes: &mut Vec<Node>, placed: &[Node], diagnostics: &mut Vec<Diagnostic>)`: in every `Text` node, each token is split out and replaced by `placed[i]` (cloned) when it is inline; a block node (`CodeBlock`, `Paragraph`, `List`, ...) replaces the `Paragraph` whose only content is its token; a block token anywhere else warns `a block (<kind>) cannot stand inside a sentence` and becomes `Text` with the node's text content; an index with no node warns and is dropped.
+README changes:
 
-- [ ] **Step 1:** Tests: `pieces_parse_in_their_files_format` (two items, files set to `md` and `rst`, docs `*a*` and `*a*`; the `rst` host parser is a test stub: both parse, each through its own extension, asserted on the `HostParseParams.extension` the stub saw); `inline_placeholder_becomes_its_node` (docs `See {tok0}.` with node `Role { name: "ts:obj", text: "m.f" }` → the page's link to `m.f` resolves as a hand-written role does, with `()`); `block_placeholder_replaces_its_paragraph` (a `CodeBlock`); `block_node_inside_a_sentence_keeps_its_text` (warning, text kept); `diagnostic_after_a_token_points_into_the_source` (a token replacing 20 source bytes, a parser diagnostic 2 bytes after it on that line: its span starts at the token's source end + 2).
-- [ ] **Step 2:** Run `cargo test -p lsdocs-apidoc-plugin`. Expected: the new tests fail.
-- [ ] **Step 3:** In `parse_docs`, group pieces by `(format)` from `syntax.of(item)`, send `HostParseParams.extension` per piece, `origin.points` from `locate(..)` offset by the item's location; call `fill_placeholders` on each piece's nodes before they are placed.
-- [ ] **Step 4:** `nur link ../lsdocs-plugin-sdk` (and `../lsdocs-protocol`), `mise exec -- nur ci` (exit 0), then `nur unlink` each.
-- [ ] **Step 5:** Commit `feat: parse doc comments in their file's syntax`; update the crate docs (`doc_format`/`doc_style` rows: "per entry too"; the placeholder contract for extractors); after Task 2 merges, bump the locks in the branch, rerun CI, open the PR (body: the breaking `docs_lines` → `docs_points`, `Renderer::new` signature).
+- Remove from Known limitations: "One page per module". Remove from TODO: "A page per item".
+- Add to Known limitations:
+  - The language server does not rebuild when a source file is saved.
+  - A newly added source file is not noticed until another file the extraction read changes, or the build is clean.
+  - Any change to the index re-runs `apply` on every page with the plugin's directives or roles.
+  - An in-process builtin is not sent `shutdown`, so an extraction running at exit is not cancelled.
+  - Progress is logged at debug only.
 
-## Tier 4 (after Task 6 merges): plugins, independent, one PR each
+- [ ] **Step 1:** Write the docs as above.
+- [ ] **Step 2:** Run `mise exec -- nur ci`. Expected: exit 0, doc tests included.
+- [ ] **Step 3:** Commit `docs: directives-first apidoc`. Push the branch and open the PR. The body lists the breaking changes from Global Constraints.
 
-Each task first runs `nur link ../lsdocs-apidoc`, finishes with `mise exec -- nur ci` and `nur unlink lsdocs-apidoc`, and bumps the locks after tier 3 merges.
+## Tier 5 (after Tier 4 merges): the language plugins and lsdocs
 
-### Task 7: apidoc-python entries (lsdocs-apidoc-python)
+The five tasks of this tier touch separate repos and can run in parallel. Each starts with `nur bump lsdocs-apidoc-plugin`.
 
-**Files:** `crates/apidoc-python/src/lib.rs` (`extract`, settings docs), `src/extract.rs` (`extract` signature), tests.
+### Task 11: apidoc-python
 
-**Interfaces:** `extract::extract(paths: &[PathEntry], root: &Path)`, `enum PathEntry { Path(String), Table { path: String, .. } }` (untagged; other table keys are the framework's and ignored here). Items fill `docs_points` (each line start, as `docs_lines` did) instead of `docs_lines`.
+**Files:** `crates/apidoc-python/src/lib.rs` (`paths` takes strings or `{ path, doc_format, doc_style }`), `src/extract.rs` (nested entries override; progress), `src/tests.rs`, `README.md`
 
-- [ ] **Step 1:** Tests: `table_entries_are_accepted` (`paths = [{ path = "pkg", doc_style = "numpy" }]` extracts `pkg`); `a_nested_entry_is_not_a_second_package` (`["pkg", { path = "pkg/legacy", doc_style = "numpy" }]`: one top-level package `pkg`, with `pkg.legacy`, and no top-level `legacy`).
-- [ ] **Step 2:** Run the tests. Expected: fail.
-- [ ] **Step 3:** Parse entries; drop from the roots every entry whose normalised path is inside another's (`lsdocs_apidoc_plugin::normalise`).
-- [ ] **Step 4:** CI. Expected: exit 0.
-- [ ] **Step 5:** Commit `feat: paths entries take doc_format and doc_style`; README/crate docs: the keys, the nested rule.
+- Nested entries: a folder entry inside another documents nothing new, so `legacy` is no longer a second top-level package beside `pkg.legacy`. It only overrides the syntax keys.
+- `docs_lines` becomes `docs_map_of_lines(..)`.
+- Progress: `run.progress("Reading Python files", Some(read * 100 / found))` per file. Check `run.cancelled()` per file.
 
-### Task 8: apidoc-typescript entries and `{@link}` nodes (lsdocs-apidoc-typescript)
+- [ ] **Step 1:** Write tests:
+  - `paths_take_syntax_tables`: the entry is accepted, and the item's file resolves to `numpy`.
+  - `nested_entry_is_no_second_package`: only `pkg.legacy` exists, no `legacy`.
+- [ ] **Step 2:** Run `cargo test`. Expected: FAIL.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run `mise exec -- nur ci`. Expected: exit 0.
+- [ ] **Step 5:** Commit `feat!: syntax keys on paths; nested paths override`, then open the PR.
 
-**Files:** `crates/apidoc-typescript/src/extract.rs` (`Entry`, `extract`, the `{@link}` code at ~297), `src/lib.rs` docs, tests.
+### Task 12: apidoc-typescript
 
-**Interfaces:** `Entry::Named { path, module: Option<String> }` (plus ignored framework keys). `{@link X}`, `{@link X | text}`, `{@link X text}`, `@linkcode`, `@linkplain` become `placeholder(i)` with `docs_nodes[i]` = `Role { name: "ts:obj", text: "X" }` or `"text <X>"` (`@linkcode` titles wrapped in an `InlineCode` child); URLs become `Link`. Points: a point after every token.
+**Files:** `crates/apidoc-typescript/src/extract.rs` (`Entry::Named` takes `doc_format`/`doc_style`, and `module` becomes optional; nested entries override; `{@link}` becomes `DocNode::Role { domain: "ts", role: "obj" }`, or `Link` for a URL, with tokens and `docs_map` pairs), `src/lib.rs`, `src/tests.rs`, `README.md`
 
-- [ ] **Step 1:** Tests: `link_tags_become_role_nodes` (docs keep a token, the node is `Role { name: "ts:obj", text: "Shape" }`; the existing generated-page link test still links `Shape`); `link_text_survives` (`{@link Shape | the shape}` → text `the shape <Shape>`); `a_nested_module_renames_once` (`["src", { path = "src/index.ts", module = "my-pkg" }]`: one module `my-pkg`, no `index`); `nested_directory_adds_nothing` (`["src", { path = "src/sub", doc_style = "plain" }]`: modules as for `["src"]`).
-- [ ] **Step 2–5:** Fail, implement (a nested file entry with `module` renames the file the outer walk found; any other nested entry is dropped from the roots), CI, commit `feat!: entries take syntax keys; {@link} becomes nodes`.
+- [ ] **Step 1:** Write tests:
+  - `index_ts_is_named_once`: with `["src", { path = "src/index.ts", module = "my-pkg" }]`, there is one module `my-pkg` and no `index`.
+  - `link_becomes_a_role_node`: `docs` contains `placeholder(0)` where `{@link Foo}` was. `docs_nodes[0].node` is `Role { domain: "ts", role: "obj", target: "Foo", title: None }`, `docs_nodes[0].original` is `{@link Foo}`, and its `docs_map` pair's source covers the 11 bytes of `{@link Foo}`.
+  - `linkplain_with_label_keeps_the_title`.
+- [ ] **Step 2:** Run `cargo test`. Expected: FAIL.
+- [ ] **Step 3:** Implement. Remove the `{ts:obj}` writer (the `extract.rs` code near line 298).
+- [ ] **Step 4:** Run `mise exec -- nur ci`. Expected: exit 0.
+- [ ] **Step 5:** Commit `feat!: syntax keys on paths; links become role nodes`, then open the PR.
 
-### Task 9: apidoc-rust entries and rustdoc constructs as nodes (lsdocs-apidoc-rust)
+### Task 13: apidoc-rust
 
-**Files:** `crates/apidoc-rust/src/lib.rs` (`entries_option` → `"crates"`, docs), `src/cargo.rs` (`CrateEntry`), `src/docs.rs` (replaces `clean`'s Markdown output), `src/extract.rs` (re-export note at ~308), `src/lines.rs` (points), tests.
+**Files:** `crates/apidoc-rust/src/cargo.rs` (`CrateEntry` accepts `doc_format`/`doc_style`; a path-only entry inside a crate's directory that is not itself a crate is an override), `src/docs.rs` (intra-doc links become `Role { domain: "rs", role: "obj" }` or a `Link` for a URL; fenced code becomes `CodeBlock` with hidden lines dropped and `rust` by default; the re-export note becomes `Paragraph`), `src/lib.rs` (`cache_key`: the `NIGHTLY` toolchain's version; progress; cancel kills the cargo child), `src/tests.rs`, `README.md`
 
-**Interfaces:** `CrateEntry` accepts `doc_format`/`doc_style` (still `deny_unknown_fields` for others). `docs::clean(text, resolve) -> (String, Vec<Node>, Vec<[u32;2]>)`: intra-doc links → `Role { name: "rs:obj", .. }` (documented items), `Link` (other crates' pages), `Text` (known, nowhere to link); fenced code blocks → `CodeBlock` (hidden lines dropped, language `rust` when unset). Re-export note → a `Paragraph` node "Re-export of " + the link node, appended as a token on its own line.
+- [ ] **Step 1:** Write tests:
+  - `a_crate_inside_another_crates_directory_stays_a_crate`: the README's `crates = ["../crates/my-crate", { path = "..", package = "other" }]` documents both.
+  - `path_only_entry_is_an_override`.
+  - `intra_doc_link_becomes_a_role_node`.
+  - `fenced_code_becomes_a_code_block_without_hidden_lines`.
+  - `reexport_note_is_a_paragraph_node`.
+  - `cache_key_names_the_nightly`.
+  - `cancel_kills_cargo`: cancelling while `cargo rustdoc` runs returns `Err` and no child is left running.
+- [ ] **Step 2:** Run `cargo test`. Expected: FAIL.
+- [ ] **Step 3:** Implement. Spans that no entry path holds take their crate entry's values (spec "Where a doc comment is written"). Progress counts cargo's JSON `compiler-artifact` messages against the unit count when cargo reports one; otherwise there is no percentage.
+- [ ] **Step 4:** Run `mise exec -- nur ci`. Expected: exit 0.
+- [ ] **Step 5:** Commit `feat!: syntax keys on crates; Rust constructs become nodes`, then open the PR.
 
-- [ ] **Step 1:** Tests: `intra_doc_links_become_role_nodes`; `code_fences_become_code_blocks` (hidden `# ` lines gone, language `rust`); `reexport_note_is_a_node` (replaces the `tests.rs:114` expectation: the page shows "Re-export of" linking `geo::shapes::Circle`); `a_crate_inside_another_crates_directory_stays_a_crate` (README example: both crates documented); `a_path_only_entry_inside_a_crate_is_an_override` (`{ path = "crates/a/src/legacy", doc_style = "plain" }` documents no extra crate); `crate_entries_accept_syntax_keys`; `items_carry_their_crate_entry` (every extracted item of `crates = ["fixture"]` has `entry == Some("fixture")`).
-- [ ] **Step 2–5:** Fail, implement (an entry with only `path`, inside a crate entry's directory, with no `Cargo.toml` or `.json` of its own, is an override; every item gets `entry` = its crate entry's path, so items whose spans no entry holds take that entry's syntax), CI, commit `feat!: rustdoc constructs become nodes; crates entries take syntax keys`.
+### Task 14: apidoc-clang
 
-### Task 10: apidoc-clang entries and Doxygen constructs as nodes (lsdocs-apidoc-clang)
+**Files:** `crates/apidoc-clang/src/extract.rs` (`Entry` accepts `doc_format`/`doc_style`; a header is named from the outermost entry holding it; a nested directory adds no include directory; progress over headers; cancel between headers), `src/text.rs` (`markdown()` is replaced by a converter to `DocNode`s and tokens: `\ref`/`\link` become `Role { domain: <item's domain>, role: "obj" }`, `\code`...`\endcode` becomes `CodeBlock`, and `\b`/`\e`/`\c` become `Strong`/`Emphasis`/`InlineCode`), `src/tests.rs`, `README.md`
 
-**Files:** `crates/apidoc-clang/src/text.rs` (`markdown` → `constructs`), `src/extract.rs` (entries ~230–300: naming, include dirs), `src/lib.rs` docs, tests.
+- [ ] **Step 1:** Write tests:
+  - `nested_entry_language_still_applies`.
+  - `header_named_from_outermost_entry`.
+  - `ref_becomes_a_role_node`.
+  - `code_block_becomes_a_code_block_node`.
+  - `bold_word_becomes_strong`: `\b foo` becomes token `0` and `Strong("foo")`.
+  - `cpp_ref_to_c_function_links_on_a_written_page`, ported from the generated-page version.
+- [ ] **Step 2:** Run `cargo test`. Expected: FAIL.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run `mise exec -- nur ci`. Expected: exit 0.
+- [ ] **Step 5:** Commit `feat!: syntax keys on paths; Doxygen constructs become nodes`, then open the PR.
 
-**Interfaces:** `text::constructs(text: &str, domain: &str, code_language: &str) -> (String, Vec<Node>, Vec<[u32;2]>)`: `\code`/`\verbatim` → `CodeBlock`, `\c`/`\p` → `InlineCode`, `\b` → `Strong`, `\e`/`\a`/`\em` → `Emphasis`, `\ref name`/`#name` → `Role { name: "<domain>:obj", text: name }`; sections (`\param`, `@return`, ...) stay text.
+### Task 15: lsdocs (protocol bump, example, end-to-end tests)
 
-- [ ] **Step 1:** Tests: `doxygen_constructs_become_nodes` (one assertion per construct); `sections_stay_text`; `the_sample_still_links_largest_of` (`@ref largest_of` on the generated page links `geo::largest_of`); `a_header_is_named_from_the_outermost_entry` (`["include", { path = "include/geo", language = "cpp" }]`: `geo/shapes.hpp`, not `shapes.hpp`); `a_nested_directory_adds_no_include_directory`; `a_nested_file_with_a_language_is_documented` (`{ path = "include/geo/x.inl", language = "cpp" }` inside `include`: documented, named `geo/x.inl`).
-- [ ] **Step 2–5:** Fail, implement, CI (`nur api` too, with `LSDOCS_BIN` of a CLI built against the linked crates if available; else note it), commit `feat!: Doxygen constructs become nodes; nested entries override`.
+**Files:** `Cargo.lock` (`nur bump`), `examples/plugins/txt-parser/txt_parser.py` (`PROTOCOL_VERSION = "0.9.0"`), `crates/cli/tests/build.rs` (the apidoc tests near lines 604, 804, 965, 999 and 1055 read generated `api/` pages; they move to hand-written pages that place the items with `auto-*`), `tests/site` (any API pages become hand-written), `crates/cli/tests/snapshots/` (`nur snapshots`; read the new snapshots before accepting them)
 
-### Task 11: Parsers and sphinx-addons on the new protocol (lsdocs-markdown, lsdocs-rst, lsdocs-sphinx-addons)
+- [ ] **Step 1:** Run `nur bump`, then `mise exec -- nur ci`. Expected: the apidoc tests fail on missing generated pages.
+- [ ] **Step 2:** Rewrite those tests and the sample site as above. Keep what each test checks: stage order, two plugins' `apply` seeing each other's items, cross-references.
+- [ ] **Step 3:** Run `nur snapshots`, read each changed snapshot, then run `mise exec -- nur ci`. Expected: exit 0.
+- [ ] **Step 4:** Commit `test: API pages are hand-written` and `chore: protocol 0.9.0`, then open the PR.
 
-**Files:** sphinx-addons `crates/sphinx-addons/src/directives/std_domain.rs:192` (`lines: Vec::new()` → `points: Vec::new()`); Cargo.lock in all three.
+## Tier 6 (after Tier 5 merges)
 
-- [ ] **Step 1:** In each repo, `cargo update -p lsdocs-protocol -p lsdocs-plugin-sdk` (after tier 2 merged); fix sphinx-addons' field.
-- [ ] **Step 2:** `mise exec -- nur ci` in each. Expected: exit 0.
-- [ ] **Step 3:** Commit `chore: bump protocol and SDK` (sphinx-addons: `fix: Origin points`); one PR each. These can go with tier 3.
+### Task 16: lsdocs.github.io
 
-## Tier 5 (after tier 4 merges)
+**Files:**
+- `docs/content/plugins/index.md`, "API documentation": pages are written with the directives; no generated pages; per-path `doc_format`/`doc_style` on entries; `auto` per file; the framework settings table without `generate`, `output` and `title`.
+- Each language plugin's settings table: the entry keys.
+- Any authoring page that shows generated API pages.
 
-### Task 12: CLI bump and docs (lsdocs, lsdocs.github.io)
+Use no migration wording.
 
-**Files:** lsdocs `Cargo.lock`, `crates/cli/tests/build.rs`; lsdocs.github.io `docs/content/plugins/index.md` ("API documentation" section; each plugin's settings table and entries).
-
-- [ ] **Step 1:** lsdocs test `doc_syntax_follows_entries`: a Python project with `paths = ["pkg", { path = "pkg/legacy", doc_style = "numpy" }]`, a Google docstring in `pkg/a.py` and a NumPy one in `pkg/legacy/b.py`: the build succeeds, both pages show a Parameters section, stderr has no warning.
-- [ ] **Step 2:** Bump every apidoc plugin, parsers and SDK in Cargo.lock; run the test (pass) and `mise exec -- nur ci`.
-- [ ] **Step 3:** Docs: entries take `doc_format`/`doc_style`; nested entries override; `auto` decides per file and warns on outliers; defaults are defaults ("conventions are defaults" wording, no migration notes). Check with `LSDOCS_ORG_DIR="C:/dev/lsdocs WS" mise exec -- nur ci` in lsdocs.github.io (no warnings).
-- [ ] **Step 4:** Commit and open both PRs.
-
-## Final
-
-- [ ] A fresh reviewer (most capable model) reviews every branch of the tier just finished before its PRs open; Critical and Important findings are fixed test-first.
+- [ ] **Step 1:** Edit as above.
+- [ ] **Step 2:** Run the site's `mise exec -- nur ci`. Expected: exit 0.
+- [ ] **Step 3:** Commit `docs: directives-first API documentation`, then open the PR.

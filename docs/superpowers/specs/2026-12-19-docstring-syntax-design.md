@@ -435,16 +435,18 @@ Languages keep declaring their defaults (unchanged): Python `rst` and
 1. **lsdocs-protocol** (`Origin.spans`, version `0.9.0`).
 2. **lsdocs-plugin-sdk** (the `shutdown` callback,
    mapping diagnostics through spans), on the new protocol.
-3. **lsdocs-apidoc** (no pages, background extraction and its cache,
+3. **lsdocs-markdown** and **lsdocs-rst** (on the new SDK), with the
+   other plugin repositories' SDK bumps: apidoc dev-depends on the
+   parsers, so they move first.
+4. **lsdocs-apidoc** (no pages, background extraction and its cache,
    placements in `collect`, entry settings, per-file `auto`,
-   placeholders), **lsdocs-markdown** and **lsdocs-rst** (reading
-   `origin.spans`), each on the new SDK and independent of each other.
-4. **The four language plugins** (entry keys, nested entries,
+   placeholders), on the new SDK and parsers.
+5. **The four language plugins** (entry keys, nested entries,
    placeholders, progress, cancelling, `cache_key` for Rust) and
    **lsdocs** (the protocol bump, the txt-parser example, the CLI's
    tests and sample site, which use generated pages today), on the new
    framework and parsers.
-5. **lsdocs.github.io**: the plugins page's "API documentation" section
+6. **lsdocs.github.io**: the plugins page's "API documentation" section
    (writing API pages with the directives; no generated pages), each
    plugin's settings table.
 
