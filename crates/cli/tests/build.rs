@@ -769,7 +769,7 @@ fn graph_flag_prints_order() {
     assert!(!out.exists(), "--graph must not write the output directory");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let first = stdout.lines().next().unwrap();
-    assert_eq!(first, "1. generate document sphinx/collect (priority 700)");
+    assert_eq!(first, "1. draft document sphinx/collect (priority 700)");
     assert!(
         stdout.lines().any(|l| l.starts_with("  after: ")),
         "{stdout}"
@@ -791,9 +791,11 @@ fn position(graph: &str, hook: &str) -> usize {
 }
 
 #[test]
-fn every_draft_and_edit_hook_sees_api_pages() {
+fn api_items_are_indexed_before_every_draft_hook() {
     // apidoc's `collect` and `generate` run in the `generate` stage, so
-    // the API pages exist before every `draft` and `edit` hook.
+    // the items are extracted and indexed before every `draft` and `edit`
+    // hook, and its `place` puts doc comments in place before the hooks
+    // that expand what they hold.
     let site = temp_dir("apidoc-generate-stage");
     write(&site.join("docs/index.md"), "# Home\n");
     let mut config = String::new();
@@ -843,12 +845,20 @@ fn every_draft_and_edit_hook_sees_api_pages() {
         .max()
         .unwrap();
     for later in [
+        "python/place",
+        "rust/place",
         "extras/expand",
         "python/apply",
         "rust/apply",
         "links/collect",
     ] {
         assert!(last < position(&stdout, later), "{later}:\n{stdout}");
+    }
+    for place in ["python/place", "rust/place"] {
+        assert!(
+            position(&stdout, place) < position(&stdout, "extras/expand"),
+            "{place}:\n{stdout}"
+        );
     }
     let _ = std::fs::remove_dir_all(&site);
 }
@@ -885,8 +895,8 @@ fn page(files: &BTreeMap<String, Vec<u8>>, path: &str) -> String {
 
 #[test]
 fn todolist_copies_expanded_buttons() {
-    // extras' `expand` (generate, 600) runs before sphinx-addons' `collect`
-    // (generate, 700), which copies each todo for `todolist`: the copy
+    // extras' `expand` (draft, 600) runs before sphinx-addons' `collect`
+    // (draft, 700), which copies each todo for `todolist`: the copy
     // holds the expanded button, not a directive no plugin handles.
     let (files, stderr) = small_site(
         "todo-button",
@@ -953,18 +963,20 @@ fn expanded_docstring_refs_resolve() {
 
 #[test]
 fn index_page_lists_pages_with_auto_directives() {
-    // The index page lists the entries of a page that places items with
-    // `auto-*` directives, with apidoc-python configured after
-    // sphinx-addons. (Docstring text is inserted in `apply`, after
-    // sphinx-addons' `collect`, so an `:index:` role in a docstring adds
-    // no entry.)
+    // The docstrings `auto-*` directives place are on the page (apidoc's
+    // `place`, `draft` at 500) before sphinx-addons collects it (700) and
+    // generates the index page (800), with apidoc-python configured after
+    // sphinx-addons: an `:index:` role in one has its entry.
     let (files, stderr) = small_site(
         "genindex-after-generated",
         &[
-            ("src/pkg/__init__.py", "\"\"\"The package.\"\"\"\n"),
+            (
+                "src/pkg/__init__.py",
+                "\"\"\"The package.\n\n:index:`Widget factory`\n\"\"\"\n",
+            ),
             (
                 "docs/index.md",
-                "# Home\n\nWelcome. {index}`Widget factory`\n\n```{py:auto-module} pkg\n```\n",
+                "# Home\n\nWelcome.\n\n```{py:auto-module} pkg\n```\n",
             ),
             (
                 ".config/lsdocs/python/settings.toml",
@@ -987,9 +999,9 @@ fn index_page_lists_pages_with_auto_directives() {
 }
 
 #[test]
-fn every_api_page_is_generated_before_any_apply() {
-    // With two apidoc plugins, each one's `apply` must see the other's
-    // generated pages (a cross-language role in a docstring), so every
+fn every_api_index_is_built_before_any_apply() {
+    // With two apidoc plugins, each one's `apply` may resolve to an item
+    // the other documents (a cross-language role in a docstring), so every
     // `generate` runs in an earlier stage than every `apply`.
     let site = temp_dir("two-apidoc-graph");
     write(&site.join("docs/index.md"), "# Home\n");
@@ -1029,8 +1041,7 @@ fn every_api_page_is_generated_before_any_apply() {
 
 #[test]
 fn docstring_lint_findings_point_into_python_files() {
-    // Line 4 of the file ends in two spaces, inside run's docstring. The
-    // finding names the file but, for now, carries no line or column.
+    // Line 4 of the file ends in two spaces, inside run's docstring.
     let module = "\"\"\"The package.\"\"\"\n\ndef run() -> None:\n    \"\"\"Run it.  \n\n    More.\n    \"\"\"\n";
     let (_, stderr) = small_site(
         "docstring-lint",
@@ -1051,5 +1062,34 @@ fn docstring_lint_findings_point_into_python_files() {
     );
     let finding = stderr.lines().find(|l| l.contains("trailing-whitespace"));
     let finding = finding.unwrap_or_default().replace('\\', "/");
-    assert!(finding.contains("src/pkg/__init__.py"), "{stderr}");
+    assert!(finding.contains("src/pkg/__init__.py:4:15"), "{stderr}");
+}
+
+#[test]
+fn tab_set_in_a_docstring_expands() {
+    // extras' `expand` (`draft` at 600) runs after apidoc's `place` (500).
+    let (files, stderr) = small_site(
+        "docstring-tabs",
+        &[
+            (
+                "src/pkg/__init__.py",
+                "\"\"\"The package.\n\n.. tab-set::\n\n   .. tab-item:: Linux\n\n      Use apt.\n\"\"\"\n",
+            ),
+            ("docs/index.md", "# Home\n\n```{py:auto-module} pkg\n```\n"),
+            (
+                ".config/lsdocs/python/settings.toml",
+                "paths = [\"src/pkg\"]\n",
+            ),
+        ],
+        &[
+            ("extras", "extras"),
+            ("markdown", "parser-myst"),
+            ("rst", "parser-rst"),
+            ("python", "apidoc-python"),
+            ("html", "render-html"),
+        ],
+    );
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let page = page(&files, "index.html");
+    assert!(page.contains("data-label=\"Linux\""), "{page}");
 }
