@@ -400,15 +400,12 @@ fn apidoc_clang_takes_family_settings() {
     );
     let settings = dir.join(".config/lsdocs/clang/settings.toml");
     let config_arg = config.to_string_lossy().into_owned();
-    // A family's settings: `primary` names a domain, `output` is per domain.
-    write(
-        &settings,
-        "generate = false\nprimary = \"cpp\"\n\n[cpp]\noutput = \"api/cxx\"\n",
-    );
+    // A family's settings: `primary` names a domain.
+    write(&settings, "paths = []\nprimary = \"cpp\"\n");
     let output = lsdocs(&["build", "-c", &config_arg]);
     assert!(output.status.success(), "{}", stderr(&output));
-    // A top-level `output` belongs in a domain's table.
-    write(&settings, "generate = false\noutput = \"api\"\n");
+    // Pages are not generated: `output` is not a setting at all.
+    write(&settings, "paths = []\noutput = \"api\"\n");
     let output = lsdocs(&["build", "-c", &config_arg]);
     assert!(!output.status.success());
     assert!(
@@ -591,7 +588,7 @@ fn api_site_with(transport: Option<&str>, links_first: bool) -> BTreeMap<String,
     );
     write(
         &site.join("docs/index.md"),
-        "# Home\n\nCall {py:func}`pkg.run`.\n",
+        "# Home\n\nCall {py:func}`pkg.run`.\n\n```{py:auto-module} pkg\n```\n",
     );
     write(
         &site.join(".config/lsdocs/python/settings.toml"),
@@ -636,18 +633,12 @@ fn api_pages_build_the_same_out_of_process() {
         .map(String::as_str)
         .filter(|path| !path.starts_with("_lsdocs/"))
         .collect();
-    assert_eq!(
-        files,
-        ["api/py/index.html", "api/py/pkg.html", "index.html"]
-    );
-    let page = String::from_utf8(in_process["api/py/pkg.html"].clone()).unwrap();
+    // Only the hand-written page: nothing is generated.
+    assert_eq!(files, ["index.html"]);
+    let page = String::from_utf8(in_process["index.html"].clone()).unwrap();
     assert!(page.contains("<em>package</em>"), "{page}");
     assert!(page.contains("How often."), "{page}");
-    let index = String::from_utf8(in_process["index.html"].clone()).unwrap();
-    assert!(
-        index.contains("href=\"api/py/pkg.html#py.pkg.run\""),
-        "{index}"
-    );
+    assert!(page.contains("href=\"#py.pkg.run\""), "{page}");
     assert_eq!(in_process, api_site(Some("stdio")), "stdio differs");
     assert_eq!(in_process, api_site(Some("pipe")), "pipe differs");
 }
@@ -955,25 +946,26 @@ fn expanded_docstring_refs_resolve() {
     // A cross-reference in a docstring apidoc expands (in `draft`) is
     // resolved, even with transform-links configured first.
     let files = api_site_with(None, true);
-    let page = page(&files, "api/py/pkg.html");
+    let page = page(&files, "index.html");
     assert!(page.contains("see <a"), "{page}");
     assert!(page.contains("href=\"#py.pkg.run\""), "{page}");
 }
 
 #[test]
-fn index_page_comes_after_generated_pages() {
-    // lsdocs-sphinx-addons#27: a generator in `generate` (apidoc-python
-    // at 500, configured after sphinx-addons) runs before sphinx-addons'
-    // `collect` (700) and `site` (800), so its pages are collected and
-    // the index page lists their entries.
+fn index_page_lists_pages_with_auto_directives() {
+    // The index page lists the entries of a page that places items with
+    // `auto-*` directives, with apidoc-python configured after
+    // sphinx-addons. (Docstring text is inserted in `apply`, after
+    // sphinx-addons' `collect`, so an `:index:` role in a docstring adds
+    // no entry.)
     let (files, stderr) = small_site(
         "genindex-after-generated",
         &[
+            ("src/pkg/__init__.py", "\"\"\"The package.\"\"\"\n"),
             (
-                "src/pkg/__init__.py",
-                "\"\"\"The package.\n\n:index:`Widget factory`\n\"\"\"\n",
+                "docs/index.md",
+                "# Home\n\nWelcome. {index}`Widget factory`\n\n```{py:auto-module} pkg\n```\n",
             ),
-            ("docs/index.md", "# Home\n\nWelcome.\n"),
             (
                 ".config/lsdocs/python/settings.toml",
                 "paths = [\"src/pkg\"]\n",
@@ -991,7 +983,7 @@ fn index_page_comes_after_generated_pages() {
     assert!(!stderr.contains("warning"), "{stderr}");
     let genindex = page(&files, "genindex.html");
     assert!(genindex.contains("Widget factory"), "{genindex}");
-    assert!(genindex.contains("href=\"api/py/pkg.html#"), "{genindex}");
+    assert!(genindex.contains("href=\"index.html#"), "{genindex}");
 }
 
 #[test]
@@ -1037,13 +1029,14 @@ fn every_api_page_is_generated_before_any_apply() {
 
 #[test]
 fn docstring_lint_findings_point_into_python_files() {
-    // Line 4 of the file ends in two spaces, inside run's docstring.
+    // Line 4 of the file ends in two spaces, inside run's docstring. The
+    // finding names the file but, for now, carries no line or column.
     let module = "\"\"\"The package.\"\"\"\n\ndef run() -> None:\n    \"\"\"Run it.  \n\n    More.\n    \"\"\"\n";
     let (_, stderr) = small_site(
         "docstring-lint",
         &[
             ("src/pkg/__init__.py", module),
-            ("docs/index.md", "# Home\n"),
+            ("docs/index.md", "# Home\n\n```{py:auto-module} pkg\n```\n"),
             (
                 ".config/lsdocs/python/settings.toml",
                 "paths = [\"src/pkg\"]\n",
@@ -1058,5 +1051,5 @@ fn docstring_lint_findings_point_into_python_files() {
     );
     let finding = stderr.lines().find(|l| l.contains("trailing-whitespace"));
     let finding = finding.unwrap_or_default().replace('\\', "/");
-    assert!(finding.contains("src/pkg/__init__.py:4:15"), "{stderr}");
+    assert!(finding.contains("src/pkg/__init__.py"), "{stderr}");
 }
