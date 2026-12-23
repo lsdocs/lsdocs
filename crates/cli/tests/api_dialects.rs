@@ -442,3 +442,72 @@ fn mentioned_tag_does_not_hide() {
     assert!(text(item(&page, "ts.a.f")).contains("Reads @internal tags."));
     assert!(!page.contains("Hidden."), "{page}");
 }
+
+/// Comments document other items than the one below them: by name, in a
+/// group's braces, by copying, or not at all.
+#[test]
+fn doxygen_comments_from_elsewhere() {
+    let source = r"#define API extern
+/** \defgroup io Input
+ * @{ */
+/** Reads.
+ * \param n How many. */
+API int get(int n);
+/** \copydoc get */
+int again(int n);
+int named(int n);
+/** @} */
+/** \fn int named(int n)
+ * Documented below. */
+/** \cond */
+/** Hidden.
+ * \ingroup io */
+int hidden(int n);
+/** \endcond */
+/** Not in it. */
+int other(int n);
+";
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-clang",
+        "src/a.h",
+        &[
+            ("src/a.h", source),
+            ("docs/index.md", "# API\n\n```{c:auto-group} io\n```\n"),
+        ],
+    );
+    project.build();
+    let page = project.page("index.html");
+    for id in ["c.get", "c.again"] {
+        in_order(&text(item(&page, id)), &["Reads.", "How many."]);
+    }
+    let named = text(item(&page, "c.named"));
+    assert!(named.contains("Documented below."), "{named}");
+    for left_out in ["Hidden.", "Not in it.", "copydoc", "defgroup", "@}"] {
+        assert!(!page.contains(left_out), "{left_out:?} in {page}");
+    }
+}
+
+/// `{@inheritDoc}` shows what the item overrides, or what it names.
+#[test]
+fn jsdoc_comments_are_inherited() {
+    let source = "export class Base {\n  /** Runs it.\n   * @param n - How often. */\n  run(n: number): void {}\n}\n\
+                  export class Sub extends Base {\n  /** {@inheritDoc} */\n  run(n: number): void {}\n  \
+                  /** {@inheritDoc Base.run} */\n  go(n: number): void {}\n}\n";
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-typescript",
+        "src/b.ts",
+        &[
+            ("src/b.ts", source),
+            ("docs/index.md", "# API\n\n```{ts:auto-class} b.Sub\n```\n"),
+        ],
+    );
+    project.build();
+    let page = project.page("index.html");
+    for id in ["ts.b.Sub.run", "ts.b.Sub.go"] {
+        let shown = text(item(&page, id));
+        in_order(&shown, &["Runs it.", "How often."]);
+        assert!(!shown.contains("inheritDoc"), "{shown}");
+    }
+}
