@@ -284,6 +284,80 @@ export function open(name?: string, at?: number): void;
     in_order(item, &["See also", "href=\"#ts.b.close\""]);
 }
 
+/// Layouts seen in real headers: no leading stars, more stars at the end,
+/// code indented under its text, and a group tag after a section with code.
+#[test]
+fn layouts_of_comments() {
+    let source = r"/**
+    Frees it.
+
+    A second paragraph.
+      * one
+      * two
+
+    Example:
+        @code
+        if (x) {
+            use(x); // #include
+        }
+        @endcode
+
+    \param[inout] x The x.
+    \return Zero.
+    \return Or one.
+    \note ```
+    raw
+    ```
+    \ingroup io
+**/
+int release(int x);
+";
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-clang",
+        "src/a.h",
+        &[
+            ("src/a.h", source),
+            ("docs/index.md", "# API\n\n```{c:auto-group} io\n```\n"),
+        ],
+    );
+    project.build();
+    let page = project.page("index.html");
+    let item = item(&page, "c.release");
+    assert!(item.contains("A second paragraph."), "{item}");
+    in_order(item, &["<ul", "<li>one</li>", "<li>two</li>", "</ul>"]);
+    assert!(
+        item.contains("if (x) {\n    use(x); // #include\n}\n</code>"),
+        "{item}"
+    );
+    let shown = text(item);
+    in_order(&shown, &["x (in, out) The x.", "Zero. Or one."]);
+    for raw in ["@", "\\", "*", "ingroup"] {
+        assert!(!shown.contains(raw), "{raw:?} in {shown}");
+    }
+}
+
+#[test]
+fn private_remarks_hide_only_themselves() {
+    let source = "/**\n * Adds.\n * @privateRemarks Slow.\n * @example ```ts\n * add();\n * ```\n * @group math\n */\nexport function add(): void;\n";
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-typescript",
+        "src/b.ts",
+        &[
+            ("src/b.ts", source),
+            ("docs/index.md", "# API\n\n```{ts:auto-group} math\n```\n"),
+        ],
+    );
+    project.build();
+    let page = project.page("index.html");
+    let shown = text(item(&page, "ts.b.add"));
+    in_order(&shown, &["Adds.", "Example", "add();"]);
+    for hidden in ["Slow", "group", "math"] {
+        assert!(!shown.contains(hidden), "{hidden:?} in {shown}");
+    }
+}
+
 /// Another Markdown parser reads the comments too (on a reStructuredText
 /// page: it has no directives), without the dialect's
 /// markup: the sections and references are not the parser's.
