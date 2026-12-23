@@ -63,6 +63,7 @@ pub mod fix;
 mod manifest;
 mod normalize;
 mod schedule;
+mod stash;
 
 pub use cache::DIR as CACHE_DIR;
 pub use normalize::slug;
@@ -135,8 +136,9 @@ impl std::error::Error for HostError {
 /// How to build.
 #[derive(Debug, Clone)]
 pub struct BuildOptions {
-    /// Reuse parse and render results from earlier builds, kept in
-    /// [`CACHE_DIR`] at the project root. On by default.
+    /// Reuse results from earlier builds, kept in [`CACHE_DIR`] at the
+    /// project root: the host's, and what plugins keep in their stashes.
+    /// On by default.
     pub cache: bool,
     /// Render and write the output. When false, the build stops after the
     /// hooks that run before render: nothing is written to (or deleted from)
@@ -530,6 +532,8 @@ pub struct Session {
     config: Config,
     root: PathBuf,
     plugins: Plugins,
+    /// Where they keep their stashes.
+    stash: stash::StashRoot,
     cache: Option<Arc<cache::Cache>>,
     /// Digests of the files the last build left in the output directory.
     outputs: HashMap<String, blake3::Hash>,
@@ -565,7 +569,12 @@ impl Session {
         options: &BuildOptions,
     ) -> Result<Self, HostError> {
         let files = discover(&root.join(&config.source_dir))?;
-        let init = init_params(&config, root, files);
+        let stash = if options.cache {
+            stash::StashRoot::kept(root)
+        } else {
+            stash::StashRoot::own().map_err(|e| HostError::io(std::env::temp_dir(), e))?
+        };
+        let init = init_params(&config, root, files, &stash);
         let plugins = {
             let _phase = Phase::start("start", format_args!("{} plugin(s)", config.plugins.len()));
             Plugins::start(&config, init, root, builtins).await?
@@ -582,6 +591,7 @@ impl Session {
             root: root.to_path_buf(),
             parsers: Arc::new(std::sync::RwLock::new(Arc::new(Parsers::of(&plugins)))),
             plugins,
+            stash,
             cache,
             earlier,
             outputs: HashMap::new(),
@@ -602,7 +612,7 @@ impl Session {
         self.share_parsers(false);
         let started = if files != self.plugins.init().project.files {
             tracing::info!("source files added or removed; restarting plugins");
-            let init = init_params(&self.config, &self.root, files);
+            let init = init_params(&self.config, &self.root, files, &self.stash);
             let _phase = Phase::start(
                 "start",
                 format_args!("{} plugin(s)", self.config.plugins.len()),
@@ -757,22 +767,19 @@ fn host_info() -> ProgramInfo {
 /// The `initialize` params of a command session (see [`command`]): the
 /// project's, with no file list.
 pub fn command_init(config: &Config, root: &Path) -> lsdocs_protocol::InitializeParams {
-    init_params(config, root, Vec::new())
+    init_params(config, root, Vec::new(), &stash::StashRoot::kept(root))
 }
 
-/// The `initialize` params for the project, with the stash root under the
-/// cache directory (each plugin gets a directory in it).
+/// The `initialize` params for the project, with the stash root (each
+/// plugin gets a directory in it).
 fn init_params(
     config: &Config,
     root: &Path,
     files: Vec<String>,
+    stash: &stash::StashRoot,
 ) -> lsdocs_protocol::InitializeParams {
     let mut init = initialize_params(config, root, files, host_info());
-    let stash = cache::dir(root).join("stash");
-    init.stash = std::path::absolute(&stash)
-        .unwrap_or(stash)
-        .to_string_lossy()
-        .into_owned();
+    init.stash = stash.path().to_string_lossy().into_owned();
     init
 }
 
@@ -2120,6 +2127,44 @@ mod tests {
         // ... yet reused from memory.
         let report = session.build().await.unwrap();
         assert!(report.cached > 0);
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Without the build cache, what plugins kept in their stashes is not
+    /// reused either, and stays for builds with it.
+    #[tokio::test]
+    async fn stash_without_the_cache_is_its_own() {
+        let root = txt_project("stash-no-cache");
+        let builtins = Builtins::new().with("txt", files::txt);
+        let start = async |options: &BuildOptions| {
+            Session::start(config_of(&["txt"]), &root, &builtins, options)
+                .await
+                .unwrap()
+        };
+        let stash = |s: &Session| s.plugins.clients()[0].stash().to_path_buf();
+
+        let session = start(&BuildOptions::default()).await;
+        let kept = stash(&session);
+        assert!(kept.starts_with(std::path::absolute(root.join(CACHE_DIR)).unwrap()));
+        std::fs::write(kept.join("kept"), "").unwrap();
+        session.stop().await;
+
+        let mut session = start(&NO_OUTPUT).await;
+        let own = stash(&session);
+        assert_eq!(walk_count(&own), 0);
+        std::fs::write(own.join("made"), "").unwrap();
+        // The plugins start again for a new file: still this session's.
+        std::fs::write(root.join("docs/new.txt"), "New").unwrap();
+        session.build().await.unwrap();
+        assert_eq!(stash(&session), own);
+        assert!(own.join("made").exists());
+        session.stop().await;
+        assert!(!own.exists());
+
+        let session = start(&BuildOptions::default()).await;
+        assert_eq!(stash(&session), kept);
+        assert!(kept.join("kept").exists() && !kept.join("made").exists());
         session.stop().await;
         let _ = std::fs::remove_dir_all(&root);
     }

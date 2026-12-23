@@ -104,6 +104,35 @@ fn parser_problems_are_reported() {
     assert_eq!(code(&output), 1);
 }
 
+#[cfg(feature = "apidoc-python")]
+#[test]
+fn doc_comment_problems_are_reported() {
+    let dir = project(
+        "doc-comments",
+        &[("index.rst", "API\n===\n\n.. py:auto-module:: m\n")],
+    );
+    let config = format!("{CONFIG}\n[[plugins]]\nname = \"api\"\nbuiltin = \"apidoc-python\"\n");
+    std::fs::write(dir.join("lsdocs.toml"), config).unwrap();
+    std::fs::create_dir_all(dir.join(".config/lsdocs/api")).unwrap();
+    std::fs::write(
+        dir.join(".config/lsdocs/api/settings.toml"),
+        "paths = [\"m.py\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("m.py"), "\"\"\"Text :nosuchrole:`x`.\"\"\"\n").unwrap();
+    // The second run reuses the first one's results.
+    for _ in 0..2 {
+        let output = lsdocs(&dir, &["lint"]);
+        let out = stdout(&output);
+        assert!(out.contains("m.py:1:"), "{out}");
+        assert!(out.contains("Unknown interpreted text role"), "{out}");
+        assert_eq!(code(&output), 1);
+    }
+    // Limited to the pages, they are left out.
+    let output = lsdocs(&dir, &["lint", "docs"]);
+    assert_eq!(stdout(&output), "");
+}
+
 #[test]
 fn build_problems_are_not_reported() {
     let dir = project(
