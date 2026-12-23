@@ -17,7 +17,8 @@ nothing says when a new item is missing from it.
   its language writes tags, or by a pattern in the settings.
 - `<domain>:auto-group:: name` places a group's items.
 - A module or class can lay out its own members by group, in its own doc
-  comment, under headings the author writes.
+  comment, under headings the author writes (not in Rust: see The
+  directive).
 - The same item may be shown in several places; links to it always go to
   the same, predictable one.
 - Group tags are never shown as text.
@@ -121,6 +122,11 @@ In both:
   a file), each as its own auto directive would place it.
 - An item is left out where an item it is inside of is placed by the same
   directive with its members: the class already shows the method.
+- A construct with no auto directive (a C or C++ header) is never placed
+  by a group: a page has no other way to place one. Patterns pass over
+  it, and a tag on one (`\ingroup` in an `@file` comment) is a warning
+  saying so. Its declarations take their own tags. (My call: placing the
+  header would pull in the whole file.)
 - Private items are placed only with `private = true`, as everywhere.
 - No heading is added.
 - A directive that places nothing because no item fits is a warning at
@@ -135,6 +141,13 @@ shown again in the member list after it; the rest follow as today. This
 holds for a member placed by `auto-group` or by any other auto directive.
 (My call: the user described it for groups; one rule for both is simpler
 to explain.)
+
+**Rust lays out by group on pages only.** (Proposed; for the user to
+confirm.) A directive in a Rust doc comment would be visible on docs.rs,
+which the anti-goals rule out for tags, and apidoc-rust reads code fences
+and `#` headings in doc comments as rustdoc does, not as page content.
+Rust items are tagged, matched by patterns and placed on pages like any
+other.
 
 ```python
 """Draw shapes.
@@ -173,11 +186,16 @@ inventories lead there. The others are complete, and have no anchor.
    as text, case-sensitive.
 4. On one page, the first showing in the page.
 
-A member placed by a group in its module's doc comment counts as shown by
-the module (rule 1).
+What a doc comment places, by a group or by name, is ranked as the item
+whose comment it is: under a module placed by name it counts as named,
+under a module a group placed on a page it counts as the group's. (My
+call.) So an item's comment never sends links to a page its item's own
+links do not go to, unless the other showing is the only one.
 
-A showing by `auto-group` never causes the "already placed" warning, on
-itself or on another directive. Naming an item twice still does.
+A showing that comes from `auto-group`, directly or through the doc
+comment of an item a group placed, never causes the "already placed"
+warning, on itself or on another directive. Naming an item twice still
+does.
 
 What a doc comment describes (an object directive written in it) follows
 its item: it is a target only at the item's own.
