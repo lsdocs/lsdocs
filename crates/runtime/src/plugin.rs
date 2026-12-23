@@ -872,7 +872,10 @@ mod tests {
         }
 
         async fn parse(&self, params: ParseParams, _ctx: &Context) -> PluginResult<ParseResult> {
-            let context = params.fragment.map(|f| format!("{:?}", f.context));
+            let context = params.fragment.map(|f| match f.dialect_preset {
+                Some(preset) => format!("{:?} {preset}", f.context),
+                None => format!("{:?}", f.context),
+            });
             let origin = params.origin.map(|o| format!("{}@{}", o.source, o.offset));
             let mut document = Document::new(params.source);
             document.children = vec![
@@ -954,6 +957,7 @@ mod tests {
             .host_parse(HostParseParams {
                 fragment: Some(Fragment {
                     context: FragmentContext::Inline,
+                    dialect_preset: Some("doxygen".into()),
                 }),
                 origin: Some(Origin {
                     source: "/src/lib.rs".into(),
@@ -966,7 +970,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             said(&result),
-            "second Some(\"Inline\") Some(\"/src/lib.rs@7\")"
+            "second Some(\"Inline doxygen\") Some(\"/src/lib.rs@7\")"
         );
     }
 

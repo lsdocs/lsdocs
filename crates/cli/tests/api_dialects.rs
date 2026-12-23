@@ -1,0 +1,387 @@
+//! End-to-end builds of Doxygen and JSDoc doc comments, through the
+//! `lsdocs` binary.
+
+// These tests build projects with the built-in plugins.
+#![cfg(all(
+    feature = "apidoc-clang",
+    feature = "apidoc-typescript",
+    feature = "parser-myst",
+    feature = "parser-pulldown-cmark",
+    feature = "parser-rst",
+    feature = "render-html",
+    feature = "transform-links"
+))]
+#![allow(clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A project in a directory of its own, removed when dropped.
+struct Project(PathBuf);
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Project {
+    /// A project of `files`, whose Markdown `parser` reads, with the API
+    /// plugin `builtin`, named `api`, reading `source`.
+    fn new(parser: &str, builtin: &str, source: &str, files: &[(&str, &str)]) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "lsdocs-test-dialects-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project = Self(dir);
+        for (path, text) in files {
+            project.write(path, text);
+        }
+        let config: String = [
+            ("markdown", parser),
+            ("rst", "parser-rst"),
+            ("api", builtin),
+            ("links", "transform-links"),
+            ("html", "render-html"),
+        ]
+        .iter()
+        .map(|(name, builtin)| {
+            format!("[[plugins]]\nname = \"{name}\"\nbuiltin = \"{builtin}\"\n\n")
+        })
+        .collect();
+        project.write("lsdocs.toml", &config);
+        project.write(
+            ".config/lsdocs/api/settings.toml",
+            &format!("paths = [\"{source}\"]\n"),
+        );
+        project
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// Builds the project, which must succeed without a warning.
+    fn build(&self) {
+        let output = Command::new(env!("CARGO_BIN_EXE_lsdocs"))
+            .args(["build", "--config"])
+            .arg(self.0.join("lsdocs.toml"))
+            .env_remove("LSDOCS_LOG")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(!stderr.contains("warning"), "{stderr}");
+    }
+
+    /// A page of the output.
+    fn page(&self, name: &str) -> String {
+        let path: &Path = &self.0.join("site").join(name);
+        std::fs::read_to_string(path).unwrap()
+    }
+}
+
+/// The item of `page` with the id `id`: up to the next item.
+fn item<'a>(page: &'a str, id: &str) -> &'a str {
+    let open = format!("<span id=\"{id}\"");
+    assert!(page.contains(&open), "no {id}: {page}");
+    let rest = &page[page.find(&open).unwrap()..];
+    let end = rest
+        .find("<div class=\"lsd-api-item\"")
+        .or_else(|| rest.find("</article>"));
+    &rest[..end.unwrap()]
+}
+
+/// The text of `html`: each tag, and each run of whitespace, a space.
+fn text(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Checks that `html` has each of `parts`, in order.
+fn in_order(html: &str, parts: &[&str]) {
+    let mut rest = html;
+    for part in parts {
+        assert!(
+            rest.contains(part),
+            "no {part:?} next in {rest}\n\nof {html}"
+        );
+        rest = &rest[rest.find(part).unwrap() + part.len()..];
+    }
+}
+
+const DOXYGEN: &str = r"/** Closes. */
+void close(int fd);
+/**
+ * @brief Opens *it*, like \c fopen.
+ *
+ * -# first
+ * -# second
+ *
+ * @li one
+ * @li two
+ *
+ * It takes @f$ x^2 @f$ steps.
+ * @code{.py}
+ * f = open(1)  # \c kept
+ * @endcode
+ * @param[in] a The \b a.
+ *
+ * Text after the parameter.
+ * @retval 0 Fine.
+ * @retval 1 Bad.
+ * @pre It is closed.
+ * @note Take care.
+ *
+ * Text after the note.
+ * @par Speed
+ * It is fast.
+ * @todo Finish.
+ * @see @ref close
+ */
+int open_a(int a);
+";
+
+const DOXYGEN_PAGE: &str =
+    "# API\n\n```{c:auto-function} open_a\n```\n\n```{c:auto-function} close\n```\n";
+
+#[test]
+fn doxygen_comment() {
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-clang",
+        "src/a.h",
+        &[("src/a.h", DOXYGEN), ("docs/index.md", DOXYGEN_PAGE)],
+    );
+    project.build();
+    let page = project.page("index.html");
+    let item = item(&page, "c.open_a");
+    let shown = text(item);
+    let code = "f = open(1) # \\c kept";
+    assert!(shown.contains(code), "{shown}");
+    let prose = shown.replace(code, "").replace("\\( x^2 \\)", "");
+    for raw in ['@', '\\', '\u{E000}'] {
+        assert!(!prose.contains(raw), "{raw:?} in {prose}");
+    }
+    in_order(
+        item,
+        &[
+            "<em>it</em>",
+            "<code>fopen</code>",
+            "<ol",
+            "<li",
+            "<li",
+            "</ol>",
+            "<ul",
+            "<li",
+            "<li",
+            "</ul>",
+            "x^2",
+        ],
+    );
+    in_order(&shown, &["Return values", "0 Fine.", "1 Bad."]);
+    for part in [
+        "Precondition It is closed.",
+        "Note Take care.",
+        "Speed It is fast.",
+        "Todo Finish.",
+        "a (in) The a .",
+    ] {
+        assert!(shown.contains(part), "no {part:?} in {shown}");
+    }
+    // Both paragraphs are the body's: no section holds them.
+    for after in ["Text after the parameter.", "Text after the note."] {
+        assert!(item.contains(&format!("<p>{after}</p>")), "{item}");
+        assert!(
+            !shown.contains(&format!("The a . {after}"))
+                && !shown.contains(&format!("Take care. {after}")),
+            "{shown}"
+        );
+    }
+    in_order(item, &["See also", "href=\"#c.close\""]);
+}
+
+#[test]
+fn jsdoc_comment() {
+    let source = r"/** Closes. */
+export function close(): void;
+/**
+ * Opens, like {@code a<b>}.
+ *
+ * @param {string} [name=me] - Who.
+ * @param at - When, see {@link close}.
+ *
+ * Text after the parameter.
+ * @throws {@link close} Never.
+ * @defaultValue 3
+ * @author Me
+ * @todo Finish.
+ * @beta
+ * @example <caption>By name</caption>
+ * open('x');
+ * @see {@link close}
+ */
+export function open(name?: string, at?: number): void;
+";
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-typescript",
+        "src/b.ts",
+        &[
+            ("src/b.ts", source),
+            (
+                "docs/index.md",
+                "# API\n\n```{ts:auto-function} b.open\n```\n\n```{ts:auto-function} b.close\n```\n",
+            ),
+        ],
+    );
+    project.build();
+    let page = project.page("index.html");
+    let item = item(&page, "ts.b.open");
+    let shown = text(item);
+    for raw in ["@", "\\", "\u{E000}", "caption", "beta"] {
+        assert!(!shown.contains(raw), "{raw:?} in {shown}");
+    }
+    assert!(item.contains("<code>a&lt;b&gt;</code>"), "{item}");
+    for part in [
+        "name ( string , optional, default: me ) Who.",
+        "Default: 3",
+        "Todo Finish.",
+    ] {
+        assert!(shown.contains(part), "no {part:?} in {shown}");
+    }
+    // A tag's text runs to the next tag.
+    in_order(
+        item,
+        &[
+            "<strong>at</strong>",
+            "<p>Text after the parameter.</p>",
+            "</dl>",
+        ],
+    );
+    // The example is code, under its caption.
+    in_order(&shown, &["Example", "By name"]);
+    in_order(item, &["By name", "<pre", "open", "</pre>"]);
+    in_order(item, &["Raises", "href=\"#ts.b.close\"", "Never."]);
+    in_order(item, &["See also", "href=\"#ts.b.close\""]);
+}
+
+/// Layouts seen in real headers: a group's comment above, no leading stars, more stars at the end,
+/// code indented under its text, and a group tag after a section with code.
+#[test]
+fn layouts_of_comments() {
+    let source = r"/** \defgroup io Input */
+/**
+    Frees it.
+
+    A second paragraph.
+      * one
+      * two
+
+    Example:
+        @code
+        if (x) {
+            use(x); // #include
+        }
+        @endcode
+
+    \param[inout] x The x.
+    \return Zero.
+    \return Or one.
+    \note ```
+    raw
+    ```
+    \ingroup io
+**/
+int release(int x);
+";
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-clang",
+        "src/a.h",
+        &[
+            ("src/a.h", source),
+            ("docs/index.md", "# API\n\n```{c:auto-group} io\n```\n"),
+        ],
+    );
+    project.build();
+    let page = project.page("index.html");
+    let item = item(&page, "c.release");
+    assert!(item.contains("A second paragraph."), "{item}");
+    in_order(item, &["<ul", "<li>one</li>", "<li>two</li>", "</ul>"]);
+    assert!(
+        item.contains("if (x) {\n    use(x); // #include\n}\n</code>"),
+        "{item}"
+    );
+    let shown = text(item);
+    in_order(&shown, &["x (in, out) The x.", "Zero. Or one."]);
+    for raw in ["@", "\\", "*", "ingroup"] {
+        assert!(!shown.contains(raw), "{raw:?} in {shown}");
+    }
+}
+
+#[test]
+fn private_remarks_hide_only_themselves() {
+    let source = "/**\n * Adds.\n * @privateRemarks Slow.\n * @example ```ts\n * add();\n * ```\n * @group math\n */\nexport function add(): void;\n";
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-typescript",
+        "src/b.ts",
+        &[
+            ("src/b.ts", source),
+            ("docs/index.md", "# API\n\n```{ts:auto-group} math\n```\n"),
+        ],
+    );
+    project.build();
+    let page = project.page("index.html");
+    let shown = text(item(&page, "ts.b.add"));
+    in_order(&shown, &["Adds.", "Example", "add();"]);
+    for hidden in ["Slow", "group", "math"] {
+        assert!(!shown.contains(hidden), "{hidden:?} in {shown}");
+    }
+}
+
+/// Another Markdown parser reads the comments too (on a reStructuredText
+/// page: it has no directives), without the dialect's
+/// markup: the sections and references are not the parser's.
+#[test]
+fn dialects_without_their_parser() {
+    let page = "API\n===\n\n.. c:auto-function:: open_a\n\n.. c:auto-function:: close\n";
+    let project = Project::new(
+        "parser-pulldown-cmark",
+        "apidoc-clang",
+        "src/a.h",
+        &[("src/a.h", DOXYGEN), ("docs/index.rst", page)],
+    );
+    project.build();
+    let page = project.page("index.html");
+    let shown = text(&page);
+    in_order(&shown, &["Return values", "0 Fine.", "1 Bad."]);
+    for part in [
+        "Precondition It is closed.",
+        "Note Take care.",
+        "Todo Finish.",
+        "like \\c fopen",
+    ] {
+        assert!(shown.contains(part), "no {part:?} in {shown}");
+    }
+    in_order(&page, &["See also", "href=\"#c.close\""]);
+}
