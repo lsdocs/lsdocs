@@ -385,3 +385,60 @@ fn dialects_without_their_parser() {
     }
     in_order(&page, &["See also", "href=\"#c.close\""]);
 }
+
+/// Doxygen's internal text is left out, not its item; with `private`, it
+/// is shown.
+#[test]
+fn internal_text_is_left_out() {
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-clang",
+        "src",
+        &[
+            ("docs/index.md", "# A\n\n```{c:auto-function} f\n```\n"),
+            (
+                "src/a.h",
+                "/** Adds.\n * \\internal\n * Slow.\n * \\endinternal\n * \\param x The x. */\nint f(int x);\n",
+            ),
+        ],
+    );
+    project.build();
+    let page = project.page("index.html");
+    let shown = text(item(&page, "c.f"));
+    assert!(
+        shown.contains("Adds.") && shown.contains("The x."),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("Slow.") && !shown.contains("internal"),
+        "{shown}"
+    );
+    project.write(
+        ".config/lsdocs/api/settings.toml",
+        "paths = [\"src\"]\nprivate = true\n",
+    );
+    project.build();
+    let page = project.page("index.html");
+    in_order(item(&page, "c.f"), &["Adds.", "Slow.", "The x."]);
+}
+
+/// A tag mentioned in code does not hide its item.
+#[test]
+fn mentioned_tag_does_not_hide() {
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-typescript",
+        "src/a.ts",
+        &[
+            ("docs/index.md", "# A\n\n```{ts:auto-module} a\n```\n"),
+            (
+                "src/a.ts",
+                "/** Reads `@internal` tags. */\nexport function f(): void {}\n/** Hidden.\n * @internal */\nexport function g(): void {}\n",
+            ),
+        ],
+    );
+    project.build();
+    let page = project.page("index.html");
+    assert!(text(item(&page, "ts.a.f")).contains("Reads @internal tags."));
+    assert!(!page.contains("Hidden."), "{page}");
+}
