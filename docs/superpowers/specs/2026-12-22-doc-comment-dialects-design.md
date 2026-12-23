@@ -9,10 +9,10 @@ a common set of tags, and through plain MyST. What neither knows shows as
 raw text, or worse: an unknown tag is taken into the section before it
 (`@retval 0 Fine.` after `@param a` becomes part of `a`'s description).
 
-Two dialects, `doxygen` and `jsdoc`, each a `doc_style` (its section
-tags) and a `doc_format` (its markup within text, a preset of
-parser-myst). They share their machinery, not their meaning: a tag both
-have may behave differently in each.
+Two dialects, `doxygen` and `jsdoc`, each a `doc_style`. The style reads
+the comment's section tags and asks the parser to read the dialect's markup
+in their text (a preset of parser-myst). The two share their machinery, not
+their meaning: a tag both have may behave differently in each.
 
 ## Today
 
@@ -24,6 +24,8 @@ have may behave differently in each.
   doc comment to the host as a block fragment (`host/parse`) naming it,
   and the host picks the parser that takes it. The parser is **not** told
   the extension: `ParseParams.source` is the page the comment is placed on.
+  reStructuredText's `include :parser:` and MyST's `eval-rst` send their text
+  the same way.
 - apidoc-clang reads some of Doxygen's markup itself, before the split,
   and records it as nodes: `\code`, `\verbatim`, `\c`, `\p`, `\b`, `\e`,
   `\em`, `\a`; and the references `\ref`, `\link`, `#name`.
@@ -47,9 +49,8 @@ Built from a comment of each kind, the output today has these faults:
 - The markup rules are markdown-it rules in parser-myst, so code spans,
   fences, nesting and source positions are the parser's, not a second
   scanner's.
-- C and C++ default to `doxygen` for both settings, TypeScript and
-  JavaScript to `jsdoc`. Any language may choose either, and either may
-  be mixed with another (`doc_style = "doxygen"`, `doc_format = "rst"`).
+- C and C++ default to the style `doxygen`, TypeScript and JavaScript to
+  `jsdoc`. Any language may choose either, with any `doc_format`.
 
 ## Non-goals
 
@@ -76,8 +77,7 @@ Built from a comment of each kind, the output today has these faults:
 
 1. **Split by job (chosen by the user).** Section tags in the framework's
    styles, markup in parser-myst presets, references in the language
-   plugins, which know the domain a name belongs to. It follows the two
-   settings that exist.
+   plugins, which know the domain a name belongs to.
 2. **All in the parser.** The presets read whole comments. The framework
    would have to take parameters, group tags and references back out of
    the parsed nodes.
@@ -86,34 +86,46 @@ Built from a comment of each kind, the output today has these faults:
 
 ## Design
 
-### Telling the parser its format
+### Telling the parser the dialect
 
-`ParseParams` gains an optional field, `extension`: the extension
-`host/parse` was asked for. The host sets it for `host/parse` only; for a
-file, the parser reads it off `source`, as it can today.
+`Fragment` gains an optional field, `syntax`: the name of a dialect the
+text is written in (`"doxygen"`, `"jsdoc"`), beside `context`. A parser
+that knows the name adds the dialect's rules to its own; one that does not
+ignores it. The names are the sender's and the parser's to agree on: the
+protocol lists none.
 
-This is a protocol change, though a small one: by the wire spec's version
-rules a new optional field is a patch (`0.9.1`), and a parser that ignores
-it works as before. A host too old to send it makes the parser read a doc
-comment as the page's format. Without it, one parser plugin
-cannot offer two formats to fragments, whatever they are. The alternative
-needing no protocol change is a parser plugin per dialect (builtins
-`parser-doxygen` and `parser-jsdoc`, from the same crate). Then every
-project documenting C++ or TypeScript must list a second parser, or each
-of its doc comments fails to parse. **For the user to decide;** the rest of
-the design is the same either way.
+The framework sends every doc comment as a fragment already, by the way
+`include :parser:` uses, and the host passes a fragment on as it is. So the
+host needs no change but the newer protocol crate. It is an optional field:
+a patch version (`0.9.1`) by the wire spec's rules.
+
+Set aside:
+
+- A field on `ParseParams` naming the format: `syntax` is taken there (the
+  directives and roles plugins declare), and the host would have to fill it.
+- A file extension per dialect (`doc_format = "doxygen"`): the parser is not
+  told the extension, `*.doxygen` files would become pages, and a project
+  whose Markdown parser is not parser-myst would have every comment fail to
+  parse. With `syntax` they are read as plain Markdown.
+- A parser plugin per dialect: every C++ or TypeScript project would list
+  one more.
+
+The style gives the name, so there is one setting: `doc_style = "doxygen"`
+is Doxygen's section tags and Doxygen's markup. `doc_format` stays what it
+is, the extension that picks the parser (`md` by default). (My call.)
+
+`include` could take a dialect the same way later; nothing here needs it.
 
 ### parser-myst
 
-It takes two more extensions, `doxygen` and `jsdoc`, and chooses its rules
-by `extension` (else by `source`'s). Both presets are MyST (directives,
+It chooses a preset by the fragment's `syntax`. Both presets are MyST (directives,
 roles, tables, `eval-rst` work in doc comments, as now) plus the rules
-below. One module holds what they share: reading a command (`\name`, or `@name`
-not inside a word, so `me@example.com` is text) or an inline tag
+below. One module holds what they share: reading a command (`\name`, or
+`@name` not inside a word, so `me@example.com` is text) or an inline tag
 (`{@name ...}`, its braces balanced), with the end of its argument. The
 rules come before markdown-it's own backslash escape, which would take the
-`\` of any command. Each preset is then a table
-of commands over it. (My call.)
+`\` of any command. Each preset is then a table of commands over it.
+(My call.)
 
 **`doxygen`:**
 
@@ -234,35 +246,29 @@ came from, and the positions follow from those. (My call.)
 
 - **apidoc-clang** stops reading markup and keeps the references (`\ref`,
   `\link`, `#name`), which need its domains. It still skips code
-  (`\code`, `\verbatim`, fences), where `#include` is no reference. Defaults: `doxygen`,
-  `doxygen`.
-- **apidoc-typescript** keeps `{@link}` and its variants. Defaults:
-  `jsdoc`, `jsdoc`.
+  (`\code`, `\verbatim`, fences), where `#include` is no reference. Its
+  default style is `doxygen`.
+- **apidoc-typescript** keeps `{@link}` and its variants. Its default style
+  is `jsdoc`.
 - Python and Rust change nothing; both dialects are open to them.
 
-One thing is lost: Doxygen's markup (`\c`, `\e`, `\code`) in a C++ project
-with `doc_format = "rst"` or `"md"`, where apidoc-clang reads it today
-whatever the format. The format is what says which markup is read, so such
-a project writes that format's own; references and section tags keep
-working. (My call.)
+One thing is lost: with a parser that does not know the dialect (parser-rst,
+parser-pulldown-cmark), Doxygen's markup (`\c`, `\e`, `\code`) is no longer
+read, where apidoc-clang reads it today whatever the parser. References and
+section tags keep working, and such a project writes the format's own
+markup. Those parsers could learn the dialects later. (My call.)
 
 ### Failures
 
-- Files named `*.doxygen` or `*.jsdoc` in the source directory become
-  pages in that format, as any extension a parser takes.
-- `doc_format = "doxygen"` with no parser taking it is reported as today
-  ("no parser takes `.doxygen` files"), once per comment. The framework
-  reports it once per format instead, saying to add `parser-myst`, as this
-  is now what a project using only another Markdown parser meets by
-  default.
 - An unclosed `\code`, `\f$` or `{@code` is left as text, except `\code`
   and `\verbatim`, which run to the end of the piece, as today.
 
 ## Testing
 
+- lsdocs: a fragment's `syntax` reaches the parser.
 - parser-myst: each row of the two tables, its closers missing, inside a
   code span and a fence, in a list, and with the source positions; that
-  `md` is unchanged; that no rule is quadratic on repeated unclosed
+  text without a `syntax` is unchanged; that no rule is quadratic on repeated unclosed
   openers (as `math.rs` guards against).
 - lsdocs-apidoc: each tag of each style, and each difference in the table
   above.
@@ -273,9 +279,10 @@ working. (My call.)
 
 One tier of PRs at a time, each after the one before merges:
 
-1. lsdocs-protocol (`extension`, with the wire spec, schema and fixtures).
-2. lsdocs-plugin-sdk (its `host/parse` test harness passes it on).
-3. lsdocs (the host sends it), lsdocs-markdown (the presets).
+1. lsdocs-protocol (`Fragment.syntax`, with the wire spec, schema and
+   fixtures).
+2. lsdocs-plugin-sdk (the newer protocol crate).
+3. lsdocs (the same), lsdocs-markdown (the presets), lsdocs-rst (the same).
 4. lsdocs-apidoc (styles, rendering).
 5. lsdocs-apidoc-clang, lsdocs-apidoc-typescript (defaults, markup out).
 6. lsdocs (update, end-to-end test), then lsdocs.github.io.
