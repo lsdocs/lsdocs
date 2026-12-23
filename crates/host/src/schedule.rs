@@ -823,12 +823,17 @@ impl<'a> Run<'a> {
         }
         let key = (self.rank[&h], self.docs[d].key);
         self.gather(h, Some(&source), key, result.entries);
-        let writes_links = self
-            .graph
-            .decl(h)
-            .writes
-            .iter()
-            .any(|d| matches!(d, Data::Node(k) if k == "link" || k == "*"));
+        let writes = |kinds: &[&str]| {
+            self.graph
+                .decl(h)
+                .writes
+                .iter()
+                .any(|d| matches!(d, Data::Node(k) if k == "*" || kinds.contains(&k.as_str())))
+        };
+        let writes_links = writes(&["link"]);
+        if writes(&["section", "heading"]) {
+            normalize::new_ids(&mut document);
+        }
         if writes_links {
             let sources = self.link_sources(hi);
             normalize::link_targets(&mut document, &sources);

@@ -5,6 +5,7 @@
 //!   an id if the parser did not set one: a slug of its title, made unique
 //!   within the document. Explicit ids are reserved first, so generated ids
 //!   never take them; an explicit id used twice is a `duplicate-id` warning.
+//!   Those a transformer adds get one too, after it ran ([`new_ids`]).
 //! - Every link without a `target` whose URL is a relative path to a parsed
 //!   document, or a bare `#fragment`, gets a [`LinkTarget`]. Links a
 //!   transformer adds get one too, after its apply pass ([`link_targets`]).
@@ -99,6 +100,14 @@ fn explicit_id(node: &Node) -> Option<&str> {
 fn assign_ids(doc: &mut Document, diagnostics: &mut Vec<Diagnostic>) {
     let mut used = HashSet::new();
     check_ids(&doc.children, None, &doc.source, &mut used, diagnostics);
+    generate_ids(&mut doc.children, false, &mut used);
+}
+
+/// Gives the sections and headings of `doc` without an id one, unique among
+/// those the document has, which stay: for what a hook added.
+pub(crate) fn new_ids(doc: &mut Document) {
+    let mut used = HashSet::new();
+    check_ids(&doc.children, None, &doc.source, &mut used, &mut Vec::new());
     generate_ids(&mut doc.children, false, &mut used);
 }
 
@@ -299,6 +308,35 @@ mod tests {
             children,
             ..Section::default()
         })
+    }
+
+    #[test]
+    fn new_sections_do_not_take_or_change_ids() {
+        use lsdocs_plugin_sdk::doctree::Custom;
+        let placed = Node::Custom(Custom {
+            kind: "x".into(),
+            children: vec![
+                section(None, vec![heading("Examples", None)]),
+                section(None, vec![heading("Examples", None)]),
+            ],
+            ..Custom::default()
+        });
+        let mut doc = Document::new("a.md");
+        doc.children = vec![
+            placed,
+            section(Some("examples"), vec![heading("Examples", None)]),
+        ];
+        new_ids(&mut doc);
+        let found = |doc: &Document| {
+            let mut out = Vec::new();
+            ids(&doc.children, &mut out);
+            out.retain(|id| id.starts_with("s:"));
+            out
+        };
+        assert_eq!(found(&doc), ["s:examples-1", "s:examples-2", "s:examples"]);
+        let before = doc.clone();
+        new_ids(&mut doc);
+        assert_eq!(doc, before);
     }
 
     fn ids(nodes: &[Node], out: &mut Vec<String>) {
