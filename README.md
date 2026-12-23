@@ -25,10 +25,10 @@ restarts the plugins and rebuilds, `d` switches debug output on and off,
 
 `lsdocs lint [PATHS]...` lists the project's lint findings and parser
 problems, those in doc comments included, at their own severity (not
-broken links or other build problems); it runs the build up to rendering and writes no output.
-`--fix` applies the safe fixes, `--format json` prints JSON, and it
-exits with 1 when something at `--level` (default `warning`) or above
-is listed, 2 when the build fails.
+broken links or other build problems); it runs the build up to rendering
+and writes no output. `--fix` applies the safe fixes, `--format json`
+prints JSON, and it exits with 1 when something at `--level` (default
+`warning`) or above is listed, 2 when the build fails.
 
 `lsdocs lsp` is a language server (LSP 3.17 over stdio) for editors: for
 the project (the nearest `lsdocs.toml`) of each open document, it shows

@@ -13,7 +13,8 @@ pub(crate) enum StashRoot {
     Kept(PathBuf),
     /// Empty at first and this session's only: a plugin finds nothing of
     /// an earlier build in it, and the kept stashes, which cached results
-    /// name files in, stay as they are. Deleted when dropped.
+    /// name files in, stay as they are. Deleted when dropped (a killed run leaves it to the
+    /// system).
     Own(PathBuf),
 }
 
