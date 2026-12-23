@@ -17,8 +17,9 @@ nothing says when a new item is missing from it.
   its language writes tags, or by a pattern in the settings.
 - `<domain>:auto-group:: name` places a group's items.
 - A module or class can lay out its own members by group, in its own doc
-  comment, under headings the author writes (not in Rust: see The
-  directive).
+  comment, under headings the author writes, in every language.
+- A doc comment is read by its markup's parser and nothing else: a
+  heading in it is a heading, a directive a directive.
 - The same item may be shown in several places; links to it always go to
   the same, predictable one.
 - Group tags are never shown as text.
@@ -37,8 +38,9 @@ nothing says when a new item is missing from it.
 ## Anti-goals
 
 - Templates. How a group looks is the page's business.
-- A tag no reader of the source can make sense of, or one that shows up
-  in the language's own documentation tools (docs.rs above all).
+- Imitating another documentation tool's output. The API pages lsdocs
+  builds stand in for docs.rs and the like; from rustdoc it takes the
+  items and the links between them, not how its pages look.
 - Headings the author did not write.
 - A language's convention as a limit: conventions are defaults.
 
@@ -57,6 +59,42 @@ How an item gets its group:
 Chosen by the user: A, with C's patterns for items that have no tag, as
 sphinx-immaterial's Python API extension has a field and default groups.
 
+## Doc comments are read by their parser
+
+Laying out a module in its doc comment needs headings and directives
+there to work as they do on a page. Today they do not:
+
+- In every language, a heading in a doc comment makes a section without
+  an id, at its own level (an `h1` below the page's `h1`).
+- In every language, a member placed by its module's doc comment is shown
+  only in the member list, with an "already placed" warning (see The
+  directive for what replaces this).
+- In Rust, headings are cut out of the text before it is parsed: known
+  ones (`# Examples`, `# Arguments`) move to fixed places, others become
+  bold paragraphs. Every code fence becomes a code block, so a directive
+  written as one is shown as code.
+
+Instead:
+
+- **Headings are sections of the page.** A doc comment's headings nest
+  below the heading its auto directive is under, keeping their order of
+  levels among themselves, and get ids as a page's sections do, unique on
+  the page. They are in the page's table of contents, and links reach
+  them. This holds for every language and markup, at every placement.
+- **Rust doc comments go to their parser whole.** apidoc-rust leaves
+  headings and fences as written. It still turns intra-doc links into
+  references, which no Markdown parser knows.
+- **The `headings` style is removed**, and Rust's default `doc_style` is
+  `plain`. `# Examples` and `# Arguments` are headings with text below,
+  where the author put them. (My call: with the style kept, a heading
+  would be something else depending on its words.)
+- **Rust code samples.** Once the parser has made a code block, one with
+  no language, or only the words Rust's documentation tests use
+  (`no_run`, `should_panic`, `ignore`, ...), is `rust`, and its hidden
+  lines (`# use dr::to_px;`) are left out. (My call: `cargo test` gives
+  these their meaning, so authors write them whatever builds the pages,
+  and they are not meant to be read.)
+
 ## Tags
 
 The doc comment's style (`doc_style`, per path as today) decides how a
@@ -64,10 +102,8 @@ tag is written:
 
 | Style | Tag |
 |---|---|
-| `sphinx`, `google`, `numpy` | `:group: helpers`, alone on an unindented line |
+| `plain`, `sphinx`, `google`, `numpy` | `:group: helpers`, alone on an unindented line |
 | `tags` | `@group helpers` or `\group helpers`; `@ingroup a b` or `\ingroup a b` |
-| `headings` | `<!-- group: helpers -->`, alone on a line |
-| `plain` | none: the style reads nothing |
 
 - A tag names one group: the rest of its line, trimmed. Names may hold
   spaces and are case-sensitive. `ingroup` is the exception: it is
@@ -142,13 +178,6 @@ holds for a member placed by `auto-group` or by any other auto directive.
 (My call: the user described it for groups; one rule for both is simpler
 to explain.)
 
-**Rust lays out by group on pages only.** (Proposed; for the user to
-confirm.) A directive in a Rust doc comment would be visible on docs.rs,
-which the anti-goals rule out for tags, and apidoc-rust reads code fences
-and `#` headings in doc comments as rustdoc does, not as page content.
-Rust items are tagged, matched by patterns and placed on pages like any
-other.
-
 ```python
 """Draw shapes.
 
@@ -212,6 +241,10 @@ its item: it is a target only at the item's own.
   page sorts first.
 - No duplicate ids, with an item shown twice on one page.
 - No tag in any output, in all four languages.
+- The example under The directive, written in each of the four languages,
+  gives the same page: `to_px` once, below a "Helpers" section one level
+  under the page's heading, linked from the table of contents, without a
+  warning.
 
 ## Left to the builder
 
@@ -219,11 +252,15 @@ its item: it is a target only at the item's own.
   needs them; so does whatever decides targets).
 - How `place` learns which showing is the target.
 - The pattern matcher, and whether it needs a dependency.
-- How the Rust tag is read: from the comment's text, before the markup
-  parser sees it.
-- Whether a language plugin must change at all: apidoc-clang and
-  apidoc-typescript pass these tags through as text today.
-- The order of the PRs. lsdocs-apidoc comes first; then the language
+- Where section levels and ids are set for what a doc comment brings, and
+  how the ids stay unique with other pieces of the page.
+- How a language plugin adjusts a code block the parser made (Rust's
+  samples).
+- Which language plugins must change: apidoc-rust does; apidoc-clang and
+  apidoc-typescript pass tags through as text today.
+- The order of the PRs. Reading doc comments by their parser stands on
+  its own and comes first, groups after it. In each, lsdocs-apidoc comes
+  first; then the language
   plugins' and lsdocs' bumps with end-to-end tests, then the docs
   (lsdocs.github.io, "API documentation"). The clang sample's site is a
   good one to rewrite with groups.
