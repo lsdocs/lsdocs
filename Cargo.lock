@@ -1063,7 +1063,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#e991ea2c9fdb78bae56f31f202af53d65535d783"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#c46072c8a9b5f00765705914e13982a4eef33cc7"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1118,7 +1118,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-typescript"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#0405cf4095d2cea10fe1e6b4edb527aa8786b853"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#5c0825bce40f6e64e766ac5d8229256bd1859e90"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
