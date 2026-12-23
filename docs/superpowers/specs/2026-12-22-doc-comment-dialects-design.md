@@ -241,9 +241,9 @@ code (there, as written).
 
 **Source positions.** The framework finds a section's text in the comment
 again to place problems found in it (`docstring::locate`), which needs its
-lines to be consecutive. Body text on both sides of a section is not. So
-each style returns, with each piece of text, the ranges of the comment it
-came from, and the positions follow from those. (My call.)
+lines to be consecutive. Only body text can now have sections between its
+lines, so the styles also return the body as its consecutive parts, each
+located on its own. (My call.)
 
 ### Language plugins
 
@@ -282,12 +282,13 @@ markup. Those parsers could learn the dialects later. (My call.)
 
 One tier of PRs at a time, each after the one before merges:
 
-1. lsdocs-protocol (`Fragment.dialect_preset`, with the wire spec, schema and
-   fixtures).
+1. lsdocs-protocol (`Fragment.dialect_preset`, with the wire spec, schema
+   and fixtures).
 2. lsdocs-plugin-sdk (the newer protocol crate).
-3. lsdocs (the same), lsdocs-markdown (the presets), lsdocs-rst (the same).
-4. lsdocs-apidoc (styles, rendering).
+3. lsdocs-markdown (the presets), lsdocs-rst (the newer protocol crate).
+4. lsdocs-apidoc (styles, rendering); its tests build with both parsers.
 5. lsdocs-apidoc-clang, lsdocs-apidoc-typescript (defaults, markup out).
-6. lsdocs (update, end-to-end test), then lsdocs.github.io.
+6. lsdocs (update, end-to-end tests).
+7. lsdocs.github.io.
 
 `tags` goes in tier 4, which breaks a project naming it in its settings.
