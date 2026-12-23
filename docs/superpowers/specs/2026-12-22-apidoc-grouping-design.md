@@ -267,3 +267,23 @@ its item: it is a target only at the item's own.
   plugins' and lsdocs' bumps with end-to-end tests, then the docs
   (lsdocs.github.io, "API documentation"). The clang sample's site is a
   good one to rewrite with groups.
+
+## As built
+
+Where the result differs from the text above, or adds to it:
+
+- Two fields of `Item` in lsdocs-apidoc, `deprecated` and `sections`, hold
+  what an extractor knows besides the doc comment: Rust's `#[deprecated]`
+  note, and the lists of trait implementations and implementors. They are
+  shown under bold titles or as an admonition, not as headings: the words
+  are the plugin's, not the author's.
+- The macros of a C or C++ header are placed before its other items, not in
+  source order.
+- In Rust doc comments, directives are best written with colons (`:::`).
+  rustdoc takes a backtick fence for code: it warns about the `{name}` and
+  does not read the links inside.
+- An id a doc comment's author wrote that repeats on a page is a warning. It
+  is not renamed, as the author may link to it.
+- Known gaps: a tag after a code fence opened on a list item's own line is
+  not read, and a tag on a second overload is ignored when the first one has
+  a doc comment.
