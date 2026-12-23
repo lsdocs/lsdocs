@@ -227,6 +227,91 @@ fn rust_module_lays_out_a_group() {
     check_layout(&project, "rs.shapes.to_px", "rs.shapes.draw");
 }
 
+/// Checks that the group `helpers` shows the overloaded `item`, whose tag
+/// is in the comment of an overload that is not shown.
+fn check_overload(project: &Project, item: &str) {
+    project.build();
+    let page = project.page("index.html");
+    assert!(ids(&page).contains(&item), "{page}");
+    assert!(page.contains("Of a number."), "{page}");
+    assert!(!page.contains("Of a string."), "{page}");
+}
+
+#[test]
+fn python_overload_tags_its_function() {
+    let project = Project::python(
+        "from typing import overload\n\n\n@overload\ndef to_px(mm: str) -> int:\n    \"\"\"Of a string.\n\n    :group: helpers\n    \"\"\"\n\n\ndef to_px(mm):\n    \"\"\"Of a number.\"\"\"\n",
+        &[("docs/index.md", "```{py:auto-group} helpers\n```\n")],
+    );
+    check_overload(&project, "py.shapes.to_px");
+}
+
+#[test]
+fn typescript_overload_tags_its_function() {
+    let project = Project::new(
+        "apidoc-typescript",
+        &[
+            (
+                "src/shapes.ts",
+                "/** Of a number. */\nexport function toPx(mm: number): number;\n/**\n * Of a string.\n * @group helpers\n */\nexport function toPx(mm: string): number;\n",
+            ),
+            ("docs/index.md", "```{ts:auto-group} helpers\n```\n"),
+        ],
+    );
+    project.settings("paths = [\"src/shapes.ts\"]\n");
+    check_overload(&project, "ts.shapes.toPx");
+}
+
+#[test]
+fn cpp_overload_tags_its_function() {
+    let project = Project::new(
+        "apidoc-clang",
+        &[
+            (
+                "include/shapes.hpp",
+                "#pragma once\n\n/** Of a number. */\nint to_px(int mm);\n\n/**\n * Of a string.\n * \\ingroup helpers\n */\nint to_px(const char *mm);\n",
+            ),
+            ("docs/index.md", "```{cpp:auto-group} helpers\n```\n"),
+        ],
+    );
+    project.settings("paths = [\"include/shapes.hpp\"]\n");
+    check_overload(&project, "cpp.to_px");
+}
+
+#[cfg(feature = "sphinx-addons")]
+#[test]
+fn rust_code_in_a_grouped_functions_comment() {
+    let project = Project::new(
+        "apidoc-rust",
+        &[
+            (
+                "crate/Cargo.toml",
+                "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            (
+                "crate/src/lib.rs",
+                "//! Shapes.\n\n/// Draw it.\n///\n/// - ```text\n///   as written\n///   ```\n///\n/// See [`draw`].\n///\n/// ```{code-block}\n/// # hidden_one();\n/// shown_one();\n/// ```\n///\n/// ```ignore (needs a screen)\n/// # hidden_two();\n/// shown_two();\n/// ```\n///\n/// :group: helpers\npub fn draw() {}\n",
+            ),
+            ("docs/index.md", "```{rs:auto-group} helpers\n```\n"),
+        ],
+    );
+    project.settings("crates = [\"crate\"]\n");
+    // For `code-block`.
+    let mut config = std::fs::read_to_string(project.0.join("lsdocs.toml")).unwrap();
+    config.push_str("[[plugins]]\nname = \"sphinx\"\nbuiltin = \"sphinx-addons\"\n");
+    project.write("lsdocs.toml", &config);
+    project.build();
+    let page = project.page("index.html");
+    // The comment is read to its end: the tag, and the link before it.
+    assert!(ids(&page).contains(&"rs.shapes.draw"), "{page}");
+    assert!(page.contains("href=\"#rs.shapes.draw\""), "{page}");
+    assert!(
+        page.contains("shown_one") && page.contains("shown_two"),
+        "{page}"
+    );
+    assert!(!page.contains("hidden_"), "{page}");
+}
+
 const SHAPES: &str = "\"\"\"Draw shapes.\"\"\"\n\n\ndef to_px(mm):\n    \"\"\"Convert to pixels.\n\n    :group: helpers\n    \"\"\"\n\n\ndef draw():\n    \"\"\"Draw it.\"\"\"\n";
 
 #[test]
