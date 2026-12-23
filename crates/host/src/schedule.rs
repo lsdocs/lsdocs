@@ -806,10 +806,23 @@ impl<'a> Run<'a> {
         let hi = self.templates[self.docs[d].template].hooks[p];
         let h = self.doc_hooks[hi];
         let source = document.source.clone();
+        let writes = |kinds: &[&str]| {
+            self.graph
+                .decl(h)
+                .writes
+                .iter()
+                .any(|d| matches!(d, Data::Node(k) if k == "*" || kinds.contains(&k.as_str())))
+        };
+        let (writes_sections, writes_links) = (writes(&["section", "heading"]), writes(&["link"]));
+        let mut duplicates = Vec::new();
         // No `document` means the tree is unchanged (a hook that only
         // inspects).
         if let Some(mut changed) = result.document {
             changed.source = source.clone();
+            if writes_sections {
+                let known = normalize::duplicate_ids(&document);
+                duplicates = normalize::new_ids(&mut changed, &known);
+            }
             document = changed;
         }
         if let Some(patch) = result.metadata {
@@ -823,17 +836,6 @@ impl<'a> Run<'a> {
         }
         let key = (self.rank[&h], self.docs[d].key);
         self.gather(h, Some(&source), key, result.entries);
-        let writes = |kinds: &[&str]| {
-            self.graph
-                .decl(h)
-                .writes
-                .iter()
-                .any(|d| matches!(d, Data::Node(k) if k == "*" || kinds.contains(&k.as_str())))
-        };
-        let writes_links = writes(&["link"]);
-        if writes(&["section", "heading"]) {
-            normalize::new_ids(&mut document);
-        }
         if writes_links {
             let sources = self.link_sources(hi);
             normalize::link_targets(&mut document, &sources);
@@ -845,6 +847,7 @@ impl<'a> Run<'a> {
                 diag.source.get_or_insert_with(|| source.clone());
                 diag
             })
+            .chain(duplicates)
             .collect();
         if !diagnostics.is_empty() {
             self.diagnostics

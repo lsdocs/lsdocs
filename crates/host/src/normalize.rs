@@ -104,11 +104,35 @@ fn assign_ids(doc: &mut Document, diagnostics: &mut Vec<Diagnostic>) {
 }
 
 /// Gives the sections and headings of `doc` without an id one, unique among
-/// those the document has, which stay: for what a hook added.
-pub(crate) fn new_ids(doc: &mut Document) {
+/// those the document has, which stay: for what a hook added. Returns a
+/// `duplicate-id` warning for each explicit id used twice but not among
+/// `known`, the [`duplicate_ids`] from before the hook.
+pub(crate) fn new_ids(doc: &mut Document, known: &[Diagnostic]) -> Vec<Diagnostic> {
     let mut used = HashSet::new();
-    check_ids(&doc.children, None, &doc.source, &mut used, &mut Vec::new());
+    let mut diagnostics = Vec::new();
+    check_ids(
+        &doc.children,
+        None,
+        &doc.source,
+        &mut used,
+        &mut diagnostics,
+    );
     generate_ids(&mut doc.children, false, &mut used);
+    diagnostics.retain(|d| !known.iter().any(|k| k.message == d.message));
+    diagnostics
+}
+
+/// A `duplicate-id` warning for each explicit id in `doc` seen before.
+pub(crate) fn duplicate_ids(doc: &Document) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    check_ids(
+        &doc.children,
+        None,
+        &doc.source,
+        &mut HashSet::new(),
+        &mut diagnostics,
+    );
+    diagnostics
 }
 
 /// Notes the explicit ids in `nodes` (depth first) in `used`, warning about
@@ -326,7 +350,7 @@ mod tests {
             placed,
             section(Some("examples"), vec![heading("Examples", None)]),
         ];
-        new_ids(&mut doc);
+        assert!(new_ids(&mut doc, &[]).is_empty());
         let found = |doc: &Document| {
             let mut out = Vec::new();
             ids(&doc.children, &mut out);
@@ -335,7 +359,7 @@ mod tests {
         };
         assert_eq!(found(&doc), ["s:examples-1", "s:examples-2", "s:examples"]);
         let before = doc.clone();
-        new_ids(&mut doc);
+        assert!(new_ids(&mut doc, &[]).is_empty());
         assert_eq!(doc, before);
     }
 

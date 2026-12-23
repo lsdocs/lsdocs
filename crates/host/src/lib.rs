@@ -2348,6 +2348,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Appends two sections titled "New", one with the id `written`.
+    struct AddSections;
+
+    impl lsdocs_plugin_sdk::RewriteDocument for AddSections {
+        async fn run(
+            &self,
+            doc: &mut lsdocs_plugin_sdk::doctree::Document,
+            _: &mut lsdocs_plugin_sdk::DocumentOutput<lsdocs_plugin_sdk::Rewrite>,
+            _: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<()> {
+            use lsdocs_plugin_sdk::doctree::{Heading, Node, Section, text};
+            for id in [None, Some("written".to_owned())] {
+                doc.children.push(Node::Section(Section {
+                    id,
+                    children: vec![Node::Heading(Heading {
+                        level: 1,
+                        children: vec![text("New")],
+                        ..Heading::default()
+                    })],
+                    ..Section::default()
+                }));
+            }
+            Ok(())
+        }
+    }
+
+    /// Two hooks adding sections: one writing every node kind, one
+    /// sections by name.
+    fn adds_sections() -> lsdocs_plugin_sdk::Plugin {
+        use lsdocs_plugin_sdk::{Hook, Kind, protocol::Stage};
+        lsdocs_plugin_sdk::Plugin::new("adds", "0")
+            .hook(
+                Hook::document("all", Stage::Draft).writes_all_nodes(),
+                AddSections,
+            )
+            .hook(
+                Hook::document("named", Stage::Edit).writes_nodes([Kind::Section]),
+                AddSections,
+            )
+    }
+
+    #[tokio::test]
+    async fn sections_hooks_add_get_ids() {
+        use lsdocs_plugin_sdk::doctree::Node;
+        let root = txt_project("hook-ids");
+        let builtins = Builtins::new()
+            .with("txt", files::txt)
+            .with("adds", adds_sections);
+        let mut session = Session::start(config_of(&["txt", "adds"]), &root, &builtins, &NO_OUTPUT)
+            .await
+            .unwrap();
+        let report = session.build().await.unwrap();
+        for tree in &report.trees {
+            let ids: Vec<_> = tree
+                .children
+                .iter()
+                .filter_map(|n| match n {
+                    Node::Section(s) => s.id.as_deref(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids, ["new", "written", "new-1", "written"]);
+            // The second hook's `written` is a duplicate, reported once.
+            let found: Vec<_> = report
+                .diagnostics
+                .iter()
+                .filter(|d| d.source.as_deref() == Some(tree.source.as_str()))
+                .map(|d| (d.code.as_deref(), d.message.as_str()))
+                .collect();
+            assert_eq!(
+                found,
+                [(
+                    Some("duplicate-id"),
+                    "id `written` is used more than once in this document"
+                )]
+            );
+        }
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn declares() -> lsdocs_plugin_sdk::Plugin {
         use lsdocs_plugin_sdk::protocol::{Defines, Definition, DirectiveSyntax};
         lsdocs_plugin_sdk::Plugin::new("declares", "0").defines(|_| Defines {
