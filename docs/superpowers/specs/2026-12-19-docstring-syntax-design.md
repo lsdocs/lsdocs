@@ -491,3 +491,25 @@ README and settings table say a Google or NumPy project sets
   API pages (hand-written pages with auto directives).
 - Docs: the framework's crate docs and README (the "One page per module"
   limitation and the "page per item" TODO go).
+
+## As built
+
+Where the implementation differs from the design above:
+
+- **Doc comments are placed in `draft`, not `edit`.** A document hook
+  `place` (`draft`, 500) expands the domains' directives, doc comments
+  included; `apply` (`edit`, 300) only resolves roles. Every plugin's
+  later hooks so read a doc comment as if written on the page: extras
+  expands tab sets and buttons at `draft` 600, and sphinx-addons collects
+  at 700 and generates `genindex.md` at 800, as a late page.
+- **Directives inside doc comments are expanded and indexed.** `generate`
+  parses each placed doc comment and keeps the result in the index for
+  `place`.
+- **An auto directive places members** unless it has `:no-members:`.
+- **The organization's API sites** (lsdocs-doctree, lsdocs-plugin-sdk,
+  lsdocs-protocol, lsdocs-rst, lsdocs-apidoc-clang) have hand-written
+  pages; the plan has no task for them.
+
+Left for later: the doc-style directive (lsdocs-apidoc#44), warnings in
+doc comments that point into the source file (lsdocs-apidoc#46), and
+re-exports in apidoc-python (lsdocs-apidoc-python#13).
