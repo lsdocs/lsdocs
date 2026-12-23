@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#f6422a20f77fda28dd54c198f53bdb83fbce37d5"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#fb2714b6909158769d8e3c0836c54282f304a20b"
 dependencies = [
  "serde",
 ]
@@ -1077,7 +1077,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#f6422a20f77fda28dd54c198f53bdb83fbce37d5"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#fb2714b6909158769d8e3c0836c54282f304a20b"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -1175,7 +1175,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-extras-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-extras?branch=main#4afc5b3706f213bacb1d985a5dea16d5d5e0c71c"
+source = "git+https://github.com/lsdocs/lsdocs-extras?branch=main#6df005f6b9f0cbbc8ab83b4a8e535d0bb31d501c"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde_json",
@@ -1350,7 +1350,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-sphinx-addons"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#233dfbdd2dadac277753ada0fb05123e51d103d8"
+source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#3088abd1dd1f31af4981301064ab36000d32d00f"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-rst",
