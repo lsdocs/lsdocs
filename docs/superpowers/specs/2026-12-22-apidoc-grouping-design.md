@@ -34,6 +34,8 @@ nothing says when a new item is missing from it.
 - Summary tables and generated pages (later designs, on top of groups).
 - Links to a group itself, or a role for one.
 - Completing group names in the editor.
+- A button that shows a code sample's hidden lines, as mdBook has.
+  (Later: until then they are left out of the page.)
 
 ## Anti-goals
 
@@ -156,8 +158,9 @@ In both:
 
 - Items are placed in the order they were extracted (source order within
   a file), each as its own auto directive would place it.
-- An item is left out where an item it is inside of is placed by the same
-  directive with its members: the class already shows the method.
+- An item is left out where the same directive already shows it, inside
+  an item it places with its members: the class already shows the method.
+  A submodule is not left out, since its module does not show it.
 - A construct with no auto directive (a C or C++ header) is never placed
   by a group: a page has no other way to place one. Patterns pass over
   it, and a tag on one (`\ingroup` in an `@file` comment) is a warning
