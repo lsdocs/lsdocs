@@ -547,7 +547,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#fb2714b6909158769d8e3c0836c54282f304a20b"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#524c3d8a49c71c7ea721a2847a2f069daf491306"
 dependencies = [
  "serde",
 ]
@@ -1063,7 +1063,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#0885b0c89ccf1e510bf4c6aa11a81795e24a1442"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#50fd3659f53a175e156dca2a3419808bc2e45727"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1077,7 +1077,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#fb2714b6909158769d8e3c0836c54282f304a20b"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#524c3d8a49c71c7ea721a2847a2f069daf491306"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -1090,7 +1090,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-python"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#399bc0787eef3b828ccfe5ec38136b58ffdacec6"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#ffd2ecd7f02f72361edd1882573ee01a6628912d"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1105,7 +1105,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-rust"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#a8a1235b0d1520d9ba271242194cc87ab2ea1b83"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#989fc4ce19cf1b4230eaef003270b9c32a55611b"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1118,7 +1118,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-typescript"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#b1954fa1cd1786011a1bdb5f8af376cb216dfc96"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#dd09ab7299a623f2fe57857d6c76fd9392fbf4da"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1134,7 +1134,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-config"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#0c87d859831ef4df7d0ff3bb57af28e67232dff5"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#7613e6aae021166e92f55bb84d6ee2004f736312"
 dependencies = [
  "serde",
  "serde_json",
@@ -1144,7 +1144,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-doctree"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#0e7bf38823b7aea52b7b326d272e6671356dea95"
+source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#f4deb18225b6d0099bd9015ef25b8b2cfb11dafa"
 dependencies = [
  "serde",
  "serde_json",
@@ -1258,7 +1258,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#181f56c72697c6077e79ad2c503370d1f7286ba7"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#12f055082820fc4b3f425bbb49e1446779bae031"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -1272,7 +1272,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#181f56c72697c6077e79ad2c503370d1f7286ba7"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#12f055082820fc4b3f425bbb49e1446779bae031"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1282,7 +1282,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#0c87d859831ef4df7d0ff3bb57af28e67232dff5"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#7613e6aae021166e92f55bb84d6ee2004f736312"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -1307,7 +1307,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#181f56c72697c6077e79ad2c503370d1f7286ba7"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#12f055082820fc4b3f425bbb49e1446779bae031"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1392,7 +1392,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-transform-toc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-transform-toc?branch=main#f2c1392fc57bf108a91d7fe5713f004072b1452e"
+source = "git+https://github.com/lsdocs/lsdocs-transform-toc?branch=main#68be446edc4faf05d81a8d2d5a6948f4ba92489f"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde_json",
@@ -2158,7 +2158,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.101.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2511,7 +2511,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2881,7 +2881,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
