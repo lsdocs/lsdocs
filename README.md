@@ -24,8 +24,8 @@ restarts the plugins and rebuilds, `d` switches debug output on and off,
 `h` lists the keys, and `q` quits.
 
 `lsdocs lint [PATHS]...` lists the project's lint findings and parser
-problems at their own severity (not broken links or other build
-problems); it runs the build up to rendering and writes no output.
+problems, those in doc comments included, at their own severity (not
+broken links or other build problems); it runs the build up to rendering and writes no output.
 `--fix` applies the safe fixes, `--format json` prints JSON, and it
 exits with 1 when something at `--level` (default `warning`) or above
 is listed, 2 when the build fails.

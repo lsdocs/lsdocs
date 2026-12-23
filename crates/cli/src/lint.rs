@@ -197,7 +197,7 @@ pub(crate) fn reported(report: &BuildReport) -> Vec<&Diagnostic> {
         .chain(
             report.diagnostics[parsed.len()..]
                 .iter()
-                .filter(|d| d.lint || is_unhandled(d)),
+                .filter(|d| d.lint || is_unhandled(d) || in_doc_comment(d)),
         )
         .collect();
     items.sort_by(|a, b| {
@@ -214,6 +214,16 @@ fn is_unhandled(d: &Diagnostic) -> bool {
     d.code
         .as_deref()
         .is_some_and(|c| c.starts_with("unhandled-"))
+}
+
+/// Whether `d` is a parser's report of a problem in a doc comment, passed
+/// on by the plugin that had it parsed. Only those are in a file named
+/// absolutely: a source code file, where the comment is.
+fn in_doc_comment(d: &Diagnostic) -> bool {
+    d.span.is_some()
+        && d.source
+            .as_deref()
+            .is_some_and(|s| Path::new(s).is_absolute())
 }
 
 /// `path` with `.` dropped and `..` taking off the part before it.
