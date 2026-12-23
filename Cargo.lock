@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#9d0ec9246e2ff7a06290fb994e8948a6ad86ba70"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#25c0efa68fd4fe0dfcf477c64c5551976da68e1d"
 dependencies = [
  "serde",
 ]
@@ -1063,7 +1063,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#c46072c8a9b5f00765705914e13982a4eef33cc7"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#bd063f55cc515ab36446bef0859dc144625674e9"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1077,7 +1077,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#9d0ec9246e2ff7a06290fb994e8948a6ad86ba70"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#25c0efa68fd4fe0dfcf477c64c5551976da68e1d"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -1118,7 +1118,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-typescript"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#5c0825bce40f6e64e766ac5d8229256bd1859e90"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#cf4e0f2e106d7742b5b0a899b8b87abb71cab9aa"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
