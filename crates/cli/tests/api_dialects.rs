@@ -284,11 +284,12 @@ export function open(name?: string, at?: number): void;
     in_order(item, &["See also", "href=\"#ts.b.close\""]);
 }
 
-/// Layouts seen in real headers: no leading stars, more stars at the end,
+/// Layouts seen in real headers: a group's comment above, no leading stars, more stars at the end,
 /// code indented under its text, and a group tag after a section with code.
 #[test]
 fn layouts_of_comments() {
-    let source = r"/**
+    let source = r"/** \defgroup io Input */
+/**
     Frees it.
 
     A second paragraph.
