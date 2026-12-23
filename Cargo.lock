@@ -1134,7 +1134,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-config"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#0c87d859831ef4df7d0ff3bb57af28e67232dff5"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#7613e6aae021166e92f55bb84d6ee2004f736312"
 dependencies = [
  "serde",
  "serde_json",

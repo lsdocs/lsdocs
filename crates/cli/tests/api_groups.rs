@@ -144,9 +144,11 @@ fn check_layout(project: &Project, item: &str, other: &str) {
     assert_eq!(count(helpers, item), 1, "{helpers}");
     // The item is shown nowhere else; its text is in the page once.
     assert_eq!(page.matches("Convert to pixels.").count(), 1, "{page}");
-    // The members no group holds are listed too.
+    // The members no group holds are listed too, outside the section.
     assert_eq!(count(&page, other), 1, "{page}");
-    assert!(page.contains("href=\"#helpers\""), "{page}");
+    assert_eq!(count(helpers, other), 0, "{helpers}");
+    // In the table of contents (the heading links to itself too).
+    assert!(page.contains("<li><a href=\"#helpers\">"), "{page}");
     for tag in [":group:", "@group", "ingroup"] {
         assert!(!page.contains(tag), "{tag}: {page}");
     }
@@ -249,6 +251,25 @@ fn new_grouped_function_appears_without_a_page_change() {
         assert!(ids.contains(&item), "{item}: {page}");
     }
     assert!(!ids.contains(&"py.shapes.draw"), "{page}");
+}
+
+#[test]
+fn untagged_function_leaves_its_group() {
+    let project = Project::python(
+        &SHAPES.replace("Draw it.", "Draw it.\n\n    :group: helpers\n    "),
+        &[(
+            "docs/index.md",
+            "# API\n\n```{py:auto-group} helpers\n```\n",
+        )],
+    );
+    let shown = || {
+        project.build();
+        let page = project.page("index.html");
+        ["py.shapes.to_px", "py.shapes.draw"].map(|item| ids(&page).contains(&item))
+    };
+    assert_eq!(shown(), [true, true]);
+    project.write("src/shapes.py", SHAPES);
+    assert_eq!(shown(), [true, false]);
 }
 
 #[test]
