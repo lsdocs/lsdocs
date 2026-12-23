@@ -263,6 +263,33 @@ fn typescript_overload_tags_its_function() {
 }
 
 #[test]
+fn typescript_interface_declared_again_has_all_members() {
+    let project = Project::new(
+        "apidoc-typescript",
+        &[
+            (
+                "src/shapes.ts",
+                "/** A shape. */\nexport interface Shape { width: number }\n/** @group helpers */\nexport interface Shape { height: number }\n/** @internal */\nexport interface Shape { secret: number }\n",
+            ),
+            ("docs/index.md", "```{ts:auto-group} helpers\n```\n"),
+        ],
+    );
+    project.settings("paths = [\"src/shapes.ts\"]\n");
+    project.build();
+    let page = project.page("index.html");
+    let ids = ids(&page);
+    for item in [
+        "ts.shapes.Shape",
+        "ts.shapes.Shape.width",
+        "ts.shapes.Shape.height",
+    ] {
+        assert!(ids.contains(&item), "{item}: {page}");
+    }
+    assert!(page.contains("A shape."), "{page}");
+    assert!(!page.contains("secret"), "{page}");
+}
+
+#[test]
 fn cpp_overload_tags_its_function() {
     let project = Project::new(
         "apidoc-clang",
