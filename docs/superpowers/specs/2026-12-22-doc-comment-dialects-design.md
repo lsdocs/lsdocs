@@ -66,6 +66,7 @@ Built from a comment of each kind, the output today has these faults:
 - Signatures from JSDoc types in plain JavaScript (an open TODO of
   apidoc-typescript).
 - JavaDoc as a dialect of its own.
+- Presets a project defines itself (the user's idea, for later).
 
 ## Anti-goals
 
@@ -88,11 +89,13 @@ Built from a comment of each kind, the output today has these faults:
 
 ### Telling the parser the dialect
 
-`Fragment` gains an optional field, `syntax`: the name of a dialect the
-text is written in (`"doxygen"`, `"jsdoc"`), beside `context`. A parser
-that knows the name adds the dialect's rules to its own; one that does not
-ignores it. The names are the sender's and the parser's to agree on: the
-protocol lists none.
+`Fragment` gains an optional field, `dialect_preset` (the user's name for
+it, in the wire's snake case): the preset of the parser's rules the text is
+written for (`"doxygen"`, `"jsdoc"`), beside `context`. A parser that has a
+preset of that name adds its rules to its own; one that does not ignores
+it. The names are the sender's and the parser's to agree on: the protocol
+lists none, so presets a project defines itself could come later without
+another protocol change.
 
 The framework sends every doc comment as a fragment already, by the way
 `include :parser:` uses, and the host passes a fragment on as it is. So the
@@ -101,12 +104,12 @@ a patch version (`0.9.1`) by the wire spec's rules.
 
 Set aside:
 
-- A field on `ParseParams` naming the format: `syntax` is taken there (the
-  directives and roles plugins declare), and the host would have to fill it.
+- A field on `ParseParams` beside `fragment`: the host would have to fill
+  it.
 - A file extension per dialect (`doc_format = "doxygen"`): the parser is not
   told the extension, `*.doxygen` files would become pages, and a project
   whose Markdown parser is not parser-myst would have every comment fail to
-  parse. With `syntax` they are read as plain Markdown.
+  parse. With `dialect_preset` they are read as plain Markdown.
 - A parser plugin per dialect: every C++ or TypeScript project would list
   one more.
 
@@ -118,7 +121,7 @@ is, the extension that picks the parser (`md` by default). (My call.)
 
 ### parser-myst
 
-It chooses a preset by the fragment's `syntax`. Both presets are MyST (directives,
+It chooses a preset by the fragment's `dialect_preset`. Both presets are MyST (directives,
 roles, tables, `eval-rst` work in doc comments, as now) plus the rules
 below. One module holds what they share: reading a command (`\name`, or
 `@name` not inside a word, so `me@example.com` is text) or an inline tag
@@ -265,10 +268,10 @@ markup. Those parsers could learn the dialects later. (My call.)
 
 ## Testing
 
-- lsdocs: a fragment's `syntax` reaches the parser.
+- lsdocs: a fragment's `dialect_preset` reaches the parser.
 - parser-myst: each row of the two tables, its closers missing, inside a
   code span and a fence, in a list, and with the source positions; that
-  text without a `syntax` is unchanged; that no rule is quadratic on repeated unclosed
+  text without a `dialect_preset` is unchanged; that no rule is quadratic on repeated unclosed
   openers (as `math.rs` guards against).
 - lsdocs-apidoc: each tag of each style, and each difference in the table
   above.
@@ -279,7 +282,7 @@ markup. Those parsers could learn the dialects later. (My call.)
 
 One tier of PRs at a time, each after the one before merges:
 
-1. lsdocs-protocol (`Fragment.syntax`, with the wire spec, schema and
+1. lsdocs-protocol (`Fragment.dialect_preset`, with the wire spec, schema and
    fixtures).
 2. lsdocs-plugin-sdk (the newer protocol crate).
 3. lsdocs (the same), lsdocs-markdown (the presets), lsdocs-rst (the same).
