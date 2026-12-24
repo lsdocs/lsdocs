@@ -62,6 +62,7 @@ mod entries;
 pub mod fix;
 mod manifest;
 mod normalize;
+mod places;
 mod schedule;
 mod stash;
 
@@ -226,6 +227,11 @@ pub struct BuildReport {
     pub dependencies: std::collections::BTreeSet<PathBuf>,
     /// Source text of each parsed document, for locating diagnostics.
     sources: HashMap<String, String>,
+    /// The source directory, for locating those in its other files.
+    source_dir: PathBuf,
+    /// The indices of the diagnostics [`is_brought_in`](Self::is_brought_in)
+    /// is about.
+    brought_in: std::collections::HashSet<usize>,
     /// How many of the first `diagnostics` came from the parse stage.
     parsed: usize,
 }
@@ -273,17 +279,24 @@ impl BuildReport {
         &self.diagnostics[..self.parsed.min(self.diagnostics.len())]
     }
 
+    /// Whether `diagnostics[index]` is about a node a plugin brought into a
+    /// document from another file (a broken link in a doc comment), which
+    /// is the file it is in.
+    pub fn is_brought_in(&self, index: usize) -> bool {
+        self.brought_in.contains(&index)
+    }
+
     /// The one-based line and column (in characters) where `d`'s span
-    /// starts: in a parsed document, or in a file named absolutely (a doc
-    /// comment's source file), read from disk.
+    /// starts: in a parsed document, or in another file (a doc comment's
+    /// source file), read from disk.
     pub fn position(&self, d: &Diagnostic) -> Option<(usize, usize)> {
         let (source, span) = (d.source.as_ref()?, d.span?);
         let text = match self.sources.get(source) {
             Some(text) => std::borrow::Cow::Borrowed(text.as_str()),
-            None if Path::new(source).is_absolute() => {
-                std::borrow::Cow::Owned(std::fs::read_to_string(source).ok()?)
+            // An absolute `source` replaces the directory.
+            None => {
+                std::borrow::Cow::Owned(std::fs::read_to_string(self.source_dir.join(source)).ok()?)
             }
-            None => return None,
         };
         Some(line_col(&text, span.start as usize))
     }
@@ -453,6 +466,8 @@ impl DocumentParser {
         )
         .await?;
         for d in &mut result.diagnostics {
+            places::locate(d, &result.document.sources);
+            places::unmark(d);
             d.source.get_or_insert_with(|| source.to_owned());
         }
         Ok(Some(result))
@@ -661,9 +676,13 @@ impl Session {
             }
         }
         // Diagnostics plugins sent as notifications, during this build.
-        let notified = self.plugins.take_diagnostics();
+        let mut notified = self.plugins.take_diagnostics();
+        for d in &mut notified {
+            places::locate(d, &[]);
+        }
         let mut report = report?;
         report.diagnostics.extend(notified);
+        places::settle(&mut report);
         self.dependencies.clone_from(&report.dependencies);
         Ok(report)
     }
@@ -795,8 +814,11 @@ async fn run_pipeline(
     overlays: &Overlays,
 ) -> Result<BuildReport, HostError> {
     let plugins = set.clients();
-    let mut report = BuildReport::default();
     let source_dir = root.join(&config.source_dir);
+    let mut report = BuildReport {
+        source_dir: source_dir.clone(),
+        ..BuildReport::default()
+    };
     let output_dir = root.join(&config.output_dir);
 
     // Discover and parse. Files no parser takes are assets.
@@ -860,9 +882,9 @@ async fn run_pipeline(
                 ..Diagnostic::default()
             }),
             Parsed::Document(source, text, result) => {
-                add_diagnostics(&mut report, &source, result.diagnostics);
-                add_dependencies(&mut report, root, &result.dependencies);
                 let mut document = result.document;
+                add_diagnostics(&mut report, &source, &document.sources, result.diagnostics);
+                add_dependencies(&mut report, root, &result.dependencies);
                 document.source = source.clone();
                 report.sources.insert(source, text);
                 documents.push(document);
@@ -896,8 +918,7 @@ async fn run_pipeline(
     for document in &mut documents {
         let mut missing = normalize::pending_references(document);
         missing.extend(normalize::unhandled_syntax(document));
-        let source = document.source.clone();
-        add_diagnostics(&mut report, &source, missing);
+        add_diagnostics(&mut report, &document.source, &document.sources, missing);
     }
 
     // A build without output (`lsdocs lint`) stops here: before render.
@@ -959,6 +980,7 @@ async fn run_pipeline(
                 let extra = Arc::clone(&extra);
                 async move {
                     let source = document.source.clone();
+                    let sources = document.sources.clone();
                     let metadata = if wants_pages {
                         document.metadata.clone()
                     } else {
@@ -967,20 +989,20 @@ async fn run_pipeline(
                     let key = cache::document_key(&cache, &renderer, "render", &document, &extra);
                     if let Some(result) = cache::get(&cache, &key) {
                         tracing::trace!("render: {source} (cached)");
-                        return Ok::<_, HostError>((source, metadata, result));
+                        return Ok::<_, HostError>((source, sources, metadata, result));
                     }
                     tracing::trace!("render: {source}");
                     let result = renderer.render(RenderParams { document, format }).await?;
                     cache::put(&cache, &key, &result, &[]);
-                    Ok((source, metadata, result))
+                    Ok((source, sources, metadata, result))
                 }
             }
         })
         .await;
         let label = format!("{}/render", renderer.name());
         for result in results {
-            let (source, metadata, mut result) = result?;
-            add_diagnostics(&mut report, &source, result.diagnostics);
+            let (source, sources, metadata, mut result) = result?;
+            add_diagnostics(&mut report, &source, &sources, result.diagnostics);
             let writer = entries::Writer {
                 who: lsdocs_runtime::collections::HookOrRender::Render(index),
                 label: &label,
@@ -1207,10 +1229,18 @@ fn add_dependencies(report: &mut BuildReport, root: &Path, dependencies: &[Strin
     }
 }
 
-fn add_diagnostics(report: &mut BuildReport, source: &str, diagnostics: Vec<Diagnostic>) {
+/// Adds the problems of a result about the document `source`, whose nodes
+/// come from it and the files `sources`.
+fn add_diagnostics(
+    report: &mut BuildReport,
+    source: &str,
+    sources: &[String],
+    diagnostics: Vec<Diagnostic>,
+) {
     report
         .diagnostics
         .extend(diagnostics.into_iter().map(|mut d| {
+            places::locate(&mut d, sources);
             d.source.get_or_insert_with(|| source.to_owned());
             d
         }));
@@ -2674,6 +2704,179 @@ mod tests {
             ..Diagnostic::default()
         };
         assert_eq!(report.format_diagnostic(&bare), "error: plugin crashed");
+    }
+
+    /// Adds what is in other files to every document: a reference and a
+    /// second use of an id from [`brought_file`], and a problem
+    /// in `notes.ini`; and reports problems whose places name no file.
+    struct Brings;
+
+    /// The absolute path of a file outside the source directory.
+    fn brought_file() -> String {
+        let file = std::env::temp_dir().join(format!("lsdocs-host-{}-code.h", std::process::id()));
+        file.to_string_lossy().replace('\\', "/")
+    }
+
+    impl lsdocs_plugin_sdk::RewriteDocument for Brings {
+        async fn run(
+            &self,
+            doc: &mut Document,
+            out: &mut lsdocs_plugin_sdk::DocumentOutput<lsdocs_plugin_sdk::Rewrite>,
+            _: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<()> {
+            use lsdocs_plugin_sdk::doctree::{Anchor, Node, PendingReference, Span};
+            let ini = doc.add_source("notes.ini");
+            let file = doc.add_source(&brought_file());
+            doc.children = vec![
+                Node::PendingReference(PendingReference {
+                    span: Some(Span::new(2, 4).in_source(file)),
+                    domain: "x".into(),
+                    role: "y".into(),
+                    target: "gone".into(),
+                    ..PendingReference::default()
+                }),
+                Node::Anchor(Anchor {
+                    id: "twice".into(),
+                    ..Anchor::default()
+                }),
+                Node::Anchor(Anchor {
+                    span: Some(Span::new(5, 6).in_source(file)),
+                    id: "twice".into(),
+                }),
+            ];
+            let edit = |span| lsdocs_plugin_sdk::protocol::Fix {
+                message: "fix".into(),
+                edits: vec![lsdocs_plugin_sdk::protocol::TextEdit {
+                    span,
+                    text: String::new(),
+                }],
+                safe: true,
+            };
+            out.diagnostic(Diagnostic {
+                message: "in notes".into(),
+                span: Some(Span::new(2, 3).in_source(ini)),
+                fixes: vec![edit(Span::new(2, 3)), edit(Span::new(2, 3).in_source(ini))],
+                ..Diagnostic::default()
+            });
+            out.diagnostic(Diagnostic {
+                message: format!("nowhere in {}", doc.source),
+                span: Some(Span::new(2, 3).in_source(7)),
+                fixes: vec![edit(Span::new(2, 3))],
+                ..Diagnostic::default()
+            });
+            Ok(())
+        }
+    }
+
+    impl lsdocs_plugin_sdk::RunProject for Brings {
+        async fn run(
+            &self,
+            out: &mut lsdocs_plugin_sdk::ProjectOutput,
+            _: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<()> {
+            use lsdocs_plugin_sdk::doctree::Span;
+            out.diagnostic(Diagnostic {
+                message: "of the project".into(),
+                source: Some("a.txt".into()),
+                span: Some(Span::new(0, 1).in_source(0)),
+                ..Diagnostic::default()
+            });
+            Ok(())
+        }
+    }
+
+    /// Reports a problem in the first other file of every document, which
+    /// it leaves as it is.
+    impl lsdocs_plugin_sdk::InspectDocument for Brings {
+        async fn run(
+            &self,
+            doc: &Document,
+            out: &mut lsdocs_plugin_sdk::DocumentOutput,
+            _: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<()> {
+            assert_eq!(doc.sources[0], "notes.ini");
+            out.diagnostic(Diagnostic {
+                message: "seen in notes".into(),
+                span: Some(lsdocs_plugin_sdk::doctree::Span::new(0, 1).in_source(0)),
+                ..Diagnostic::default()
+            });
+            Ok(())
+        }
+    }
+
+    /// Problems with what a plugin brought in from another file are in that
+    /// file, and one that several documents show is reported once.
+    #[tokio::test]
+    async fn problems_are_in_the_files_nodes_come_from() {
+        use lsdocs_plugin_sdk::{Hook, Plugin, protocol::Stage};
+        let root = txt_project("brought");
+        std::fs::write(root.join("docs/notes.ini"), "a\nb\n").unwrap();
+        let file = brought_file();
+        std::fs::write(&file, "x\nyz\nw\n").unwrap();
+        let builtins = Builtins::new().with("txt", files::txt).with("v", || {
+            Plugin::new("v", "0")
+                .cacheable()
+                .hook(
+                    Hook::document("bring", Stage::Draft).writes_all_nodes(),
+                    Brings,
+                )
+                .hook(
+                    Hook::document("look", Stage::Layout)
+                        .reads_nodes([lsdocs_plugin_sdk::Kind::Anchor]),
+                    Brings,
+                )
+                .hook(Hook::project("all", Stage::Index), Brings)
+        });
+        let config = config_of(&["txt", "v"]);
+        let mut session = Session::start(config, &root, &builtins, &BuildOptions::default())
+            .await
+            .unwrap();
+        // The second build reuses the first one's results.
+        for _ in 0..2 {
+            let report = session.build().await.unwrap();
+            let mut found: Vec<(String, bool)> = report
+                .diagnostics
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (report.format_diagnostic(d), report.is_brought_in(i)))
+                .collect();
+            found.sort();
+            let expected = [
+                ("error: a.txt: nowhere in a.txt".to_owned(), false),
+                ("error: a.txt: of the project".to_owned(), false),
+                ("error: b.txt: nowhere in b.txt".to_owned(), false),
+                ("error: notes.ini:1:1: seen in notes".to_owned(), true),
+                ("error: notes.ini:2:1: in notes".to_owned(), true),
+                // Of each page, which has the id twice.
+                (
+                    format!(
+                        "warning[duplicate-id]: {file}:3:1: id `twice` is used more than once \
+                         in `a.txt`"
+                    ),
+                    true,
+                ),
+                (
+                    format!(
+                        "warning[duplicate-id]: {file}:3:1: id `twice` is used more than once \
+                         in `b.txt`"
+                    ),
+                    true,
+                ),
+                (
+                    format!("warning[missing-reference]: {file}:2:1: no target for `x:y` `gone`"),
+                    true,
+                ),
+            ];
+            assert_eq!(found, expected);
+            for d in &report.diagnostics {
+                assert_eq!(d.span.and_then(|s| s.source), None, "{d:?}");
+                let fixes = usize::from(d.message == "in notes");
+                assert_eq!(d.fixes.len(), fixes, "{d:?}");
+            }
+        }
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

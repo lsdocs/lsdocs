@@ -276,6 +276,35 @@ fn warning_in_a_doc_comment() {
     assert!(stderr.contains("src/geo.py:4:5"), "{stderr}");
 }
 
+/// Problems in a header's comments are in the header, each reported once
+/// however many pages show the comment.
+#[test]
+fn problems_in_a_header() {
+    let project = Project::new(
+        "apidoc-clang",
+        "paths = [\"inc\"]\nimage_root = \"art\"\n[pages]\nroot = \"api\"\n",
+        &[
+            (
+                "inc/a.h",
+                "/** Runs.\n *\n * \\image html pic.png\n *\n * See \\ref nothing.\n */\nvoid run(void);\n",
+            ),
+            ("art/pic.png", "x"),
+            ("docs/index.md", "# One\n\n```{c:auto-function} run\n```\n"),
+        ],
+    );
+    let stderr = project.build();
+    assert_eq!(count(&stderr, "warning"), 1, "{stderr}");
+    assert!(
+        stderr.contains("inc/a.h:5:4: no target for `c:obj` `nothing`"),
+        "{stderr}"
+    );
+    // Its images are shown.
+    for page in ["index.html", "api/c/a.h/index.html"] {
+        let page = project.page(page);
+        assert_eq!(count(&page, "_images/c/pic."), 1, "{page}");
+    }
+}
+
 /// Methods of one name in several impls are told apart.
 #[test]
 fn rust_methods_of_one_name() {

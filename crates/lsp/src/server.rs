@@ -359,18 +359,19 @@ impl Server {
         let Some(target_tree) = tree(&document) else {
             return Value::Null;
         };
-        let span = target
+        let place = target
             .anchor
             .as_deref()
-            .and_then(|a| crate::definition::anchor_span(target_tree, a));
-        let path = project.file_of(Some(&document));
+            .and_then(|a| crate::definition::anchor_place(target_tree, a));
+        let file = place.and_then(|(file, _)| file).unwrap_or(&document);
+        let path = project.file_of(Some(file));
         let open = self.docs.iter().find(|(_, d)| d.path == path);
         let text = match open {
             Some((_, d)) => d.text.clone(),
             None => std::fs::read_to_string(&path).unwrap_or_default(),
         };
         let index = LineIndex::new(&text);
-        let (start, end) = span.map_or((0, 0), |s| (s.start as usize, s.end as usize));
+        let (start, end) = place.map_or((0, 0), |(_, s)| (s.start as usize, s.end as usize));
         json!({
             "uri": open.map_or_else(|| from_path(&path), |(uri, _)| uri.clone()),
             "range": {
@@ -929,7 +930,25 @@ impl Server {
             }
         }
         for doc in self.docs.values_mut().filter(|d| d.project == Some(id)) {
-            let Some(pending) = doc.edits_since_build.take() else {
+            let pending = doc.edits_since_build.take();
+            let source = project.source_of(&doc.path);
+            let parsed = project
+                .live
+                .as_ref()
+                .is_some_and(|live| source.as_deref().is_some_and(|s| live.parser.handles(s)));
+            if !parsed {
+                // Not a document, which builds read as it is in the editor:
+                // the build read the file as it was saved.
+                if let Some(stored) = fresh.get_mut(&doc.path)
+                    && let Ok(saved) = std::fs::read_to_string(&doc.path)
+                    && saved != doc.text
+                {
+                    let (range, len) = crate::diagnostics::difference(&saved, &doc.text);
+                    stored.shift(range, len);
+                }
+                continue;
+            }
+            let Some(pending) = pending else {
                 continue;
             };
             if !pending.edited() {
@@ -938,9 +957,7 @@ impl Server {
             // Edited during the build: its own parse is newer, and the
             // build's spans move through the edits it did not see (it read
             // the editor text some time after it was asked for).
-            let seen = project
-                .source_of(&doc.path)
-                .and_then(|s| report.source_text(&s));
+            let seen = source.and_then(|s| report.source_text(&s));
             let old = project
                 .stored
                 .get(&doc.path)

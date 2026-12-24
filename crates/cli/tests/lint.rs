@@ -133,6 +133,31 @@ fn doc_comment_problems_are_reported() {
     assert_eq!(stdout(&output), "");
 }
 
+/// Broken references in doc comments are build problems, as those on pages.
+#[cfg(feature = "apidoc-python")]
+#[test]
+fn doc_comment_build_problems_are_not_reported() {
+    let dir = project(
+        "doc-comment-build",
+        &[("index.rst", "API\n===\n\n.. py:auto-module:: m\n")],
+    );
+    let config = format!("{CONFIG}\n[[plugins]]\nname = \"api\"\nbuiltin = \"apidoc-python\"\n");
+    std::fs::write(dir.join("lsdocs.toml"), config).unwrap();
+    std::fs::create_dir_all(dir.join(".config/lsdocs/api")).unwrap();
+    std::fs::write(
+        dir.join(".config/lsdocs/api/settings.toml"),
+        "paths = [\"m.py\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("m.py"), "\"\"\"See :py:func:`gone`.\"\"\"\n").unwrap();
+    let output = lsdocs(&dir, &["lint"]);
+    assert_eq!(stdout(&output), "");
+    assert_eq!(code(&output), 0);
+    let build = lsdocs(&dir, &["build"]);
+    let stderr = String::from_utf8_lossy(&build.stderr).into_owned();
+    assert!(stderr.contains("m.py:1:8: no target for"), "{stderr}");
+}
+
 #[test]
 fn build_problems_are_not_reported() {
     let dir = project(

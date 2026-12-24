@@ -195,9 +195,15 @@ pub(crate) fn reported(report: &BuildReport) -> Vec<&Diagnostic> {
     let mut items: Vec<&Diagnostic> = parsed
         .iter()
         .chain(
-            report.diagnostics[parsed.len()..]
+            report
+                .diagnostics
                 .iter()
-                .filter(|d| d.lint || is_unhandled(d) || in_doc_comment(d)),
+                .enumerate()
+                .skip(parsed.len())
+                .filter(|(i, d)| {
+                    d.lint || is_unhandled(d) || (in_doc_comment(d) && !report.is_brought_in(*i))
+                })
+                .map(|(_, d)| d),
         )
         .collect();
     items.sort_by(|a, b| {
@@ -217,8 +223,9 @@ fn is_unhandled(d: &Diagnostic) -> bool {
 }
 
 /// Whether `d` is a parser's report of a problem in a doc comment, passed
-/// on by the plugin that had it parsed. Only those are in a file named
-/// absolutely: a source code file, where the comment is.
+/// on by the plugin that had it parsed: in a file named absolutely (the
+/// source code file the comment is in), and not about a node of a document
+/// ([`BuildReport::is_brought_in`]), as a broken link is.
 fn in_doc_comment(d: &Diagnostic) -> bool {
     d.span.is_some()
         && d.source

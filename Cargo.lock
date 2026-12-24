@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#115172a5e8da46b77b6204eabeb0d078251064a1"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#b875a516555ffa3da85a01abb1b5cfda284d886b"
 dependencies = [
  "serde",
 ]
@@ -1063,7 +1063,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#5e34618f38a73164e509d665c51132f81483825e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#f71c9bbd47bf0d817b97dd479d6695b264efa1cd"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1077,7 +1077,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#115172a5e8da46b77b6204eabeb0d078251064a1"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#b875a516555ffa3da85a01abb1b5cfda284d886b"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -1092,7 +1092,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-python"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#8a7e777ba2bc1491ff0c0b04b7da57a53336001b"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#3a4c48ea47a7d6ede1d71ee8d301e704f1cb9afa"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1107,7 +1107,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-rust"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#2055d2fa836418e37f9b8904755b6cf1eac62fb0"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#ad0f2c533eb2b334c4fcedf1711313753303a2e1"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1120,7 +1120,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-typescript"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#e8f0d80c277d1bc3c9bfd5f689a5eafad2e92528"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#e26237af0f65ab8e98b847e7db338ba818fa33df"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1136,7 +1136,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-config"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#2e5f63a321de72a4b29f2effc551e4f7f1fa3972"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#2b8fcd388a11df30ce3ee8c3523dfebc0ac0abec"
 dependencies = [
  "serde",
  "serde_json",
@@ -1146,7 +1146,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-doctree"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#f4deb18225b6d0099bd9015ef25b8b2cfb11dafa"
+source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#6a49ff913b7e8d6ebfdcff1ad890fc8251bc6599"
 dependencies = [
  "serde",
  "serde_json",
@@ -1155,7 +1155,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-ext-links"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-ext-ref?branch=main#25800e412bc8bb6942afbc143e4a04e69a1af6e6"
+source = "git+https://github.com/lsdocs/lsdocs-ext-ref?branch=main#8da996b7aca3080e6a1b0f2fccd978d3a3f051a9"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde",
@@ -1165,7 +1165,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-ext-ref"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-ext-ref?branch=main#25800e412bc8bb6942afbc143e4a04e69a1af6e6"
+source = "git+https://github.com/lsdocs/lsdocs-ext-ref?branch=main#8da996b7aca3080e6a1b0f2fccd978d3a3f051a9"
 dependencies = [
  "flate2",
  "lsdocs-plugin-sdk",
@@ -1177,7 +1177,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-extras-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-extras?branch=main#6df005f6b9f0cbbc8ab83b4a8e535d0bb31d501c"
+source = "git+https://github.com/lsdocs/lsdocs-extras?branch=main#aab8e62b2e141e2ace6e546f32bb457da51e752a"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde_json",
@@ -1225,7 +1225,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-markdown"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#68045effe3e9e944e74d5ec5fa044a97447bb2f1"
+source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#356f8f402f31e142f02ca942da4eac30caf98d7f"
 dependencies = [
  "lsdocs-parser-myst",
  "lsdocs-plugin-sdk",
@@ -1237,7 +1237,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-myst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#68045effe3e9e944e74d5ec5fa044a97447bb2f1"
+source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#356f8f402f31e142f02ca942da4eac30caf98d7f"
 dependencies = [
  "lsdocs-plugin-sdk",
  "markdown-it-rs",
@@ -1249,7 +1249,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#afb3713ff78ca172e60fa5a3027253044a8ac218"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#53761bbb274d85fe50743e0c2c4b93e89498738d"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-rst",
@@ -1260,7 +1260,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#957b9a30fc4aba8c20a440262212196c9f2c7676"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#a6e04316b17313ee10b3bfe8d4190b6f6ff13beb"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -1274,7 +1274,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#957b9a30fc4aba8c20a440262212196c9f2c7676"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#a6e04316b17313ee10b3bfe8d4190b6f6ff13beb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1284,7 +1284,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#ac88df4ce06d418362a53d8976ba273a410522fd"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#2b8fcd388a11df30ce3ee8c3523dfebc0ac0abec"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -1296,7 +1296,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-render-html"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#2e15a58ae092e1118b7338d9a1d1a655a97603da"
+source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#e0e7e812ff26df9dc638f52133ec4909148e4d79"
 dependencies = [
  "blake3",
  "lsdocs-plugin-sdk",
@@ -1309,7 +1309,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#957b9a30fc4aba8c20a440262212196c9f2c7676"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#a6e04316b17313ee10b3bfe8d4190b6f6ff13beb"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1328,7 +1328,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#afb3713ff78ca172e60fa5a3027253044a8ac218"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#53761bbb274d85fe50743e0c2c4b93e89498738d"
 dependencies = [
  "serde",
  "unicode-normalization",
@@ -1352,7 +1352,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-sphinx-addons"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#49d6d44930102a34188907098c8f79d8eb61e3e5"
+source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#75c99a9ef967ad3a285ae05834c85263ec602607"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-rst",
@@ -1363,7 +1363,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-transform-highlight"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-transform-highlight?branch=main#90c95232814486ceb61c3cc4af4c7c7fed7d73e3"
+source = "git+https://github.com/lsdocs/lsdocs-transform-highlight?branch=main#96aa7aafae6768d5b5e9c24a49c963fbaf5f4e20"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde_json",
@@ -1374,7 +1374,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-transform-links"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-transform-links?branch=main#1f98c668c86551b698406c38d22d7801ced0a465"
+source = "git+https://github.com/lsdocs/lsdocs-transform-links?branch=main#0607d74d6760d3599bb01897c7c97db276de4d0e"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde",
@@ -1384,7 +1384,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-transform-nav"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-transform-nav?branch=main#3a27a73fcec0c1ed5f3fe38cbbdb14fe85ae3fba"
+source = "git+https://github.com/lsdocs/lsdocs-transform-nav?branch=main#0f8e136b2e259d81c59548a2c14e065b773a08bd"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde",
@@ -1394,7 +1394,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-transform-toc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-transform-toc?branch=main#68be446edc4faf05d81a8d2d5a6948f4ba92489f"
+source = "git+https://github.com/lsdocs/lsdocs-transform-toc?branch=main#fffb183f2e666ffefafdcfc8158f059d39bab76f"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde_json",
@@ -1403,7 +1403,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-versions"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-versions?branch=main#da0bcf58fb01f3c8c808d0db2b25d07690c1b2ae"
+source = "git+https://github.com/lsdocs/lsdocs-versions?branch=main#f028a274575384ea4779117d7b2a80ef008468c1"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde",
@@ -2015,7 +2015,7 @@ dependencies = [
 [[package]]
 name = "rst-linter"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#afb3713ff78ca172e60fa5a3027253044a8ac218"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#53761bbb274d85fe50743e0c2c4b93e89498738d"
 dependencies = [
  "clap",
  "globset",

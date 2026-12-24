@@ -95,6 +95,22 @@ impl Pending {
     }
 }
 
+/// The one replacement that turns `old` into `new`: the range of `old` it
+/// replaces, and the length of what is there in `new`.
+pub fn difference(old: &str, new: &str) -> (Range<usize>, usize) {
+    let same = |(a, b): &(u8, u8)| a == b;
+    let start = old.bytes().zip(new.bytes()).take_while(same).count();
+    let (old, new) = (&old.as_bytes()[start..], &new.as_bytes()[start..]);
+    let end = old
+        .iter()
+        .rev()
+        .copied()
+        .zip(new.iter().rev().copied())
+        .take_while(same)
+        .count();
+    (start..start + old.len() - end, new.len() - end)
+}
+
 /// `span` after `replaced` changed length by `delta`: the same before it,
 /// moved after it, `None` if it overlaps it.
 fn shift_span(span: Span, replaced: &Range<usize>, delta: i64) -> Option<Span> {
@@ -108,6 +124,7 @@ fn shift_span(span: Span, replaced: &Range<usize>, delta: i64) -> Option<Span> {
         return Some(Span {
             start: moved(start),
             end: moved(end),
+            ..span
         });
     }
     None
@@ -151,7 +168,7 @@ mod tests {
         Diagnostic {
             severity: Severity::Warning,
             message: message.into(),
-            span: Some(Span { start, end }),
+            span: Some(Span::new(start, end)),
             ..Diagnostic::default()
         }
     }
@@ -168,15 +185,25 @@ mod tests {
             .iter()
             .map(|d| (d.message.as_str(), d.span.unwrap()))
             .collect();
-        assert_eq!(build, [("after", Span { start: 16, end: 21 })]);
-        assert_eq!(stored.parse[0].span, Some(Span { start: 0, end: 2 }));
+        assert_eq!(build, [("after", Span::new(16, 21))]);
+        assert_eq!(stored.parse[0].span, Some(Span::new(0, 2)));
         let published: Vec<_> = stored.published().into_iter().map(|d| d.message).collect();
         assert_eq!(published, ["parse", "after"]);
     }
 
+    #[test]
+    fn differences() {
+        assert_eq!(difference("abcd", "abXYd"), (2..3, 2));
+        assert_eq!(difference("ab", "b"), (0..1, 0));
+        assert_eq!(difference("aa", "aaa"), (2..2, 1));
+        assert_eq!(difference("aaa", "aa"), (2..3, 0));
+        assert_eq!(difference("a", "a"), (1..1, 0));
+        assert_eq!(difference("", "a"), (0..0, 1));
+    }
+
     fn edit(start: u32, end: u32) -> TextEdit {
         TextEdit {
-            span: Span { start, end },
+            span: Span::new(start, end),
             text: String::new(),
         }
     }
@@ -203,13 +230,10 @@ mod tests {
         stored.shift(4..10, 2);
         for d in [&stored.parse, &stored.build] {
             assert_eq!(d.len(), 1);
-            assert_eq!(d[0].span, Some(Span { start: 16, end: 21 }));
+            assert_eq!(d[0].span, Some(Span::new(16, 21)));
             assert_eq!(d[0].fixes.len(), 1, "a fix the edit touched is dropped");
             let spans: Vec<_> = d[0].fixes[0].edits.iter().map(|e| e.span).collect();
-            assert_eq!(
-                spans,
-                [Span { start: 0, end: 2 }, Span { start: 16, end: 21 }]
-            );
+            assert_eq!(spans, [Span::new(0, 2), Span::new(16, 21)]);
         }
     }
 

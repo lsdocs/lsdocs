@@ -16,6 +16,8 @@ use lsdocs_plugin_sdk::doctree::{Document, LinkTarget, Node, Text, plain_text};
 use lsdocs_plugin_sdk::links::{UrlTarget, resolve_url};
 use lsdocs_protocol::{Diagnostic, Severity};
 
+use crate::places;
+
 /// Normalizes every document, returning the problems found.
 pub(crate) fn normalize(documents: &mut [Document]) -> Vec<Diagnostic> {
     let sources: BTreeSet<String> = documents.iter().map(|d| d.source.clone()).collect();
@@ -99,7 +101,7 @@ fn explicit_id(node: &Node) -> Option<&str> {
 
 fn assign_ids(doc: &mut Document, diagnostics: &mut Vec<Diagnostic>) {
     let mut used = HashSet::new();
-    check_ids(&doc.children, None, &doc.source, &mut used, diagnostics);
+    diagnostics.extend(check_ids(doc, &mut used));
     generate_ids(&mut doc.children, false, &mut used);
 }
 
@@ -109,14 +111,7 @@ fn assign_ids(doc: &mut Document, diagnostics: &mut Vec<Diagnostic>) {
 /// `known`, the [`duplicate_ids`] from before the hook.
 pub(crate) fn new_ids(doc: &mut Document, known: &[Diagnostic]) -> Vec<Diagnostic> {
     let mut used = HashSet::new();
-    let mut diagnostics = Vec::new();
-    check_ids(
-        &doc.children,
-        None,
-        &doc.source,
-        &mut used,
-        &mut diagnostics,
-    );
+    let mut diagnostics = check_ids(doc, &mut used);
     generate_ids(&mut doc.children, false, &mut used);
     diagnostics.retain(|d| !known.iter().any(|k| k.message == d.message));
     diagnostics
@@ -124,14 +119,17 @@ pub(crate) fn new_ids(doc: &mut Document, known: &[Diagnostic]) -> Vec<Diagnosti
 
 /// A `duplicate-id` warning for each explicit id in `doc` seen before.
 pub(crate) fn duplicate_ids(doc: &Document) -> Vec<Diagnostic> {
+    check_ids(doc, &mut HashSet::new())
+}
+
+/// Notes the explicit ids in `doc` in `used`, returning a warning for each
+/// seen before, where its node is.
+fn check_ids(doc: &Document, used: &mut HashSet<String>) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    check_ids(
-        &doc.children,
-        None,
-        &doc.source,
-        &mut HashSet::new(),
-        &mut diagnostics,
-    );
+    note_ids(&doc.children, None, &doc.source, used, &mut diagnostics);
+    for d in &mut diagnostics {
+        places::locate(d, &doc.sources);
+    }
     diagnostics
 }
 
@@ -139,7 +137,7 @@ pub(crate) fn duplicate_ids(doc: &Document) -> Vec<Diagnostic> {
 /// any seen before. `section` is the id of the innermost enclosing section:
 /// an object target with that id names the section (a label on it) and is
 /// not a second use.
-fn check_ids(
+fn note_ids(
     nodes: &[Node],
     section: Option<&str>,
     source: &str,
@@ -155,7 +153,12 @@ fn check_ids(
         {
             diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
-                message: format!("id `{id}` is used more than once in this document"),
+                message: match node.span().and_then(|s| s.source) {
+                    None => format!("id `{id}` is used more than once in this document"),
+                    // Reported in another file: only some of the documents
+                    // that show it may have the id twice.
+                    Some(_) => format!("id `{id}` is used more than once in `{source}`"),
+                },
                 source: Some(source.to_owned()),
                 span: node.span(),
                 code: Some("duplicate-id".into()),
@@ -166,7 +169,7 @@ fn check_ids(
             Node::Section(n) => n.id.as_deref(),
             _ => section,
         };
-        check_ids(node.children(), inner, source, used, diagnostics);
+        note_ids(node.children(), inner, source, used, diagnostics);
     }
 }
 
