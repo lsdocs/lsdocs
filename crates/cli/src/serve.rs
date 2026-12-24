@@ -59,13 +59,22 @@ pub async fn serve(
     builtins: &Builtins,
     options: &ServeOptions,
 ) -> Result<(), String> {
+    // As dependencies are.
     let root = crate::project_root(config_path);
+    let root = std::path::absolute(&root).unwrap_or(root);
     let load = || crate::load_config(config_path, overrides.clone());
     let mut session = Session::start(load()?, &root, builtins, &options.build)
         .await
         .map_err(|e| e.to_string())?;
     let output_dir = root.join(&session.config().output_dir);
+    let config_dir = lsdocs_host::config_dir(&root);
+    let began = SystemTime::now();
+    let mut watched = snapshot(&root, &session);
+    let mut config_state = ConfigState::take(config_path, &config_dir, &session);
     rebuild(&mut session).await;
+    let ignore = ignored(&root, session.config());
+    watched = watched.follow(&ignore, session.dependencies(), began);
+    config_state.files = ConfigFiles::take(&session);
 
     let listener = TcpListener::bind(options.addr)
         .await
@@ -85,15 +94,13 @@ pub async fn serve(
         }
     );
 
-    let mut watched = snapshot(&root, &session);
-    let config_dir = lsdocs_host::config_dir(&root);
-    let mut config_state = ConfigState::take(config_path, &config_dir, &session);
     loop {
         let key = tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
             key = next_key(&mut keys) => key,
             () = tokio::time::sleep(POLL) => None,
         };
+        let began;
         let changed = match key {
             Some(Key::Quit) => break,
             Some(Key::Help) => {
@@ -107,6 +114,7 @@ pub async fn serve(
             }
             Some(Key::Rebuild) => {
                 tracing::info!("restarting plugins");
+                began = SystemTime::now();
                 watched = snapshot(&root, &session);
                 config_state = ConfigState::take(config_path, &config_dir, &session);
                 // Reload pages even if no output changed: the reader
@@ -125,6 +133,7 @@ pub async fn serve(
                 // Let a burst of saves settle before rebuilding. Taken
                 // before building, so saves during the build rebuild again.
                 tokio::time::sleep(POLL).await;
+                began = SystemTime::now();
                 watched = snapshot(&root, &session);
                 let config_now = ConfigState::take(config_path, &config_dir, &session);
                 if config_now == config_state {
@@ -138,6 +147,8 @@ pub async fn serve(
                 }
             }
         };
+        let ignore = ignored(&root, session.config());
+        watched = watched.follow(&ignore, session.dependencies(), began);
         if changed {
             let _ = reload.send(());
         }
@@ -242,16 +253,27 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// Modification times and sizes of every watched file: those under the
-/// project directory, and the files the last build depended on (which may be
-/// elsewhere, such as the code of generated API pages; a missing one counts
-/// as watched too, so creating it rebuilds).
-#[derive(Debug, PartialEq, Eq)]
-struct Snapshot(BTreeMap<PathBuf, (SystemTime, u64)>);
+/// A file's modification time and size.
+type Stamp = (SystemTime, u64);
+
+/// How much earlier than the clock a file system may say a file was
+/// written.
+const COARSE: Duration = Duration::from_millis(50);
+
+/// Modification times and sizes of every watched file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Snapshot {
+    /// Those under the project directory.
+    files: BTreeMap<PathBuf, Stamp>,
+    /// The files the last build depended on, which may be elsewhere, such as
+    /// the code of generated API pages. A missing one counts as watched too,
+    /// so creating it rebuilds.
+    dependencies: BTreeMap<PathBuf, Option<Stamp>>,
+}
 
 impl Snapshot {
-    fn take(root: &Path, ignore: &[PathBuf], extra: &BTreeSet<PathBuf>) -> Self {
-        fn walk(dir: &Path, ignore: &[PathBuf], out: &mut BTreeMap<PathBuf, (SystemTime, u64)>) {
+    fn take(root: &Path, ignore: &[PathBuf], dependencies: &BTreeSet<PathBuf>) -> Self {
+        fn walk(dir: &Path, ignore: &[PathBuf], out: &mut BTreeMap<PathBuf, Stamp>) {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
             };
@@ -274,12 +296,56 @@ impl Snapshot {
         }
         let mut files = BTreeMap::new();
         walk(root, ignore, &mut files);
-        for path in extra {
-            let stamp = stamp(path).unwrap_or((SystemTime::UNIX_EPOCH, u64::MAX));
-            files.entry(path.clone()).or_insert(stamp);
+        let dependencies = watched(dependencies, ignore)
+            .map(|path| (path.clone(), stamp(path)))
+            .collect();
+        Self {
+            files,
+            dependencies,
         }
-        Self(files)
     }
+
+    /// This one, taken before a build that began at `began`, with what that
+    /// build depended on: what was not watched before is as it is now,
+    /// unless it was written since.
+    fn follow(
+        mut self,
+        ignore: &[PathBuf],
+        dependencies: &BTreeSet<PathBuf>,
+        began: SystemTime,
+    ) -> Self {
+        let state = |path: &PathBuf| {
+            if let Some(before) = self.dependencies.get(path) {
+                return *before;
+            }
+            if let Some(before) = self.files.get(path) {
+                return Some(*before);
+            }
+            // No file is as one written since, so it reads as changed.
+            let late = |(at, _): &Stamp| *at + COARSE >= began;
+            stamp(path).map(|now| {
+                if late(&now) {
+                    (SystemTime::UNIX_EPOCH, u64::MAX)
+                } else {
+                    now
+                }
+            })
+        };
+        self.dependencies = watched(dependencies, ignore)
+            .map(|path| (path.clone(), state(path)))
+            .collect();
+        self
+    }
+}
+
+/// The `dependencies` but for the directories in one to `ignore`: a build
+/// changes their lists itself. A file there may be a source.
+fn watched<'a>(
+    dependencies: &'a BTreeSet<PathBuf>,
+    ignore: &'a [PathBuf],
+) -> impl Iterator<Item = &'a PathBuf> {
+    let own = |path: &Path| ignore.iter().any(|dir| path.starts_with(dir)) && path.is_dir();
+    dependencies.iter().filter(move |path| !own(path))
 }
 
 /// The project config, every plugin's settings under `.config/`, and the
@@ -565,6 +631,50 @@ mod tests {
         assert!(out.ends_with("</script>\n</BODY></html>"), "{out}");
         let bare = String::from_utf8(inject(b"<p>x</p>")).unwrap();
         assert!(bare.starts_with("<p>x</p><script>"), "{bare}");
+    }
+
+    /// What a build newly depends on is no change by itself; what was saved
+    /// while it ran is one.
+    #[test]
+    fn new_dependencies_are_no_change() {
+        let dir = std::env::temp_dir().join(format!("lsdocs-follow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (root, out) = (dir.join("project"), dir.join("project/site"));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(root.join("a.md"), "a").unwrap();
+        std::fs::write(dir.join("lib/a.py"), "a").unwrap();
+        let ignore = vec![out.clone()];
+        let known = BTreeSet::from([dir.join("old.py")]);
+        let before = Snapshot::take(&root, &ignore, &known);
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let deps = BTreeSet::from([
+            dir.join("lib/a.py"),
+            dir.join("lib/missing.py"),
+            root.join("a.md"),
+            out.clone(),
+            out.join("own.py"),
+        ]);
+        let now = || Snapshot::take(&root, &ignore, &deps);
+        assert_ne!(now(), before);
+        let followed = before.clone().follow(&ignore, &deps, later);
+        assert!(!followed.dependencies.contains_key(&out));
+        assert!(followed.dependencies.contains_key(&out.join("own.py")));
+        assert_eq!(now(), followed);
+        // Written since the build began.
+        assert_ne!(
+            now(),
+            before
+                .clone()
+                .follow(&ignore, &deps, SystemTime::UNIX_EPOCH)
+        );
+        std::fs::write(dir.join("lib/missing.py"), "").unwrap();
+        assert_ne!(now(), followed);
+        std::fs::remove_file(dir.join("lib/missing.py")).unwrap();
+        // Changed while it was built, and known before.
+        std::fs::write(root.join("a.md"), "other").unwrap();
+        assert_ne!(now(), before.follow(&ignore, &deps, later));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

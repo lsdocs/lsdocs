@@ -371,21 +371,25 @@ struct EntryRef<'a, T> {
 }
 
 /// A digest of the file at `path` (relative to `root`, or absolute), or
-/// `None` if it cannot be read. A directory's is of the names in it, but
-/// for hidden ones, which editors make.
+/// `None` if it cannot be read. A directory's is of the names in it, and
+/// which are directories, but for hidden ones, which editors make.
 fn file_digest(root: &Path, path: &str) -> Option<String> {
     let path = root.join(path);
     if path.is_dir() {
         let mut names: Vec<String> = std::fs::read_dir(&path)
             .ok()?
             .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .map(|entry| {
+                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if is_dir { name + "/" } else { name }
+            })
             .filter(|name| !name.starts_with('.'))
             .collect();
         names.sort();
-        // No name has a slash.
+        // No name has two slashes.
         return Some(
-            blake3::hash(names.join("/").as_bytes())
+            blake3::hash(names.join("//").as_bytes())
                 .to_hex()
                 .to_string(),
         );
@@ -440,6 +444,10 @@ mod tests {
         assert!(!hit());
         std::fs::remove_file(root.join("src/c.py")).unwrap();
         assert!(hit());
+        // A file in place of the directory.
+        std::fs::remove_dir_all(root.join("src/inner")).unwrap();
+        std::fs::write(root.join("src/inner"), "").unwrap();
+        assert!(!hit());
         std::fs::remove_dir_all(root.join("src")).unwrap();
         assert!(!hit());
         std::fs::remove_dir_all(&root).unwrap();
