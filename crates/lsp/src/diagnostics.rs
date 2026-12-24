@@ -108,6 +108,7 @@ fn shift_span(span: Span, replaced: &Range<usize>, delta: i64) -> Option<Span> {
         return Some(Span {
             start: moved(start),
             end: moved(end),
+            ..span
         });
     }
     None
@@ -151,7 +152,7 @@ mod tests {
         Diagnostic {
             severity: Severity::Warning,
             message: message.into(),
-            span: Some(Span { start, end }),
+            span: Some(Span::new(start, end)),
             ..Diagnostic::default()
         }
     }
@@ -168,15 +169,15 @@ mod tests {
             .iter()
             .map(|d| (d.message.as_str(), d.span.unwrap()))
             .collect();
-        assert_eq!(build, [("after", Span { start: 16, end: 21 })]);
-        assert_eq!(stored.parse[0].span, Some(Span { start: 0, end: 2 }));
+        assert_eq!(build, [("after", Span::new(16, 21))]);
+        assert_eq!(stored.parse[0].span, Some(Span::new(0, 2)));
         let published: Vec<_> = stored.published().into_iter().map(|d| d.message).collect();
         assert_eq!(published, ["parse", "after"]);
     }
 
     fn edit(start: u32, end: u32) -> TextEdit {
         TextEdit {
-            span: Span { start, end },
+            span: Span::new(start, end),
             text: String::new(),
         }
     }
@@ -203,13 +204,10 @@ mod tests {
         stored.shift(4..10, 2);
         for d in [&stored.parse, &stored.build] {
             assert_eq!(d.len(), 1);
-            assert_eq!(d[0].span, Some(Span { start: 16, end: 21 }));
+            assert_eq!(d[0].span, Some(Span::new(16, 21)));
             assert_eq!(d[0].fixes.len(), 1, "a fix the edit touched is dropped");
             let spans: Vec<_> = d[0].fixes[0].edits.iter().map(|e| e.span).collect();
-            assert_eq!(
-                spans,
-                [Span { start: 0, end: 2 }, Span { start: 16, end: 21 }]
-            );
+            assert_eq!(spans, [Span::new(0, 2), Span::new(16, 21)]);
         }
     }
 

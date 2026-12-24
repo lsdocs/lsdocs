@@ -85,7 +85,7 @@ use tokio::task::JoinSet;
 
 use crate::cache::{self, Cache};
 use crate::entries::{self, Writer};
-use crate::{BuildReport, HostError, add_dependencies, is_safe_output_path, normalize};
+use crate::{BuildReport, HostError, add_dependencies, is_safe_output_path, normalize, places};
 
 /// What the pre-render hooks wrote, for render and [`run_post_render`].
 #[derive(Debug, Default)]
@@ -844,6 +844,7 @@ impl<'a> Run<'a> {
             .diagnostics
             .into_iter()
             .map(|mut diag| {
+                places::locate(&mut diag, &document.sources);
                 diag.source.get_or_insert_with(|| source.clone());
                 diag
             })
@@ -975,6 +976,9 @@ impl<'a> Run<'a> {
             .extend(std::mem::take(&mut result.dependencies));
         let documents = std::mem::take(&mut result.documents);
         let first_new = self.docs.len();
+        for diag in &mut result.diagnostics {
+            places::locate(diag, &[]);
+        }
         if !result.diagnostics.is_empty() {
             self.diagnostics
                 .push(((rank, (usize::MAX, 0), 0), result.diagnostics));
