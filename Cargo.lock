@@ -547,7 +547,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#a322515f91179fbd215d4e42b511ce11e67940ca"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#4fca399e13ed51e6545ecdf782caa94c7c1b9a49"
 dependencies = [
  "serde",
 ]
@@ -1063,7 +1063,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#0a9d6a31899080e3066d182ff4be245d9667e955"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#41beb259cc48b4b96aca91dd4e36e6c356b516cd"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1077,10 +1077,11 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#a322515f91179fbd215d4e42b511ce11e67940ca"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#4fca399e13ed51e6545ecdf782caa94c7c1b9a49"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
+ "minijinja",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -1090,7 +1091,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-python"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#6c742c5eb418f2505c75b13e0c1bfa855d60e0ce"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#65c8dfa20c8a9ae48876cc90e684acc85bcf9dbb"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1105,7 +1106,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-rust"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#d5ead8c287438b3eb2f84ed13a50b12222aaf2e7"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#e2c35550eaf3d61504b815c56ba8e8742f0b495b"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1118,7 +1119,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-typescript"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#e570efed94651283ed4c1701fd968a7bca814a67"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#d609438f211e39b7089521888115887ab106c41e"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -2158,7 +2159,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2511,7 +2512,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2881,7 +2882,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
