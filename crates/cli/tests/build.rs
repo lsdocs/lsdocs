@@ -769,7 +769,7 @@ fn graph_flag_prints_order() {
     assert!(!out.exists(), "--graph must not write the output directory");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let first = stdout.lines().next().unwrap();
-    assert_eq!(first, "1. draft document sphinx/collect (priority 700)");
+    assert_eq!(first, "1. generate document sphinx/only (priority 600)");
     assert!(
         stdout.lines().any(|l| l.starts_with("  after: ")),
         "{stdout}"
