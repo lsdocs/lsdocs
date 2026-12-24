@@ -119,8 +119,10 @@ fn pages_for_a_package() {
     let project = geo(PYTHON);
     project.build();
     let home = project.page("index.html");
-    // The navigation, and the reference.
-    assert_has(&home, "href=\"api/index.html\"");
+    // Only the navigation has these.
+    for page in ["index", "geo/index", "geo/Point", "geo/shapes/index"] {
+        assert_has(&home, &format!("href=\"api/{page}.html\""));
+    }
     let circle = "api/geo/shapes/Circle.html#py.geo.shapes.Circle";
     assert_has(&home, &format!("href=\"{circle}\""));
     for (page, text) in [
@@ -177,8 +179,7 @@ fn later_builds_see_changes() {
     let point = project.page("api/geo/Point.html");
     assert_has(&point, "By hand");
     assert_has(&point, "A point.");
-    let link = "href=\"Point.html#py.geo.Point\"";
-    assert_has(&project.page("api/geo/index.html"), link);
+    assert!(!point.contains("Two Point"), "{point}");
 
     std::fs::remove_file(project.0.join("docs/api/geo/Point.md")).unwrap();
     project.build();
