@@ -307,3 +307,25 @@ fn pages_for_c_and_cpp() {
         assert_has(&project.page(page), text);
     }
 }
+
+/// Another build, with the cache of the first, sees a stub that is added
+/// beside a module only read for a re-export.
+#[test]
+fn stub_added_after_a_build() {
+    let project =
+        geo("paths = [\"src/geo\"]\n\n[pages]\nroot = \"api\"\ntitle = \"Python *API*\"\n");
+    project.write("src/geo/__init__.py", "from ._in.x import area\n");
+    project.write(
+        "src/geo/_in/x.py",
+        "def area():\n    \"\"\"From the module.\"\"\"\n",
+    );
+    project.build();
+    assert_has(&project.page("api/index.html"), "Python *API*");
+    assert_has(&project.page("api/geo/index.html"), "From the module.");
+    project.write(
+        "src/geo/_in/x.pyi",
+        "def area():\n    \"\"\"From the stub.\"\"\"\n",
+    );
+    project.build();
+    assert_has(&project.page("api/geo/index.html"), "From the stub.");
+}

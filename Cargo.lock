@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#4fca399e13ed51e6545ecdf782caa94c7c1b9a49"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#d2ec426abefdefe8541e37bfc80804ba0804c8a2"
 dependencies = [
  "serde",
 ]
@@ -1063,7 +1063,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#41beb259cc48b4b96aca91dd4e36e6c356b516cd"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#cca2c9e9d63f28c4aa2465952c3a673d1733340c"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1077,7 +1077,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#4fca399e13ed51e6545ecdf782caa94c7c1b9a49"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#d2ec426abefdefe8541e37bfc80804ba0804c8a2"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -1086,12 +1086,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "unicode-width",
 ]
 
 [[package]]
 name = "lsdocs-apidoc-python"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#65c8dfa20c8a9ae48876cc90e684acc85bcf9dbb"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#f43063cd97e26ed60f684ca927ee3993f4991d85"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1119,7 +1120,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-typescript"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#d609438f211e39b7089521888115887ab106c41e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#2954423a4feda4e44647e42362070db5e5b52081"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1259,7 +1260,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#e6873fa5f2834d671e073940ca9ac0b83e4a180a"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#957b9a30fc4aba8c20a440262212196c9f2c7676"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -1273,7 +1274,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#e6873fa5f2834d671e073940ca9ac0b83e4a180a"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#957b9a30fc4aba8c20a440262212196c9f2c7676"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1283,7 +1284,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#2e5f63a321de72a4b29f2effc551e4f7f1fa3972"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#ac88df4ce06d418362a53d8976ba273a410522fd"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -1308,7 +1309,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#e6873fa5f2834d671e073940ca9ac0b83e4a180a"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#957b9a30fc4aba8c20a440262212196c9f2c7676"
 dependencies = [
  "bytes",
  "futures-util",
