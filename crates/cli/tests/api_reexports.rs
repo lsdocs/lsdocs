@@ -14,6 +14,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A project in a directory of its own, removed when dropped.
 struct Project(PathBuf);
@@ -27,9 +28,11 @@ impl Drop for Project {
 impl Project {
     /// A project of `files` with the API plugin `builtin`, named `api`.
     fn new(builtin: &str, files: &[(&str, &str)]) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "lsdocs-test-reexports-{}-{builtin}",
-            std::process::id()
+            "lsdocs-test-reexports-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         let project = Self(dir);
@@ -199,4 +202,55 @@ fn typescript_package() {
     project.write("src/impl.ts", "/** Is a disc. */\nexport class Circle {}\n");
     project.build();
     assert_eq!(count(&project.page("index.html"), "Is a disc."), 1);
+}
+
+/// Aliases of a `tsconfig.json` and a `package.json` lead to files, also
+/// once they are added or changed after a build.
+#[test]
+fn typescript_path_aliases() {
+    let project = Project::new(
+        "apidoc-typescript",
+        &[
+            (".git/HEAD", ""),
+            (
+                ".config/lsdocs/api/settings.toml",
+                "paths = [{ path = \"src/index.ts\", module = \"geo\" }]\n",
+            ),
+            (
+                "src/index.ts",
+                "export * from \"@/shapes\";\nexport { late } from \"#late\";\n",
+            ),
+            (
+                "src/shapes.ts",
+                "/** Has corners. */\nexport class Square {}\n",
+            ),
+            (
+                "lib/shapes.ts",
+                "/** Has four corners. */\nexport class Square {}\n",
+            ),
+            ("docs/index.md", "# API\n\n```{ts:auto-module} geo\n```\n"),
+        ],
+    );
+    let shows = |parts: &[(&str, usize)]| {
+        project.build();
+        let index = project.page("index.html");
+        for (part, times) in parts {
+            assert_eq!(count(&index, part), *times, "{part}: {index}");
+        }
+    };
+    let alias = |dir: &str| {
+        let paths = format!("{{ \"@/*\": [\"./{dir}/*\"], }}");
+        let config =
+            format!("{{\n  // Ours.\n  \"compilerOptions\": {{ \"paths\": {paths} }},\n}}\n");
+        project.write("tsconfig.json", &config);
+    };
+    let square = "id=\"ts.geo.Square\"";
+    shows(&[(square, 0), ("Came late.", 0)]);
+    alias("src");
+    shows(&[(square, 1), ("Has corners.", 1)]);
+    alias("lib");
+    shows(&[(square, 1), ("Has corners.", 0), ("Has four corners.", 1)]);
+    project.write("package.json", "{\"imports\": {\"#*\": \"./src/*.js\"}}\n");
+    project.write("src/late.ts", "/** Came late. */\nexport const late = 1;\n");
+    shows(&[(square, 1), ("Came late.", 1)]);
 }
