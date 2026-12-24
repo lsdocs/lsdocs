@@ -95,6 +95,22 @@ impl Pending {
     }
 }
 
+/// The one replacement that turns `old` into `new`: the range of `old` it
+/// replaces, and the length of what is there in `new`.
+pub fn difference(old: &str, new: &str) -> (Range<usize>, usize) {
+    let same = |(a, b): &(u8, u8)| a == b;
+    let start = old.bytes().zip(new.bytes()).take_while(same).count();
+    let (old, new) = (&old.as_bytes()[start..], &new.as_bytes()[start..]);
+    let end = old
+        .iter()
+        .rev()
+        .copied()
+        .zip(new.iter().rev().copied())
+        .take_while(same)
+        .count();
+    (start..start + old.len() - end, new.len() - end)
+}
+
 /// `span` after `replaced` changed length by `delta`: the same before it,
 /// moved after it, `None` if it overlaps it.
 fn shift_span(span: Span, replaced: &Range<usize>, delta: i64) -> Option<Span> {
@@ -173,6 +189,16 @@ mod tests {
         assert_eq!(stored.parse[0].span, Some(Span::new(0, 2)));
         let published: Vec<_> = stored.published().into_iter().map(|d| d.message).collect();
         assert_eq!(published, ["parse", "after"]);
+    }
+
+    #[test]
+    fn differences() {
+        assert_eq!(difference("abcd", "abXYd"), (2..3, 2));
+        assert_eq!(difference("ab", "b"), (0..1, 0));
+        assert_eq!(difference("aa", "aaa"), (2..2, 1));
+        assert_eq!(difference("aaa", "aa"), (2..3, 0));
+        assert_eq!(difference("a", "a"), (1..1, 0));
+        assert_eq!(difference("", "a"), (0..0, 1));
     }
 
     fn edit(start: u32, end: u32) -> TextEdit {

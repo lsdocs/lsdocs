@@ -930,7 +930,25 @@ impl Server {
             }
         }
         for doc in self.docs.values_mut().filter(|d| d.project == Some(id)) {
-            let Some(pending) = doc.edits_since_build.take() else {
+            let pending = doc.edits_since_build.take();
+            let source = project.source_of(&doc.path);
+            let parsed = project
+                .live
+                .as_ref()
+                .is_some_and(|live| source.as_deref().is_some_and(|s| live.parser.handles(s)));
+            if !parsed {
+                // Not a document, which builds read as it is in the editor:
+                // the build read the file as it was saved.
+                if let Some(stored) = fresh.get_mut(&doc.path)
+                    && let Ok(saved) = std::fs::read_to_string(&doc.path)
+                    && saved != doc.text
+                {
+                    let (range, len) = crate::diagnostics::difference(&saved, &doc.text);
+                    stored.shift(range, len);
+                }
+                continue;
+            }
+            let Some(pending) = pending else {
                 continue;
             };
             if !pending.edited() {
@@ -939,9 +957,7 @@ impl Server {
             // Edited during the build: its own parse is newer, and the
             // build's spans move through the edits it did not see (it read
             // the editor text some time after it was asked for).
-            let seen = project
-                .source_of(&doc.path)
-                .and_then(|s| report.source_text(&s));
+            let seen = source.and_then(|s| report.source_text(&s));
             let old = project
                 .stored
                 .get(&doc.path)

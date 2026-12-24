@@ -153,7 +153,12 @@ fn note_ids(
         {
             diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
-                message: format!("id `{id}` is used more than once in this document"),
+                message: match node.span().and_then(|s| s.source) {
+                    None => format!("id `{id}` is used more than once in this document"),
+                    // Reported in another file: only some of the documents
+                    // that show it may have the id twice.
+                    Some(_) => format!("id `{id}` is used more than once in `{source}`"),
+                },
                 source: Some(source.to_owned()),
                 span: node.span(),
                 code: Some("duplicate-id".into()),

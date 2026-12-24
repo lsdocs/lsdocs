@@ -69,3 +69,63 @@ pub(crate) fn settle(report: &mut BuildReport) {
     report.diagnostics = kept;
     report.brought_in = brought_in;
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use lsdocs_protocol::doctree::Span;
+
+    use super::*;
+
+    /// One of several that are the same is kept, the first, and is about
+    /// what was brought in only if all were.
+    #[test]
+    fn the_same_problem_is_kept_once() {
+        let of = |message: &str, span: Span| Diagnostic {
+            message: message.into(),
+            span: Some(span),
+            ..Diagnostic::default()
+        };
+        let (own, brought) = (Span::new(1, 2), Span::new(1, 2).in_source(0));
+        let mut report = BuildReport {
+            diagnostics: vec![
+                of("a", own),
+                of("a", own),
+                of("b", own),
+                of("a", own),
+                of("c", brought),
+                of("d", brought),
+                of("c", brought),
+                of("d", own),
+                of("d", Span::new(1, 3)),
+            ],
+            parsed: 3,
+            ..BuildReport::default()
+        };
+        settle(&mut report);
+        let found: Vec<(&str, u32, bool)> = report
+            .diagnostics
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                (
+                    d.message.as_str(),
+                    d.span.unwrap().end,
+                    report.is_brought_in(i),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("a", 2, false),
+                ("b", 2, false),
+                ("c", 2, true),
+                ("d", 2, false),
+                ("d", 3, false)
+            ]
+        );
+        assert_eq!(report.parser_diagnostics().len(), 2);
+    }
+}

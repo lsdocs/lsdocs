@@ -2785,6 +2785,25 @@ mod tests {
         }
     }
 
+    /// Reports a problem in the first other file of every document, which
+    /// it leaves as it is.
+    impl lsdocs_plugin_sdk::InspectDocument for Brings {
+        async fn run(
+            &self,
+            doc: &Document,
+            out: &mut lsdocs_plugin_sdk::DocumentOutput,
+            _: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<()> {
+            assert_eq!(doc.sources[0], "notes.ini");
+            out.diagnostic(Diagnostic {
+                message: "seen in notes".into(),
+                span: Some(lsdocs_plugin_sdk::doctree::Span::new(0, 1).in_source(0)),
+                ..Diagnostic::default()
+            });
+            Ok(())
+        }
+    }
+
     /// Problems with what a plugin brought in from another file are in that
     /// file, and one that several documents show is reported once.
     #[tokio::test]
@@ -2799,6 +2818,11 @@ mod tests {
                 .cacheable()
                 .hook(
                     Hook::document("bring", Stage::Draft).writes_all_nodes(),
+                    Brings,
+                )
+                .hook(
+                    Hook::document("look", Stage::Layout)
+                        .reads_nodes([lsdocs_plugin_sdk::Kind::Anchor]),
                     Brings,
                 )
                 .hook(Hook::project("all", Stage::Index), Brings)
@@ -2821,11 +2845,20 @@ mod tests {
                 ("error: a.txt: nowhere in a.txt".to_owned(), false),
                 ("error: a.txt: of the project".to_owned(), false),
                 ("error: b.txt: nowhere in b.txt".to_owned(), false),
+                ("error: notes.ini:1:1: seen in notes".to_owned(), true),
                 ("error: notes.ini:2:1: in notes".to_owned(), true),
+                // Of each page, which has the id twice.
                 (
                     format!(
                         "warning[duplicate-id]: {file}:3:1: id `twice` is used more than once \
-                         in this document"
+                         in `a.txt`"
+                    ),
+                    true,
+                ),
+                (
+                    format!(
+                        "warning[duplicate-id]: {file}:3:1: id `twice` is used more than once \
+                         in `b.txt`"
                     ),
                     true,
                 ),

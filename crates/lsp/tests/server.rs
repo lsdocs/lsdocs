@@ -174,6 +174,32 @@ impl InspectDocument for Links {
     }
 }
 
+/// How often [`Code`] ran.
+static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Reports the `BAD` in `code.h`, which no parser takes, as it is on disk;
+/// the code is `run-` and which run it is.
+struct Code;
+
+impl RunProject for Code {
+    async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+        let dir = ctx.project().source_dir.clone().unwrap_or_default();
+        let text = std::fs::read_to_string(Path::new(&dir).join("code.h")).unwrap_or_default();
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(at) = text.find("BAD") {
+            out.diagnostic(Diagnostic {
+                severity: Severity::Warning,
+                message: "bad".into(),
+                code: Some(format!("run-{run}")),
+                source: Some("code.h".into()),
+                span: Some(Span::new(at as u32, at as u32 + 3)),
+                ..Diagnostic::default()
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Signalled when [`Gate`] starts; releases it.
 static ENTERED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static RELEASE: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -199,6 +225,9 @@ fn builtins() -> lsdocs_host::Builtins {
         })
         .with("gate", || {
             Plugin::new("gate", "0").hook(Hook::project("gate", Stage::Draft), Gate)
+        })
+        .with("code", || {
+            Plugin::new("code", "0").hook(Hook::project("code", Stage::Draft), Code)
         })
         .with("todo", || Plugin::new("todo", "0").parser(Todo))
         .with("links", || {
@@ -504,6 +533,43 @@ async fn save_publishes_build_diagnostics() {
     ]);
     client.change(&a, 3, edits).await;
     client.published(&uri(&a), |l| l.is_empty()).await;
+    assert!(client.stop().await.is_ok());
+}
+
+/// A build reads a file that is not a document from disk: what it finds
+/// there is shown where that is in the editor's unsaved text.
+#[tokio::test]
+async fn build_diagnostics_in_an_unsaved_source_file() {
+    let root = dir("unsaved-source");
+    project(&root, &[("a.txt", "one\n"), ("code.h", "x\nBAD y\n")]);
+    let config = format!("{CONFIG}\n[[plugins]]\nname = \"code\"\nbuiltin = \"code\"\n");
+    std::fs::write(root.join("lsdocs.toml"), config).unwrap();
+    let (a, code) = (root.join("docs/a.txt"), root.join("docs/code.h"));
+    let (mut client, _) = Client::start(&root, json!({})).await;
+    client.open(&a, "one\n").await;
+    client.open(&code, "x\nBAD y\n").await;
+    let at = |line: u32, c: u32| json!({"line": line, "character": c});
+    let list = client.published(&uri(&code), |l| l.len() == 1).await;
+    assert_eq!(list[0]["range"]["start"], at(1, 0));
+    let before = list[0]["code"].clone();
+    let edit = json!([{"range": {"start": at(0, 0), "end": at(0, 0)}, "text": "new\nlines\n"}]);
+    client.change(&code, 2, edit).await;
+    // Twice: the edit is before the last build then.
+    let mut last = before;
+    for _ in 0..2 {
+        client
+            .notify(
+                "textDocument/didSave",
+                json!({"textDocument": {"uri": uri(&a)}}),
+            )
+            .await;
+        let list = client
+            .published(&uri(&code), |l| l.len() == 1 && l[0]["code"] != last)
+            .await;
+        assert_eq!(list[0]["range"]["start"], at(3, 0), "{list:?}");
+        assert_eq!(list[0]["range"]["end"], at(3, 3), "{list:?}");
+        last = list[0]["code"].clone();
+    }
     assert!(client.stop().await.is_ok());
 }
 
