@@ -21,7 +21,8 @@
 //!
 //! A result may list files it depends on (`dependencies`, such as included
 //! files); its entry records a digest of each (or that it was missing), and
-//! is only reused while they are unchanged.
+//! is only reused while they are unchanged. A directory among them is
+//! unchanged while no name in it comes or goes.
 //!
 //! Cached results replay the diagnostics they carry; logs, progress and
 //! diagnostics a plugin sent as notifications are not replayed.
@@ -370,9 +371,26 @@ struct EntryRef<'a, T> {
 }
 
 /// A digest of the file at `path` (relative to `root`, or absolute), or
-/// `None` if it cannot be read.
+/// `None` if it cannot be read. A directory's is of the names in it, but
+/// for hidden ones, which editors make.
 fn file_digest(root: &Path, path: &str) -> Option<String> {
-    let bytes = std::fs::read(root.join(path)).ok()?;
+    let path = root.join(path);
+    if path.is_dir() {
+        let mut names: Vec<String> = std::fs::read_dir(&path)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        names.sort();
+        // No name has a slash.
+        return Some(
+            blake3::hash(names.join("/").as_bytes())
+                .to_hex()
+                .to_string(),
+        );
+    }
+    let bytes = std::fs::read(path).ok()?;
     Some(blake3::hash(&bytes).to_hex().to_string())
 }
 
@@ -385,4 +403,45 @@ pub(crate) fn digest(value: &impl Serialize) -> Vec<u8> {
 /// The cache directory of the project at `root`.
 pub fn dir(root: &Path) -> PathBuf {
     root.join(DIR)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A result that depends on a directory is reused until a name in it
+    /// comes or goes, whatever is in the files.
+    #[test]
+    fn directory_is_its_list_of_names() {
+        let root = std::env::temp_dir().join(format!("lsdocs-cache-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/inner")).unwrap();
+        std::fs::write(root.join("src/a.py"), "a").unwrap();
+        let cache = Cache::new(
+            root.join(DIR),
+            &InitializeParams {
+                project: ProjectInfo {
+                    root: Some(root.to_string_lossy().into_owned()),
+                    ..ProjectInfo::default()
+                },
+                ..InitializeParams::default()
+            },
+        );
+        cache.put("key", &1, &["src".to_owned()]);
+        let hit = || cache.get::<i32>("key").is_some();
+        assert!(hit());
+        std::fs::write(root.join("src/a.py"), "other").unwrap();
+        std::fs::write(root.join("src/inner/b.py"), "b").unwrap();
+        std::fs::write(root.join("src/.a.py.swp"), "").unwrap();
+        assert!(hit());
+        std::fs::write(root.join("src/c.py"), "c").unwrap();
+        assert!(!hit());
+        std::fs::remove_file(root.join("src/c.py")).unwrap();
+        assert!(hit());
+        std::fs::remove_dir_all(root.join("src")).unwrap();
+        assert!(!hit());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
