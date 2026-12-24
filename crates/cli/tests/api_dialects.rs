@@ -511,3 +511,82 @@ fn jsdoc_comments_are_inherited() {
         assert!(!shown.contains("inheritDoc"), "{shown}");
     }
 }
+
+/// Names in doc comments link if they are items, `\ref` finds the sections
+/// and anchors of any header, and a label wins over a page's heading.
+#[test]
+fn doxygen_links() {
+    let shapes = r"/** Runs like stop(), not like unknown().
+ * See \ref usage, \ref tail and \ref run().
+ *
+ * | a | b |
+ * |---|---|
+ * | 1 \internal hidden \endinternal | 2 |
+ */
+void run();
+void stop();
+struct Base {
+  /** Flushes, unlike halt().
+   * \section life Life of it
+   * Long. */
+  virtual void flush();
+  void halt();
+};
+struct Derived : Base {
+  void flush() override;
+};
+";
+    let usage = r"/** Helps.
+ * \section usage Using run()
+ * So.
+ *
+ * \anchor tail
+ *
+ * The end. */
+void help();
+";
+    let project = Project::new(
+        "parser-myst",
+        "apidoc-clang",
+        "include",
+        &[
+            ("include/shapes.hpp", shapes),
+            ("include/usage.hpp", usage),
+            ("docs/index.md", "# Home\n\n## Usage\n\nAnother.\n"),
+        ],
+    );
+    project.write(
+        ".config/lsdocs/api/settings.toml",
+        "paths = [\"include\"]\n\n[pages]\nroot = \"api\"\n",
+    );
+    project.build();
+    let shapes = project.page("api/cpp/shapes.hpp/index.html");
+    let run = item(&shapes, "cpp.run");
+    in_order(
+        run,
+        &[
+            "href=\"#cpp.stop\"><code>stop()</code></a>, not like unknown().",
+            "usage.hpp/index.html#usage\">Using run()</a>",
+            "usage.hpp/index.html#tail\">tail</a>",
+            "href=\"#cpp.run\"",
+            "<td>1",
+            "<td>2</td>",
+        ],
+    );
+    assert!(!run.contains("hidden"), "{run}");
+    // The override has the comment of the base, and links as it does.
+    for id in ["cpp.Base.flush", "cpp.Derived.flush"] {
+        let flush = item(&shapes, id);
+        in_order(flush, &["unlike <a href=\"#cpp.Base.halt\">", "Life of it"]);
+    }
+    let usage = project.page("api/cpp/usage.hpp/index.html");
+    in_order(
+        item(&usage, "cpp.help"),
+        &[
+            "<section id=\"usage\">",
+            "Using <a href=",
+            "id=\"tail\"",
+            "The end.",
+        ],
+    );
+}
