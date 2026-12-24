@@ -59,13 +59,22 @@ pub async fn serve(
     builtins: &Builtins,
     options: &ServeOptions,
 ) -> Result<(), String> {
+    // As dependencies are.
     let root = crate::project_root(config_path);
+    let root = std::path::absolute(&root).unwrap_or(root);
     let load = || crate::load_config(config_path, overrides.clone());
     let mut session = Session::start(load()?, &root, builtins, &options.build)
         .await
         .map_err(|e| e.to_string())?;
     let output_dir = root.join(&session.config().output_dir);
+    let config_dir = lsdocs_host::config_dir(&root);
+    let began = SystemTime::now();
+    let mut watched = snapshot(&root, &session);
+    let mut config_state = ConfigState::take(config_path, &config_dir, &session);
     rebuild(&mut session).await;
+    let ignore = ignored(&root, session.config());
+    watched = watched.follow(&ignore, session.dependencies(), began);
+    config_state.files = ConfigFiles::take(&session);
 
     let listener = TcpListener::bind(options.addr)
         .await
@@ -85,9 +94,6 @@ pub async fn serve(
         }
     );
 
-    let mut watched = snapshot(&root, &session);
-    let config_dir = lsdocs_host::config_dir(&root);
-    let mut config_state = ConfigState::take(config_path, &config_dir, &session);
     loop {
         let key = tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
@@ -332,13 +338,14 @@ impl Snapshot {
     }
 }
 
-/// The `dependencies` that are not in a directory to `ignore`.
-fn watched<'d>(
-    dependencies: &'d BTreeSet<PathBuf>,
-    ignore: &'d [PathBuf],
-) -> impl Iterator<Item = &'d PathBuf> {
-    let ignored = |path: &PathBuf| ignore.iter().any(|i| path.starts_with(i));
-    dependencies.iter().filter(move |path| !ignored(path))
+/// The `dependencies` but for the directories in one to `ignore`: a build
+/// changes their lists itself. A file there may be a source.
+fn watched<'a>(
+    dependencies: &'a BTreeSet<PathBuf>,
+    ignore: &'a [PathBuf],
+) -> impl Iterator<Item = &'a PathBuf> {
+    let own = |path: &Path| ignore.iter().any(|dir| path.starts_with(dir)) && path.is_dir();
+    dependencies.iter().filter(move |path| !own(path))
 }
 
 /// The project config, every plugin's settings under `.config/`, and the
@@ -646,10 +653,13 @@ mod tests {
             dir.join("lib/missing.py"),
             root.join("a.md"),
             out.clone(),
+            out.join("own.py"),
         ]);
         let now = || Snapshot::take(&root, &ignore, &deps);
         assert_ne!(now(), before);
         let followed = before.clone().follow(&ignore, &deps, later);
+        assert!(!followed.dependencies.contains_key(&out));
+        assert!(followed.dependencies.contains_key(&out.join("own.py")));
         assert_eq!(now(), followed);
         // Written since the build began.
         assert_ne!(
@@ -658,9 +668,6 @@ mod tests {
                 .clone()
                 .follow(&ignore, &deps, SystemTime::UNIX_EPOCH)
         );
-        // The output is no source, though a plugin looked in it.
-        std::fs::write(out.join("a.html"), "").unwrap();
-        assert_eq!(now(), followed);
         std::fs::write(dir.join("lib/missing.py"), "").unwrap();
         assert_ne!(now(), followed);
         std::fs::remove_file(dir.join("lib/missing.py")).unwrap();

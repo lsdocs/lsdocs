@@ -251,6 +251,12 @@ fn pages_at_one_address() {
     assert_has(&stderr, "`a.md`");
     assert_has(&stderr, "`a.rst`");
     std::fs::remove_file(project.0.join("docs/a.rst")).unwrap();
+    // A file that is copied, too.
+    project.write("docs/a.html", "<p>Three</p>");
+    let stderr = project.fail();
+    assert_has(&stderr, "`a.html` is written by both");
+    assert_has(&stderr, "the copied file `a.html`");
+    std::fs::remove_file(project.0.join("docs/a.html")).unwrap();
 
     let config = std::fs::read_to_string(project.0.join("lsdocs.toml")).unwrap();
     let second = "[[plugins]]\nname = \"cc\"\nbuiltin = \"apidoc-clang\"\n\n";

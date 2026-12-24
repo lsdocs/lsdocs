@@ -1018,6 +1018,9 @@ impl<'a> Run<'a> {
                         format!("plugin `{}` generated too", self.clients[by.plugin].name())
                     }
                     Some(_) => "it generated before".to_owned(),
+                    None if new.iter().any(|d: &Document| d.source == *source) => {
+                        "it generated twice".to_owned()
+                    }
                     None => "is taken".to_owned(),
                 })
             };

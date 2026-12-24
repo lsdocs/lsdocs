@@ -1001,7 +1001,9 @@ async fn run_pipeline(
             let path = format!("{stem}.{}", result.extension);
             let writer = format!("{} (the page of `{source}`)", renderer.name());
             if let Some(earlier) = owners.get(&under(&path)) {
-                report.diagnostics.push(clash(&path, earlier, &writer));
+                report
+                    .diagnostics
+                    .push(clash(&under(&path), earlier, &writer));
                 continue;
             }
             owners.insert(under(&path), writer);
@@ -1047,7 +1049,13 @@ async fn run_pipeline(
     // `files`: every entry, after the pages and copied files. A path taken
     // twice is an error.
     for rel in &assets {
-        owners.insert(under(rel), format!("the copied file `{rel}`"));
+        let writer = format!("the copied file `{rel}`");
+        if let Some(earlier) = owners.get(&under(rel)) {
+            report
+                .diagnostics
+                .push(clash(&under(rel), earlier, &writer));
+        }
+        owners.insert(under(rel), writer);
     }
     for entry in files {
         let file: FileEntry = match serde_json::from_value(entry.value) {
