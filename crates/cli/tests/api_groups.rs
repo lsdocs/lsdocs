@@ -228,13 +228,14 @@ fn rust_module_lays_out_a_group() {
 }
 
 /// Checks that the group `helpers` shows the overloaded `item`, whose tag
-/// is in the comment of an overload that is not shown.
+/// is in the comment of one overload, with the comments of both.
 fn check_overload(project: &Project, item: &str) {
     project.build();
     let page = project.page("index.html");
     assert!(ids(&page).contains(&item), "{page}");
-    assert!(page.contains("Of a number."), "{page}");
-    assert!(!page.contains("Of a string."), "{page}");
+    for comment in ["Of a number.", "Of a string."] {
+        assert_eq!(page.matches(comment).count(), 1, "{page}");
+    }
 }
 
 #[test]
