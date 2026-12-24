@@ -1120,7 +1120,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-typescript"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#87de82a45bce2d1bebc56ffe3d42b4af2ddf6c29"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#e8f0d80c277d1bc3c9bfd5f689a5eafad2e92528"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
