@@ -8,6 +8,7 @@
     feature = "parser-myst",
     feature = "parser-rst",
     feature = "render-html",
+    feature = "sphinx-addons",
     feature = "transform-links",
     feature = "transform-nav"
 ))]
@@ -44,6 +45,7 @@ impl Project {
         let config: String = [
             ("markdown", "parser-myst"),
             ("rst", "parser-rst"),
+            ("addons", "sphinx-addons"),
             ("api", builtin),
             ("nav", "transform-nav"),
             ("links", "transform-links"),
@@ -137,6 +139,30 @@ fn pages_for_a_package() {
     let shapes = project.page("api/geo/shapes/index.html");
     assert_has(&shapes, "href=\"Circle.html#py.geo.shapes.Circle\"");
     assert!(!shapes.contains("id=\"py.geo.shapes.Circle\""), "{shapes}");
+}
+
+/// Navigation that follows the toctree of the home page goes on below the
+/// generated index it names.
+#[test]
+fn pages_below_a_toctree() {
+    let project = geo(PYTHON);
+    project.write(
+        "docs/index.md",
+        "# Home\n\n```{toctree}\n:hidden:\n\nguide\napi/index\n```\n",
+    );
+    project.write("docs/guide.md", "# Guide\n");
+    project.build();
+    let home = project.page("index.html");
+    for page in [
+        "guide",
+        "api/index",
+        "api/geo/index",
+        "api/geo/Point",
+        "api/geo/shapes/index",
+        "api/geo/shapes/Circle",
+    ] {
+        assert_has(&home, &format!("href=\"{page}.html\""));
+    }
 }
 
 /// What a later build finds changed, with the results of the one before in
