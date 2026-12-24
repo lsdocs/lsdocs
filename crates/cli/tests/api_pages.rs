@@ -15,7 +15,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A project in a directory of its own, removed when dropped.
@@ -67,14 +67,25 @@ impl Project {
         std::fs::write(path, text).unwrap();
     }
 
-    /// Builds the project, which must succeed without a warning.
-    fn build(&self) {
-        let output = Command::new(env!("CARGO_BIN_EXE_lsdocs"))
+    fn run(&self) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_lsdocs"))
             .args(["build", "--config"])
             .arg(self.0.join("lsdocs.toml"))
             .env_remove("LSDOCS_LOG")
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    /// Builds the project, which must fail; what it reports.
+    fn fail(&self) -> String {
+        let output = self.run();
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+
+    /// Builds the project, which must succeed without a warning.
+    fn build(&self) {
+        let output = self.run();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         assert!(!stderr.contains("warning"), "{stderr}");
@@ -226,6 +237,37 @@ fn links_go_to_a_written_page() {
         "href=\"round.html#py.geo.shapes.Circle\"",
     );
     assert_has(&project.page("api/geo/shapes/Circle.html"), "Is round.");
+}
+
+/// Two pages at one address are an error that names both, whatever their
+/// markup.
+#[test]
+fn pages_at_one_address() {
+    let project = geo(PYTHON);
+    project.write("docs/a.md", "# One\n");
+    project.write("docs/a.rst", "Two\n===\n");
+    let stderr = project.fail();
+    assert_has(&stderr, "`a.html` is written by both");
+    assert_has(&stderr, "`a.md`");
+    assert_has(&stderr, "`a.rst`");
+    std::fs::remove_file(project.0.join("docs/a.rst")).unwrap();
+
+    let config = std::fs::read_to_string(project.0.join("lsdocs.toml")).unwrap();
+    let second = "[[plugins]]\nname = \"cc\"\nbuiltin = \"apidoc-clang\"\n\n";
+    project.write("lsdocs.toml", &format!("{second}{config}"));
+    project.write("include/a.h", "int a(void);\n");
+    let settings = "paths = [\"include\"]\n\n[pages]\nroot = \"api\"\n";
+    project.write(".config/lsdocs/cc/settings.toml", settings);
+    let stderr = project.fail();
+    assert_has(
+        &stderr,
+        "plugin `cc` generated a document at `api/index.md`, which plugin `api` generated too",
+    );
+    project.write(
+        ".config/lsdocs/cc/settings.toml",
+        &format!("{settings}markup = \"rst\"\n"),
+    );
+    assert_has(&project.fail(), "`api/index.html` is written by both");
 }
 
 /// The languages of one plugin each have a directory; what a header puts in

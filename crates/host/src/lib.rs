@@ -999,10 +999,12 @@ async fn run_pipeline(
                 _ => &source,
             };
             let path = format!("{stem}.{}", result.extension);
-            owners.insert(
-                under(&path),
-                format!("{} (the page of `{source}`)", renderer.name()),
-            );
+            let writer = format!("{} (the page of `{source}`)", renderer.name());
+            if let Some(earlier) = owners.get(&under(&path)) {
+                report.diagnostics.push(clash(&path, earlier, &writer));
+                continue;
+            }
+            owners.insert(under(&path), writer);
             outputs.push((under(&path), result.output));
             if wants_pages {
                 pages.push(RenderedPage {
@@ -1078,12 +1080,7 @@ async fn run_pipeline(
             },
         };
         if let Some(earlier) = owners.get(&path) {
-            report.diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                message: format!("`{path}` is written by both {earlier} and {writer}"),
-                code: Some("output-path-clash".into()),
-                ..Diagnostic::default()
-            });
+            report.diagnostics.push(clash(&path, earlier, &writer));
             continue;
         }
         let bytes = match file.content {
@@ -1209,6 +1206,16 @@ fn add_diagnostics(report: &mut BuildReport, source: &str, diagnostics: Vec<Diag
             d.source.get_or_insert_with(|| source.to_owned());
             d
         }));
+}
+
+/// The error of two writers of one output path.
+fn clash(path: &str, earlier: &str, later: &str) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Error,
+        message: format!("`{path}` is written by both {earlier} and {later}"),
+        code: Some("output-path-clash".into()),
+        ..Diagnostic::default()
+    }
 }
 
 /// Whether a plugin-chosen output path stays inside the output directory:

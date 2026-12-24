@@ -1006,15 +1006,27 @@ impl<'a> Run<'a> {
         let mut problems = Vec::new();
         let mut new = Vec::new();
         for mut document in documents {
-            if !is_safe_output_path(&document.source)
-                || !self.all_sources.insert(document.source.clone())
-            {
+            let source = &document.source;
+            let wrong = if !is_safe_output_path(source) {
+                Some("is not a valid path".to_owned())
+            } else if self.all_sources.insert(source.clone()) {
+                None
+            } else {
+                let earlier = self.generated.iter().find(|(_, s)| s == source);
+                Some(match earlier {
+                    Some((by, _)) if by.plugin != g.plugin => {
+                        format!("plugin `{}` generated too", self.clients[by.plugin].name())
+                    }
+                    Some(_) => "it generated before".to_owned(),
+                    None => "is taken".to_owned(),
+                })
+            };
+            if let Some(wrong) = wrong {
                 problems.push(Diagnostic {
                     severity: Severity::Error,
                     message: format!(
-                        "plugin `{}` generated a document at `{}`, which is taken or not a valid path",
+                        "plugin `{}` generated a document at `{source}`, which {wrong}",
                         self.clients[g.plugin].name(),
-                        document.source
                     ),
                     ..Diagnostic::default()
                 });
