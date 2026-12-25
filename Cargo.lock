@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#584f6df9ea5f3c0276256802dcd394219f891c0e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#a2edadd00e58d26f6ed44f14f5754337414a0ff0"
 dependencies = [
  "serde",
 ]
@@ -1063,7 +1063,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#9f954aafce4614fc087b656066c569a5372af6ff"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#bb1cad2fae04692659b5eb9a52d7034d78841f2e"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1077,7 +1077,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#584f6df9ea5f3c0276256802dcd394219f891c0e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#a2edadd00e58d26f6ed44f14f5754337414a0ff0"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -1092,7 +1092,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-python"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#3a4c48ea47a7d6ede1d71ee8d301e704f1cb9afa"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#7a7bc8b3a20c79ef7f4a9a546c960abddbe425f5"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1107,7 +1107,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-rust"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#ad0f2c533eb2b334c4fcedf1711313753303a2e1"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#64503fbe0fe31c5c8f32df4220f20b596f70a3c8"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1120,15 +1120,17 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-typescript"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#e26237af0f65ab8e98b847e7db338ba818fa33df"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#efddc01863eefe6cc73e68812f75689127ec8fbb"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
  "lsdocs-plugin-sdk",
  "oxc_allocator",
  "oxc_ast",
+ "oxc_ast_visit",
  "oxc_parser",
  "oxc_span",
+ "oxc_syntax",
  "serde",
  "serde_json",
 ]
