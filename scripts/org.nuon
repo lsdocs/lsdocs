@@ -42,6 +42,9 @@
     lsdocs-apidoc-clang: [
         lsdocs-apidoc-clang
     ],
+    lsdocs-apidoc-lua: [
+        lsdocs-apidoc-lua
+    ],
     lsdocs-sphinx-addons: [
         lsdocs-sphinx-addons
     ],

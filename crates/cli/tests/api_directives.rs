@@ -5,6 +5,7 @@
 // These tests build projects with the built-in plugins.
 #![cfg(all(
     feature = "apidoc-clang",
+    feature = "apidoc-lua",
     feature = "apidoc-python",
     feature = "apidoc-rust",
     feature = "parser-myst",
@@ -345,4 +346,44 @@ fn rust_methods_of_one_name() {
     }
     ids.dedup();
     assert_eq!(ids.len(), 2, "{ids:?}");
+}
+
+/// Lua from Markdown and reStructuredText, and a problem in a doc comment
+/// at its place in the source file.
+#[test]
+fn lua() {
+    let project = Project::new(
+        "apidoc-lua",
+        "paths = [\"geo.lua\"]\n",
+        &[
+            (
+                "geo.lua",
+                "local M = {}\n\n--- A shape.\n---@class Shape\nlocal Shape = {}\n\n\
+                 --- Scales it.\n---@param by number How much.\nfunction Shape:scale(by) end\n\n\
+                 --- The area, see [this](lua://Missing).\n---@param s Shape\nfunction M.area(s) end\n\n\
+                 return M\n",
+            ),
+            (
+                "docs/index.md",
+                "# API\n\n```{lua:auto-class} Shape\n```\n\n{lua:func}`geo.area`\n",
+            ),
+            (
+                "docs/area.rst",
+                "Area\n====\n\n.. lua:auto-function:: geo.area\n\n:lua:meth:`Shape:scale`\n",
+            ),
+        ],
+    );
+    let stderr = project.build().replace('\\', "/");
+    assert_eq!(count(&stderr, "warning"), 1, "{stderr}");
+    assert!(stderr.contains("geo.lua:11:"), "{stderr}");
+    assert!(stderr.contains("`Missing`"), "{stderr}");
+    let (index, area) = (project.page("index.html"), project.page("area.html"));
+    for text in ["A shape.", "Scales it.", "How much."] {
+        assert_eq!(count(&index, text), 1, "{index}");
+    }
+    let link = "href=\"area.html#lua.geo.area\"";
+    assert_eq!(count(&index, link), 1, "{index}");
+    assert_eq!(count(&area, "The area, see"), 1, "{area}");
+    let link = "href=\"index.html#lua.Shape.scale\"";
+    assert_eq!(count(&area, link), 1, "{area}");
 }

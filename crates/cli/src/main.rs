@@ -213,6 +213,8 @@ fn builtins() -> Builtins {
     let builtins = Builtins::new();
     #[cfg(feature = "apidoc-clang")]
     let builtins = builtins.with("apidoc-clang", lsdocs_apidoc_clang::plugin);
+    #[cfg(feature = "apidoc-lua")]
+    let builtins = builtins.with("apidoc-lua", lsdocs_apidoc_lua::plugin);
     #[cfg(feature = "apidoc-python")]
     let builtins = builtins.with("apidoc-python", lsdocs_apidoc_python::plugin);
     #[cfg(feature = "apidoc-rust")]
@@ -598,6 +600,7 @@ mod tests {
     #[test]
     #[cfg(all(
         feature = "apidoc-clang",
+        feature = "apidoc-lua",
         feature = "apidoc-python",
         feature = "apidoc-rust",
         feature = "apidoc-typescript",
@@ -620,6 +623,7 @@ mod tests {
             super::builtins().names(),
             [
                 "apidoc-clang",
+                "apidoc-lua",
                 "apidoc-python",
                 "apidoc-rust",
                 "apidoc-typescript",
@@ -644,6 +648,7 @@ mod tests {
     fn no_features_no_builtins() {
         #[cfg(not(any(
             feature = "apidoc-clang",
+            feature = "apidoc-lua",
             feature = "apidoc-python",
             feature = "apidoc-rust",
             feature = "apidoc-typescript",
