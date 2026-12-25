@@ -375,6 +375,8 @@ fn pages_for_lua() {
             "api/geo/index.html",
             "href=\"circle/Circle.html#lua.Circle\"",
         ),
+        // In the table of what the module holds.
+        ("api/geo/index.html", "Is round."),
         ("api/geo/circle/Circle.html", "Is round."),
         ("api/geo/circle/Circle.html", "Makes it larger."),
         ("api/geo/circle/Circle.html", "The radius."),
