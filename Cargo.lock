@@ -1354,7 +1354,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-sphinx-addons"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#92dee176ed9a96698a61ce6a1165a8fc4b4834cd"
+source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#ccbcbd4826c8dba0eae1bdc39fad5b916405078c"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-rst",
