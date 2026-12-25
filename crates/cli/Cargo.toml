@@ -36,6 +36,7 @@ lsdocs-transform-highlight = { workspace = true, optional = true }
 lsdocs-transform-links = { workspace = true, optional = true }
 lsdocs-sphinx-addons = { workspace = true, optional = true }
 lsdocs-extras-plugin = { workspace = true, optional = true }
+lsdocs-apidoc-lua = { workspace = true, optional = true }
 lsdocs-apidoc-python = { workspace = true, optional = true }
 lsdocs-apidoc-typescript = { workspace = true, optional = true }
 lsdocs-apidoc-rust = { workspace = true, optional = true }
@@ -56,6 +57,7 @@ rustix.workspace = true
 # (1.97); without them lsdocs builds on the workspace's.
 default = [
     "apidoc-clang",
+    "apidoc-lua",
     "apidoc-python",
     "apidoc-rust",
     "apidoc-typescript",
@@ -96,6 +98,8 @@ apidoc-rust = ["dep:lsdocs-apidoc-rust"]
 # C and C++ in one builtin. Needs no more than the workspace's MSRV,
 # and no LLVM to build; using it needs libclang installed.
 apidoc-clang = ["dep:lsdocs-apidoc-clang"]
+# Needs no more than the workspace's MSRV, and no Lua installed.
+apidoc-lua = ["dep:lsdocs-apidoc-lua"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["process"] }

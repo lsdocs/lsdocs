@@ -26,6 +26,7 @@ lsdocs-parser-rst = { git = "https://github.com/lsdocs/lsdocs-rst", branch = "ma
 lsdocs-transform-toc = { git = "https://github.com/lsdocs/lsdocs-transform-toc", branch = "main", version = "0.1.0" }
 lsdocs-transform-highlight = { git = "https://github.com/lsdocs/lsdocs-transform-highlight", branch = "main", version = "0.1.0" }
 lsdocs-transform-links = { git = "https://github.com/lsdocs/lsdocs-transform-links", branch = "main", version = "0.1.0" }
+lsdocs-apidoc-lua = { git = "https://github.com/lsdocs/lsdocs-apidoc-lua", branch = "main", version = "0.1.0" }
 lsdocs-apidoc-python = { git = "https://github.com/lsdocs/lsdocs-apidoc-python", branch = "main", version = "0.1.0" }
 lsdocs-apidoc-typescript = { git = "https://github.com/lsdocs/lsdocs-apidoc-typescript", branch = "main", version = "0.1.0" }
 lsdocs-apidoc-rust = { git = "https://github.com/lsdocs/lsdocs-apidoc-rust", branch = "main", version = "0.1.0" }

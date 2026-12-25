@@ -4,6 +4,7 @@
 // These tests build projects with the built-in plugins.
 #![cfg(all(
     feature = "apidoc-clang",
+    feature = "apidoc-lua",
     feature = "apidoc-python",
     feature = "parser-myst",
     feature = "parser-rst",
@@ -328,4 +329,57 @@ fn stub_added_after_a_build() {
     );
     project.build();
     assert_has(&project.page("api/geo/index.html"), "From the stub.");
+}
+
+/// A Lua module that holds a class of another file, and one that is a
+/// `---@meta` file.
+#[test]
+fn pages_for_lua() {
+    let project = Project::new(
+        "apidoc-lua",
+        "paths = [\"lua\"]\n\n[pages]\nroot = \"api\"\nsplit = \"class\"\n",
+        &[
+            (
+                "lua/geo/init.lua",
+                "--- Geometry.\n\nlocal M = { Circle = require(\"geo.circle\") }\n\n\
+                 --- The area of a [circle](lua://Circle).\n---@param c Circle\n---@return number\n\
+                 function M.area(c) end\n\nreturn M\n",
+            ),
+            (
+                "lua/geo/circle.lua",
+                "--- Is round.\n---@class Circle\n---@field r number The radius.\nlocal Circle = {}\n\n\
+                 --- Makes it larger.\n---@param by number\nfunction Circle:grow(by) end\n\nreturn Circle\n",
+            ),
+            (
+                "lua/host.lua",
+                "---@meta host\n\n--- Stops the host.\nfunction stop() end\n",
+            ),
+            (
+                "docs/index.md",
+                "# Home\n\n{lua:meth}`Circle:grow` {lua:func}`geo.area` {lua:func}`stop`\n",
+            ),
+        ],
+    );
+    project.build();
+    let home = project.page("index.html");
+    for link in [
+        "api/geo/circle/Circle.html#lua.Circle.grow",
+        "api/geo/index.html#lua.geo.area",
+        "api/host/index.html#lua.stop",
+    ] {
+        assert_has(&home, &format!("href=\"{link}\""));
+    }
+    for (page, text) in [
+        ("api/geo/index.html", "Geometry."),
+        (
+            "api/geo/index.html",
+            "href=\"circle/Circle.html#lua.Circle\"",
+        ),
+        ("api/geo/circle/Circle.html", "Is round."),
+        ("api/geo/circle/Circle.html", "Makes it larger."),
+        ("api/geo/circle/Circle.html", "The radius."),
+        ("api/host/index.html", "Stops the host."),
+    ] {
+        assert_has(&project.page(page), text);
+    }
 }
