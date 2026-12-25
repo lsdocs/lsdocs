@@ -1161,7 +1161,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#257fd88c7c8c530e243b6b3b2fd12f58ef51adf9"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#1e6c5ff7dcf5f97bbedaaecb12b6f486dce9037c"
 dependencies = [
  "serde",
 ]
@@ -1169,7 +1169,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#bb1cad2fae04692659b5eb9a52d7034d78841f2e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#db037843056f8166a53027e22039118d9f3dcba2"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1183,7 +1183,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-lua"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-lua?branch=main#2a19616da196cb72a6d3be10d0a1966eca7e51bb"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-lua?branch=main#02e9dfaf0c1953b79ffa2339d1267a7487f71d4e"
 dependencies = [
  "emmylua_parser",
  "lsdocs-apidoc",
@@ -1195,7 +1195,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#257fd88c7c8c530e243b6b3b2fd12f58ef51adf9"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#1e6c5ff7dcf5f97bbedaaecb12b6f486dce9037c"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -1210,7 +1210,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-python"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#7a7bc8b3a20c79ef7f4a9a546c960abddbe425f5"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#0695456cddf432b6f806118e136afd807ea55f61"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1225,7 +1225,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-rust"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#64503fbe0fe31c5c8f32df4220f20b596f70a3c8"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-rust?branch=main#d1d058545ea40998641009efd7d5c34d774c8456"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1238,7 +1238,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-typescript"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#efddc01863eefe6cc73e68812f75689127ec8fbb"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-typescript?branch=main#f33eba4649dd3acba1594a8b7e71dad350547980"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
