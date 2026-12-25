@@ -221,7 +221,7 @@ fn unique(title: &str, used: &mut HashSet<String>) -> String {
 
 /// Replaces every `PendingReference` left in `doc` (no plugin resolved
 /// it) with its children, returning a `missing-reference` warning for
-/// each, in document order.
+/// each that is not optional, in document order.
 pub(crate) fn pending_references(doc: &mut Document) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     unwrap_pending(&mut doc.children, &mut diagnostics);
@@ -232,13 +232,15 @@ fn unwrap_pending(nodes: &mut Vec<Node>, diagnostics: &mut Vec<Diagnostic>) {
     let mut i = 0;
     while i < nodes.len() {
         if let Node::PendingReference(r) = &mut nodes[i] {
-            diagnostics.push(Diagnostic {
-                severity: Severity::Warning,
-                message: format!("no target for `{}:{}` `{}`", r.domain, r.role, r.target),
-                span: r.span,
-                code: Some("missing-reference".into()),
-                ..Diagnostic::default()
-            });
+            if !r.optional {
+                diagnostics.push(Diagnostic {
+                    severity: Severity::Warning,
+                    message: format!("no target for `{}:{}` `{}`", r.domain, r.role, r.target),
+                    span: r.span,
+                    code: Some("missing-reference".into()),
+                    ..Diagnostic::default()
+                });
+            }
             // Its children take its place and are looked at next. An
             // untitled one has none (a resolver would have filled them in):
             // it shows its target.
@@ -602,6 +604,39 @@ mod tests {
         assert_eq!(d.code.as_deref(), Some("missing-reference"));
         assert_eq!(d.span, Some(Span::new(4, 5)));
         assert_eq!(d.message, "no target for `py:func` `f`");
+    }
+
+    #[test]
+    fn optional_pending_reference_is_not_reported() {
+        use lsdocs_plugin_sdk::doctree::CodeBlock;
+        let optional = |target: &str, children| {
+            let mut node = pending(target, children, 4);
+            if let Node::PendingReference(r) = &mut node {
+                r.optional = true;
+            }
+            node
+        };
+        let mut doc = Document::new("a.md");
+        doc.children = vec![
+            Node::CodeBlock(CodeBlock {
+                value: "Id f();".into(),
+                children: vec![optional("geo::Id", vec![text("Id")]), text(" f();")],
+                ..CodeBlock::default()
+            }),
+            Node::Paragraph(Paragraph {
+                children: vec![
+                    optional("a", Vec::new()),
+                    // One in its text that must have a target is reported.
+                    optional("b", vec![pending("c", vec![text("c")], 4)]),
+                ],
+                ..Paragraph::default()
+            }),
+        ];
+        let diagnostics = pending_references(&mut doc);
+        let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["no target for `py:func` `c`"]);
+        assert_eq!(doc.children[0].children(), [text("Id"), text(" f();")]);
+        assert_eq!(doc.children[1].children(), [text("a"), text("c")]);
     }
 
     #[test]

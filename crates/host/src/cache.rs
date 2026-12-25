@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_protocol::doctree::Document;
-use lsdocs_protocol::{InitializeParams, ProjectInfo, msgpack};
+use lsdocs_protocol::{InitializeParams, PROTOCOL_VERSION, ProjectInfo, msgpack};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -91,9 +91,12 @@ impl Cache {
     pub fn key(&self, plugin: &PluginClient, phase: &str, parts: &[&[u8]]) -> Option<String> {
         let plugin_key = plugin.capabilities().cache.as_deref()?;
         let mut hasher = blake3::Hasher::new();
-        let fields: [&[u8]; 9] = [
+        let fields: [&[u8]; 10] = [
             FORMAT.as_bytes(),
             env!("CARGO_PKG_VERSION").as_bytes(),
+            // An entry lacks the fields a later version of the protocol
+            // added.
+            PROTOCOL_VERSION.as_bytes(),
             plugin.plugin_name().as_bytes(),
             // The instance: results may depend on its config name (a legacy
             // transformer names its export after it).
