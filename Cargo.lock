@@ -1183,7 +1183,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-lua"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-lua?branch=main#9c0c1eee7b4cd627616f38d263fee93e06ffab7c"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-lua?branch=main#2a19616da196cb72a6d3be10d0a1966eca7e51bb"
 dependencies = [
  "emmylua_parser",
  "lsdocs-apidoc",
