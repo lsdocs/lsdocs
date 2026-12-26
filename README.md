@@ -74,8 +74,6 @@ them (`--no-default-features`) lsdocs builds with none.
   priority). A document's hook waits for a project hook only if it reads
   what that hook writes (or it generates pages); different documents
   advance independently.
-- `lsdocs serve` reloads a theme directory or its overrides only after a
-  restart: the `r` key, a change under `.config/`, or a new run.
 - `lsdocs serve` reads keys only when stdin and stderr are both a
   terminal; otherwise Ctrl+C stops it, as before. Progress is logged one
   line per phase (`start`, `parse`, `transform`, `render`, `write`), not
