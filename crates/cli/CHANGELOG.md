@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/lsdocs/lsdocs/compare/lsdocs/v0.1.0...lsdocs/v0.2.0) - 2026-12-26
+
+### Added
+
+- Lua API documentation built in (apidoc-lua) ([#115](https://github.com/lsdocs/lsdocs/pull/115))
+- [**breaking**] warnings about doc comments name their source file ([#108](https://github.com/lsdocs/lsdocs/pull/108))
+- update the plugins for Doxygen's sections, anchors and automatic links ([#107](https://github.com/lsdocs/lsdocs/pull/107))
+- update the TypeScript plugin for path aliases ([#106](https://github.com/lsdocs/lsdocs/pull/106))
+- update the API plugins for overload comments ([#105](https://github.com/lsdocs/lsdocs/pull/105))
+- update the API plugins for generated pages ([#102](https://github.com/lsdocs/lsdocs/pull/102))
+- update the API plugins for the directive options ([#99](https://github.com/lsdocs/lsdocs/pull/99))
+- update the API plugins for re-exports ([#97](https://github.com/lsdocs/lsdocs/pull/97))
+- update the API plugins for documentation from elsewhere ([#96](https://github.com/lsdocs/lsdocs/pull/96))
+- [**breaking**] read Doxygen and JSDoc doc comments ([#93](https://github.com/lsdocs/lsdocs/pull/93))
+- [**breaking**] group API items ([#88](https://github.com/lsdocs/lsdocs/pull/88))
+- [**breaking**] apidoc-clang builtin replaces apidoc-c and apidoc-cpp ([#79](https://github.com/lsdocs/lsdocs/pull/79))
+- [**breaking**] plugin commands: lsdocs <name> and lsdocs commands ([#69](https://github.com/lsdocs/lsdocs/pull/69))
+- lsdocs lsp, a language server ([#68](https://github.com/lsdocs/lsdocs/pull/68))
+- lsdocs lint ([#62](https://github.com/lsdocs/lsdocs/pull/62))
+- locate diagnostics in doc comment source files ([#61](https://github.com/lsdocs/lsdocs/pull/61))
+- lint findings never fail a build; summarize them in a terminal ([#60](https://github.com/lsdocs/lsdocs/pull/60))
+- versioned docs: lsdocs build version and the versions builtin ([#57](https://github.com/lsdocs/lsdocs/pull/57))
+- [**breaking**] protocol 1.0-rc.5: hooks ordered by stage and priority ([#56](https://github.com/lsdocs/lsdocs/pull/56))
+- [**breaking**] stages as labeled barriers ([#53](https://github.com/lsdocs/lsdocs/pull/53))
+- *(host)* [**breaking**] collections, typed syntax nodes and parser built-ins ([#52](https://github.com/lsdocs/lsdocs/pull/52))
+- *(host)* [**breaking**] schedule builds from the hook graph ([#45](https://github.com/lsdocs/lsdocs/pull/45))
+- *(cli)* add ext-ref and ext-links builtins ([#42](https://github.com/lsdocs/lsdocs/pull/42))
+- tell plugins the project's name and version ([#41](https://github.com/lsdocs/lsdocs/pull/41))
+- *(host)* report unresolved references; add build -W ([#38](https://github.com/lsdocs/lsdocs/pull/38))
+- *(host)* [**breaking**] lsdocs-runtime crate and plugin restart policy ([#31](https://github.com/lsdocs/lsdocs/pull/31))
+- *(host)* [**breaking**] protocol 1.0-rc.1: project info and named host/parse ([#28](https://github.com/lsdocs/lsdocs/pull/28))
+- *(serve)* restart the plugins when their settings files change ([#25](https://github.com/lsdocs/lsdocs/pull/25))
+- *(host)* prune what earlier builds wrote, across sessions ([#24](https://github.com/lsdocs/lsdocs/pull/24))
+- *(cli)* [**breaking**] a builtin per Markdown dialect (parser-pulldown-cmark, parser-myst) ([#21](https://github.com/lsdocs/lsdocs/pull/21))
+- *(cli)* log build progress and add key commands to serve ([#22](https://github.com/lsdocs/lsdocs/pull/22))
+
+### Fixed
+
+- [**breaking**] pages at one address are an error; no extra rebuild of serve ([#103](https://github.com/lsdocs/lsdocs/pull/103))
+- update the API plugins for internal text and mentioned tags ([#94](https://github.com/lsdocs/lsdocs/pull/94))
+- document all members of repeated TypeScript interfaces ([#92](https://github.com/lsdocs/lsdocs/pull/92))
+- update the API plugins ([#91](https://github.com/lsdocs/lsdocs/pull/91))
+- list doc comment problems in lint, and give --no-cache its own stash ([#90](https://github.com/lsdocs/lsdocs/pull/90))
+- plugin commands: the built-in's stash, and Ctrl+C waits for the plugin ([#75](https://github.com/lsdocs/lsdocs/pull/75))
+- lint follow-ups: cache in --fix passes, sample site lints clean ([#65](https://github.com/lsdocs/lsdocs/pull/65))
+- *(host)* renderer's render/transform/all first; untitled misses keep text ([#43](https://github.com/lsdocs/lsdocs/pull/43))
+
+### Other
+
+- bump the API plugins ([#104](https://github.com/lsdocs/lsdocs/pull/104))
+- protocol 0.9.0, hand-written API pages ([#85](https://github.com/lsdocs/lsdocs/pull/85))
+- only pkg-url in the cargo-binstall metadata ([#72](https://github.com/lsdocs/lsdocs/pull/72))
+- say "project" and "output" instead of a generic "site" ([#37](https://github.com/lsdocs/lsdocs/pull/37))
+- *(cli)* parsers hand text to each other (eval-rst, include :parser:) ([#29](https://github.com/lsdocs/lsdocs/pull/29))
+
 ### Added
 
 - `lsdocs build version VERSION`, and the `versions` builtin: versioned
