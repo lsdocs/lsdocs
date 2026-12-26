@@ -1161,7 +1161,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#1e6c5ff7dcf5f97bbedaaecb12b6f486dce9037c"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#b4443de1bbd49c02c48bd52e393bc5eb5e80d93f"
 dependencies = [
  "serde",
 ]
@@ -1183,7 +1183,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-lua"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-lua?branch=main#02e9dfaf0c1953b79ffa2339d1267a7487f71d4e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-lua?branch=main#47834ea71a9df044d49dcaf0afc08bb1bf1d5412"
 dependencies = [
  "emmylua_parser",
  "lsdocs-apidoc",
@@ -1195,7 +1195,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#1e6c5ff7dcf5f97bbedaaecb12b6f486dce9037c"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#b4443de1bbd49c02c48bd52e393bc5eb5e80d93f"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
