@@ -1169,7 +1169,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-clang"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#765d920043c9550a330c477f3fbd40737e97862f"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-clang?branch=main#ff91ebad461356fac82791fba0bbba92a38308c4"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1404,7 +1404,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#a57a5e9df5a57d39992b416f579e9e6811c7b592"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#5697cbaa6e34bdfd2bea8db2cdb79a32a303a21d"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
