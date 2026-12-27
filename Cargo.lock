@@ -1210,7 +1210,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-python"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#a81313a440ce4617a80f157bfc4508421e6eccf3"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc-python?branch=main#40fc793ae2ec82c46462f3e94cc6b022c1621d43"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-apidoc-plugin",
@@ -1380,7 +1380,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#e640eb4ee83be668e97cec5cbacf32cdc70a155e"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#f94f5750717be4d228584b25677225d691ec5aff"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -1394,7 +1394,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#e640eb4ee83be668e97cec5cbacf32cdc70a155e"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#f94f5750717be4d228584b25677225d691ec5aff"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1429,7 +1429,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#e640eb4ee83be668e97cec5cbacf32cdc70a155e"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#f94f5750717be4d228584b25677225d691ec5aff"
 dependencies = [
  "bytes",
  "futures-util",
