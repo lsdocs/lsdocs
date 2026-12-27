@@ -1,0 +1,21 @@
+# The `lsdocs` executable on PyPI: maturin's `bindings = "bin"` puts the
+# binary in the wheel (built by lsdocs/.github's build-wheels.yml with
+# `bindings: bin`).
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "lsdocs"
+description = "A documentation processor: builds docs from Markdown, reStructuredText and API sources."
+readme = "README.md"
+license = "Apache-2.0 OR MIT"
+requires-python = ">=3.11"
+dynamic = ["version"]
+
+[project.urls]
+Documentation = "https://lsdocs.github.io"
+Repository = "https://github.com/lsdocs/lsdocs"
+
+[tool.maturin]
+bindings = "bin"

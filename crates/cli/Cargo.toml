@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# The wheel's pyproject.toml (PyPI's lsdocs) stays out of the crate.
+exclude = ["pyproject.toml"]
 
 [[bin]]
 name = "lsdocs"
