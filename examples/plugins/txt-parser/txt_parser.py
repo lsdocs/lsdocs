@@ -15,13 +15,14 @@ Run by lsdocs from `lsdocs.toml`:
 
 import struct
 import sys
+from typing import Any, BinaryIO
 
 PROTOCOL_VERSION = "0.10.1"
 
 # -- MessagePack ---------------------------------------------------------------
 
 
-def pack(value) -> bytes:
+def pack(value: Any) -> bytes:
     """Encodes `value` (None, bool, int, float, str, bytes, list, dict)."""
     if value is None:
         return b"\xc0"
@@ -48,15 +49,17 @@ def pack(value) -> bytes:
     if isinstance(value, bytes):
         return b"\xc6" + struct.pack(">I", len(value)) + value
     if isinstance(value, (list, tuple)):
-        head = bytes([0x90 | len(value)]) if len(value) < 16 else b"\xdd" + struct.pack(">I", len(value))
+        n = len(value)
+        head = bytes([0x90 | n]) if n < 16 else b"\xdd" + struct.pack(">I", n)
         return head + b"".join(pack(v) for v in value)
     if isinstance(value, dict):
-        head = bytes([0x80 | len(value)]) if len(value) < 16 else b"\xdf" + struct.pack(">I", len(value))
+        n = len(value)
+        head = bytes([0x80 | n]) if n < 16 else b"\xdf" + struct.pack(">I", n)
         return head + b"".join(pack(k) + pack(v) for k, v in value.items())
     raise TypeError(f"cannot encode {type(value).__name__}")
 
 
-def unpack(data: bytes):
+def unpack(data: bytes) -> Any:
     """Decodes one MessagePack value from `data`."""
     value, end = _unpack(data, 0)
     if end != len(data):
@@ -64,7 +67,7 @@ def unpack(data: bytes):
     return value
 
 
-def _unpack(d: bytes, i: int):
+def _unpack(d: bytes, i: int) -> tuple[Any, int]:
     b = d[i]
     i += 1
     if b < 0x80:
@@ -77,40 +80,59 @@ def _unpack(d: bytes, i: int):
         return _array(d, i, b & 0x0F)
     if 0xA0 <= b <= 0xBF:
         n = b & 0x1F
-        return d[i:i + n].decode("utf-8"), i + n
-    fixed = {
-        0xC0: None, 0xC2: False, 0xC3: True,
-    }
+        return d[i : i + n].decode("utf-8"), i + n
+    fixed = {0xC0: None, 0xC2: False, 0xC3: True}
     if b in fixed:
         return fixed[b], i
     # Sized types: (struct format, size of the length or value).
-    ints = {0xCC: ">B", 0xCD: ">H", 0xCE: ">I", 0xCF: ">Q",
-            0xD0: ">b", 0xD1: ">h", 0xD2: ">i", 0xD3: ">q",
-            0xCA: ">f", 0xCB: ">d"}
+    ints = {
+        0xCC: ">B",
+        0xCD: ">H",
+        0xCE: ">I",
+        0xCF: ">Q",
+        0xD0: ">b",
+        0xD1: ">h",
+        0xD2: ">i",
+        0xD3: ">q",
+        0xCA: ">f",
+        0xCB: ">d",
+    }
     if b in ints:
         fmt = ints[b]
         size = struct.calcsize(fmt)
-        return struct.unpack(fmt, d[i:i + size])[0], i + size
-    lengths = {0xD9: ">B", 0xDA: ">H", 0xDB: ">I",   # str
-               0xC4: ">B", 0xC5: ">H", 0xC6: ">I",   # bin
-               0xDC: ">H", 0xDD: ">I",               # array
-               0xDE: ">H", 0xDF: ">I"}               # map
+        return struct.unpack(fmt, d[i : i + size])[0], i + size
+    lengths = {
+        # str
+        0xD9: ">B",
+        0xDA: ">H",
+        0xDB: ">I",
+        # bin
+        0xC4: ">B",
+        0xC5: ">H",
+        0xC6: ">I",
+        # array
+        0xDC: ">H",
+        0xDD: ">I",
+        # map
+        0xDE: ">H",
+        0xDF: ">I",
+    }
     if b in lengths:
         fmt = lengths[b]
         size = struct.calcsize(fmt)
-        n = struct.unpack(fmt, d[i:i + size])[0]
+        n = struct.unpack(fmt, d[i : i + size])[0]
         i += size
         if b in (0xD9, 0xDA, 0xDB):
-            return d[i:i + n].decode("utf-8"), i + n
+            return d[i : i + n].decode("utf-8"), i + n
         if b in (0xC4, 0xC5, 0xC6):
-            return d[i:i + n], i + n
+            return d[i : i + n], i + n
         if b in (0xDC, 0xDD):
             return _array(d, i, n)
         return _map(d, i, n)
     raise ValueError(f"unsupported MessagePack type 0x{b:02x}")
 
 
-def _array(d: bytes, i: int, n: int):
+def _array(d: bytes, i: int, n: int) -> tuple[list[Any], int]:
     out = []
     for _ in range(n):
         v, i = _unpack(d, i)
@@ -118,7 +140,7 @@ def _array(d: bytes, i: int, n: int):
     return out, i
 
 
-def _map(d: bytes, i: int, n: int):
+def _map(d: bytes, i: int, n: int) -> tuple[dict[Any, Any], int]:
     out = {}
     for _ in range(n):
         k, i = _unpack(d, i)
@@ -130,7 +152,7 @@ def _map(d: bytes, i: int, n: int):
 # -- Framing -------------------------------------------------------------------
 
 
-def read_message(stream):
+def read_message(stream: BinaryIO) -> Any:
     """The next message, or None at the end of the stream."""
     header = stream.read(4)
     if len(header) < 4:
@@ -139,7 +161,7 @@ def read_message(stream):
     return unpack(stream.read(length))
 
 
-def write_message(stream, message) -> None:
+def write_message(stream: BinaryIO, message: Any) -> None:
     payload = pack(message)
     stream.write(struct.pack(">I", len(payload)) + payload)
     stream.flush()
@@ -148,7 +170,7 @@ def write_message(stream, message) -> None:
 # -- The parser ------------------------------------------------------------------
 
 
-def parse(source: str, text: str) -> dict:
+def parse(source: str, text: str) -> dict[str, Any]:
     """Paragraphs of `text`, with byte spans."""
     children = []
     offset = 0
@@ -167,14 +189,17 @@ def parse(source: str, text: str) -> dict:
     return {"source": source, "children": children}
 
 
-def paragraph(lines) -> dict:
+def paragraph(lines: list[tuple[int, int, str]]) -> dict[str, Any]:
     span = {"start": lines[0][0], "end": lines[-1][1]}
     value = "\n".join(text for _, _, text in lines)
-    return {"type": "paragraph", "span": span,
-            "children": [{"type": "text", "span": span, "value": value}]}
+    return {
+        "type": "paragraph",
+        "span": span,
+        "children": [{"type": "text", "span": span, "value": value}],
+    }
 
 
-def handle(method: str, params: list):
+def handle(method: str, params: list[Any]) -> Any:
     """The result of a request; raises KeyError for unknown methods."""
     if method == "initialize":
         return {

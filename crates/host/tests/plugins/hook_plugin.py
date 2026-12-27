@@ -15,6 +15,7 @@ host gave up on are still answered, after it moved on.
 import os
 import sys
 import time
+from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "..", "examples", "plugins", "txt-parser"))
@@ -29,19 +30,21 @@ class Failed(Exception):
     pass
 
 
-def handle(method, params):
+def handle(method: str, params: list[Any]) -> Any:
     if method == "initialize":
         return {
             "protocol_version": txt_parser.PROTOCOL_VERSION,
             "plugin": {"name": HOOK, "version": "1.0.0"},
             "capabilities": {
-                "hooks": [{
-                    "id": HOOK,
-                    "scope": "document",
-                    "stage": "structure" if MODE == "old-stage" else "edit",
-                    "reads": [{"metadata": "title"}],
-                    "writes": [{"metadata": HOOK}],
-                }],
+                "hooks": [
+                    {
+                        "id": HOOK,
+                        "scope": "document",
+                        "stage": "structure" if MODE == "old-stage" else "edit",
+                        "reads": [{"metadata": "title"}],
+                        "writes": [{"metadata": HOOK}],
+                    }
+                ],
                 "max_concurrency": 8,
             },
         }
@@ -61,7 +64,7 @@ def handle(method, params):
     raise KeyError(method)
 
 
-def main():
+def main() -> None:
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr
     while (message := txt_parser.read_message(stdin)) is not None:

@@ -28,14 +28,22 @@ def "nur gen lsp" [] {
     cargo run -q -p lsdocs-lsp-gen -- crates/lsp/metaModel.json crates/lsp/src/types.rs
 }
 
-# Format the Rust code (`--check` only checks).
+# Format the Rust and Python code (`--check` only checks).
 def "nur fmt" [--check] {
-    if $check { run-cmd cargo fmt --all -- --check } else { run-cmd cargo fmt --all }
+    if $check {
+        run-cmd cargo fmt --all -- --check
+        run-cmd uv run ruff format --check
+    } else {
+        run-cmd cargo fmt --all
+        run-cmd uv run ruff format
+    }
 }
 
-# Clippy, warnings as errors.
+# Clippy, warnings as errors, then ruff and mypy for the Python code.
 def "nur lint" [] {
     cargo-org clippy --workspace --all-targets -- -D warnings
+    run-cmd uv run ruff check
+    run-cmd uv run mypy
 }
 
 # Installs the nightly toolchain apidoc-rust runs for rustdoc's JSON output:

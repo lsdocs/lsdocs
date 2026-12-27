@@ -6,6 +6,7 @@ then."""
 
 import os
 import sys
+from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "..", "examples", "plugins", "txt-parser"))
@@ -15,7 +16,7 @@ import txt_parser  # noqa: E402
 _parse = txt_parser.parse
 
 
-def parse(source: str, text: str) -> dict:
+def parse(source: str, text: str) -> dict[str, Any]:
     if "EXIT 3" in text:
         os._exit(3)
     if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):

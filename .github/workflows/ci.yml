@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: lsdocs/.github/.github/setup-repo@main
         with:
-          mise-install-args: cargo:nur
+          mise-install-args: cargo:nur uv
       - run: nur fmt --check
       - run: cargo clippy -p lsdocs-runtime -p lsdocs-host -p lsdocs --no-default-features --all-targets -- -D warnings
       - run: cargo test -p lsdocs-runtime -p lsdocs-host -p lsdocs --no-default-features

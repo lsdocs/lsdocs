@@ -5,6 +5,7 @@ plugin whose connection breaks while its process is still alive."""
 import os
 import sys
 import time
+from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "..", "examples", "plugins", "txt-parser"))
@@ -14,10 +15,9 @@ import txt_parser  # noqa: E402
 _handle = txt_parser.handle
 
 
-def handle(method: str, params: list):
+def handle(method: str, params: list[Any]) -> Any:
     if method == "parse":
-        sys.__stdout__.buffer.write(b"\xff\xff\xff\xff")
-        sys.__stdout__.buffer.flush()
+        os.write(1, b"\xff\xff\xff\xff")
         time.sleep(30)
     return _handle(method, params)
 
