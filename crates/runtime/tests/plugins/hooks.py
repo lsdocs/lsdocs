@@ -8,6 +8,7 @@ reject at `initialize`."""
 
 import os
 import sys
+from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "..", "examples", "plugins", "txt-parser"))
@@ -22,10 +23,10 @@ ECHO = {
     "writes": [{"metadata": "echo"}],
 }
 
-collections = {}
+collections: dict[str, Any] = {}
 
 
-def handle(method: str, params: list):
+def handle(method: str, params: list[Any]) -> Any:
     if method == "initialize":
         hooks = [ECHO, ECHO] if "--duplicate" in sys.argv else [ECHO]
         return {

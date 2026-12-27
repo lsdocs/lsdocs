@@ -1,0 +1,27 @@
+# Python tooling for this repository (`nur fmt`, `nur lint`); never built or
+# published.
+[project]
+name = "lsdocs-workspace"
+version = "0.0.0"
+description = "Python dev environment for lsdocs (not published)."
+requires-python = ">=3.11"
+classifiers = ["Private :: Do Not Upload"]
+
+[dependency-groups]
+dev = ["mypy==2.5.0", "ruff==0.17.8"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+# Not the code in Markdown.
+include = ["*.py", "*.pyi"]
+
+[tool.ruff.lint]
+select = ["B", "C4", "E", "F", "I", "PIE", "RUF", "SIM", "UP", "W"]
+
+[tool.mypy]
+files = ["crates", "examples"]
+python_version = "3.11"
+strict = true

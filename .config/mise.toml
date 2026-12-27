@@ -2,3 +2,4 @@
 # Rust itself comes from rustup, as rust-toolchain.toml says.
 [tools]
 "cargo:nur" = "0.32.0"
+uv = "0.13.15"
