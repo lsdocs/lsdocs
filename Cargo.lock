@@ -1168,7 +1168,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#eea3fc83928a524171dacc85c20f95840b13ab9e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#090c8cdd49fa79ff53b8bb05a061513dea32dae7"
 dependencies = [
  "serde",
 ]
@@ -1202,7 +1202,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#eea3fc83928a524171dacc85c20f95840b13ab9e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#090c8cdd49fa79ff53b8bb05a061513dea32dae7"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -1423,7 +1423,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-render-html"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#faad623112911287c5cb38a686306acc42e2f4e5"
+source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#3301ecb411883767c03bdab12e0184a19206846e"
 dependencies = [
  "blake3",
  "lsdocs-plugin-sdk",
