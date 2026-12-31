@@ -83,12 +83,17 @@ The first part is the pack, the rest the icon's slug in it.
 
 ### The lookup crate
 
-A new library crate, `lsdocs-icons`, in lsdocs/redist-icons beside the
-packs: `find("material/library")` gives the SVG, its size (from the
-`viewBox`), and the pack's name, version and license. Each pack is a feature,
-all on by default. Files are not its business. lsdocs-extras and
-lsdocs-render-html use it; in the `lsdocs` executable the packs are there
-once.
+A new library crate, `lsdocs-icons`, in lsdocs/lsdocs-extras:
+`find("material/library")` gives the SVG, its width and height (from the
+`viewBox`), a title for people (the brand's or the label where the pack has
+one, else the slug's words), and the pack's name, version and license, or the
+icon's own license where it has one. It depends on the packs from crates.io.
+Each pack is a feature, all on by default. Files are not its business. The
+extras plugin and lsdocs-render-html use it; in the `lsdocs` executable the
+packs are there once.
+
+It is not in redist-icons, whose crates have the versions of their npm
+packages, and whose own license is the GPL.
 
 All four packs add 13.5 MB to an executable (54 MB today) and about 4.5 MB to
 its download (20 MB today). All are on in `lsdocs`, so that every icon works
@@ -96,11 +101,16 @@ offline.
 
 ### Licenses
 
-- Font Awesome's icons are CC-BY-4.0: they may be passed on with credit. Its
-  own SVG files carry that in a comment, which redist-icons strips. The
-  generator keeps the comment, so it is in each of the pack's SVGs.
+- Font Awesome's icons are CC-BY-4.0: they may be passed on with credit. The
+  credit is a comment in its SVG files, but redist-icons reads the icons from
+  a metadata file that has none. Its generator adds the comment to each of
+  the pack's SVGs.
+- Simple Icons is CC0-1.0, but some 200 brands have a license of their own,
+  12 of them for non-commercial use only (Sass, Vue.js, Tauri, ...). All are
+  included, as in the pack; whether a site may show one is for the site to
+  judge, and the docs say so.
 - The stylesheet names each pack it has icons of in a comment, with version,
-  license and address.
+  license and address, and each icon that has a license of its own.
 - `cargo deny` refuses CC-BY-4.0, OFL-1.1 and CC0-1.0 today. Each repository
   that depends on the packs gets exceptions for those crates only.
 
@@ -113,16 +123,19 @@ in Markdown.
   roles have one, it is read as that and shows it on hover:
   ``:ii:`written in Rust <fontawesome/brands/rust>` ``.
 - The role becomes a `custom:icon` node, inline and without children, with
-  the attributes `name` (as written), `variable` (the CSS variable) and
-  `title`. Without children it adds no text to a page's title, the
+  the attributes `name` (as written), `variable` (the CSS variable), `ratio`
+  (its width over its height) and `title`. Without children it adds no text to a page's title, the
   navigation, the table of contents or the search index.
+- A label on a heading keeps the heading's text for links to it, taken
+  before hooks run. When extras replaces a role in a heading, it takes the
+  icon's name out of that text too.
 - An id made from a heading with an icon has the icon's name in it, since
   ids are made before hooks run. A heading can be given an id.
 
 ## The stylesheet (lsdocs-extras)
 
-- While a page is built, extras notes each icon it uses, with its SVG, in the
-  collection `icons`; the icons of admonitions are in it if a page has such
+- While a page is built, extras notes each icon it uses, with its SVG, size
+  and license, in the collection `icons`; the icons of admonitions are in it if a page has such
   an admonition. A project hook reads the collection and writes one file,
   listed in `html-assets`, which every page links already.
 - Its name has a hash of its contents, `_assets/icons.<hash>.css`, so a
@@ -143,19 +156,22 @@ in Markdown.
 - A variable is `--lsd-ii-` and the name with every character that is not a
   letter, digit or `-` as `-`; a file's is its stem and a hash of its path.
   Two names never share a variable.
-- Its rules are in no cascade layer, so they win over the theme's.
+- Its rules win over both themes': they are in no cascade layer, and the
+  file is linked after the theme's. render-html links a site's `extra_css`
+  after the files of `html-assets`, so that a site has the last word.
 
 In HTML the role is
 
 ```html
-<span class="lsd-ii" style="--lsd-ii: var(--lsd-ii-material-library)" aria-hidden="true"></span>
+<span class="lsd-ii" style="--lsd-ii: var(--lsd-ii-material-library); --lsd-ii-ratio: 1" aria-hidden="true"></span>
 ```
 
 and with a title `role="img" aria-label="..." title="..."` in place of
 `aria-hidden`. The element's look is in the theme's stylesheet: the variable
-as a mask over the color of the text, as high as the text, its width from the
-icon's `viewBox` (Font Awesome's differ), and in forced colors the system's
-text color. Both built-in themes have it.
+as a mask over the color of the text, as high as the text and as wide as the
+ratio says (Font Awesome's icons differ in width; CSS cannot read it from the
+SVG), and in forced colors the system's text color. A file without a
+`viewBox` has the ratio of its `width` and `height`, else 1. Both built-in themes have it.
 
 ## Admonitions
 
@@ -163,7 +179,8 @@ text color. Both built-in themes have it.
 
 `admonition` gets a field `collapsible`: `"open"`, `"closed"`, or none for
 one that does not fold. It is a new optional field of the document tree, and
-so a new release candidate of the protocol. A renderer that does not fold
+so a new patch version of the protocol. A plugin built before it that
+rewrites a page drops the field: the admonition then does not fold. A renderer that does not fold
 shows the content.
 
 ### `:collapsible:`
@@ -189,7 +206,8 @@ like) and those of the settings below.
 - **`admonition` with `:class:`.** Its class is dropped today. The first
   class becomes the node's `kind`, in both markups: `:class: tip` looks like
   a tip, as in Sphinx, with the title that was written. Without a class the
-  kind stays `admonition`.
+  kind stays `admonition`; the class docutils makes from the title does not
+  count.
 
 ### Settings (lsdocs-extras)
 
@@ -232,8 +250,9 @@ that kind, the setting has no effect.
 
 `title` applies where the author wrote none. The titles of `versionadded` and
 its like hold the version, so `title` does nothing to them. sphinx-addons
-leaves out the titles of `seealso` and `todo`, and the renderer gives them
-("See also", "Todo"), so that a setting can.
+leaves out the titles of `seealso` and `todo`, and apidoc those of the notes
+and deprecations in doc comments that are only the kind's name; the renderer
+gives them ("See also", "Todo"), so that a setting can.
 
 The kinds are in a collection, `admonition-kinds` (`kind`, `title`, `icon`,
 `color`), which the stylesheet is made from and later formats can read.
@@ -255,7 +274,8 @@ gets the settings' colors for its edge.
   `asset()`'s business.
 - `social` takes the names above as `icon`: `{ icon = "simple/mastodon",
   link = "..." }`. The five generic names stay, as do paths and URLs of
-  images. An unknown name with a pack's prefix is an error that names the
+  images. A new key `title` is what screen readers say and what shows on
+  hover; without it, the icon's title ("Mastodon"). An unknown name with a pack's prefix is an error that names the
   setting.
 - The four brand marks come from the pack. The theme's own line icons
   (menu, chevron, ...) and those of admonitions stay: they are one style.
@@ -280,23 +300,29 @@ gets the settings' colors for its edge.
   make one variable; one icon on two pages is in the stylesheet once; no
   icons, no file; an unchanged build writes the same bytes.
 - Settings: a new kind; a taken name without `override`; `override` for a
-  parser's, a sphinx-addons' and an alert's admonition; a bad color.
+  parser's, a sphinx-addons', an alert's and a doc comment's admonition; a bad
+  color.
 - Parsers: each directive; `:class:`; every value of `:collapsible:`.
 - render-html, by snapshot: icons, both forms of folding, `social`.
 - End to end in lsdocs: an icon in a paragraph, a heading and a doc comment;
-  the heading's title in the navigation without the icon's name; a changed
+  the heading's title in the navigation, and in a reference to its label,
+  without the icon's name; a changed
   SVG file in an incremental build.
 - In a browser: light, dark and forced colors; widths of Font Awesome's
   icons; folding by keyboard; print. The size of lsdocs before and after.
 
 ## Order of the work
 
-1. redist-icons (the comments, `lsdocs-icons`) and lsdocs-protocol with
-   lsdocs-doctree (`collapsible`), side by side.
-2. lsdocs-plugin-sdk, if the new field needs it.
-3. lsdocs-rst, lsdocs-markdown, lsdocs-sphinx-addons, lsdocs-render-html
-   (admonitions and icons) and lsdocs-extras.
-4. lsdocs, then the docs.
+1. redist-icons (the comments, and a release of the pack); lsdocs-protocol
+   and then lsdocs-doctree (`collapsible`).
+2. lsdocs-plugin-sdk: the new field, and hooks declared from a plugin's
+   settings (lsdocs-plugin-sdk#47). A hook reads directives by name, and
+   those of the settings are not known before.
+3. lsdocs-rst, lsdocs-markdown, lsdocs-sphinx-addons, lsdocs-apidoc (which
+   does not compile with the new field as it is) and lsdocs-extras, with
+   `lsdocs-icons`.
+4. lsdocs-render-html, which uses `lsdocs-icons`.
+5. lsdocs, then the docs.
 
 ## Left to the builder
 
