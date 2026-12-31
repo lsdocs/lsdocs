@@ -104,7 +104,7 @@ the button stay as they are.
 | The current page, if its contents are in the menu | As above, and a button with a list icon, which opens the page's contents. |
 
 A chevron's button is at least 44 by 44 CSS pixels, with a line between it
-and the link, and is named for what it opens ("Open Guide").
+and the link.
 
 ### Tiers
 
@@ -132,12 +132,20 @@ and the link, and is named for what it opens ("Open Guide").
   If there is no navigation at all, the menu is the page's contents, as now.
 - What is in a tier that is not shown cannot be reached by keyboard or
   screen reader.
+- The menu opens as described when a page is loaded. On that page it then
+  stays as the reader left it, closed and opened again or not.
 - Tiers slide as the menu does, and do not with reduced motion.
 
 ### Checkboxes
 
-Each tier but the first has a hidden checkbox; the chevron, the row or the
-arrow is its label. The template checks those of the tiers the current page
+Each tier but the first has one hidden checkbox; the chevron or row that
+opens it and the arrow that goes back are its labels. The checkbox is what
+the keyboard reaches and a screen reader names, so its name is right in both
+states: what it shows, checked while it does ("Pages in Guide"). While its
+tier is shown it is still reachable, right before what is in the tier; those
+of the tiers above are not. The focus stays on it as the tier opens and
+closes, and is drawn around whichever label is to be seen. The template
+checks those of the tiers the current page
 is in, so nothing needs a script. Browsers that keep the state of forms
 over a reload must not keep these (`autocomplete="off"`).
 
@@ -150,10 +158,26 @@ the sidebar shows every list whatever their state.
   open over it; without JavaScript it still does, and a tap beside the menu
   closes it.
 - Escape closes the menu, and the focus returns to its button.
-- Opening a tier moves the focus to its bar's arrow; going back, to the
-  button that opened it.
+- A page the browser shows again as it was (its Back button) has its menu
+  closed.
 
 ## The page's contents
+
+### Items with members
+
+In the menu, API items follow the rule for pages: the row of an item with
+others in it (a class) is a link to it, with a chevron that opens a tier of
+its members. The menu so shows a module's classes and functions first, not
+hundreds of names. Headings below headings stay in one list, indented.
+
+- The template writes a checkbox for each such item. In the column and the
+  sidebar of wide screens they and their chevrons are hidden, and the list
+  is as it is today: the part being read is open with JavaScript, all of it
+  without.
+- With JavaScript, opening the menu shows the contents' tier that has the
+  entry being read; without, the first.
+
+### Where they are
 
 The contents are in the HTML once. Where depends on the setting only, so
 that CSS alone decides the rest:
@@ -196,12 +220,14 @@ The list's accessible name stays "On this page" and is not lost with it.
 - render-html, by snapshot and as functions: each kind of row; which boxes
   are checked for a page, a landing page, a page that is not in the
   navigation, no navigation; the contents once in the HTML with either
-  setting; titles with `<` and `&`.
+  setting; items with members, in headings and in other items; titles with
+  `<` and `&`. The size of the plugin SDK's Rust page before and after.
 - lsdocs, end to end: a project with captions, landing pages and an API
   page.
 - By eye and by keyboard, in light and dark, at 375, 800, 1100 and 1400
   pixels, with and without JavaScript: the menu's height, each row, back,
-  the contents, and following a link to a part of the page. The user looks
+  the contents, and following a link to a part of the page. The names a
+  screen reader gets, from the accessibility tree. The user looks
   at it on a phone before the pull requests are merged.
 
 ## Order of work
