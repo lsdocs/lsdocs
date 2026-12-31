@@ -7,6 +7,7 @@
     feature = "parser-myst",
     feature = "parser-rst",
     feature = "render-html",
+    feature = "transform-highlight",
     feature = "transform-links",
     feature = "transform-toc"
 ))]
@@ -54,6 +55,7 @@ fn build(text: &str) -> (String, String) {
         ("rst", "parser-rst"),
         ("api", "apidoc-python"),
         ("toc", "transform-toc"),
+        ("highlight", "transform-highlight"),
         ("links", "transform-links"),
         ("html", "render-html"),
     ]
@@ -169,10 +171,15 @@ fn types_in_signatures_link() {
     let (page, _) = build("# API\n\n```{py:auto-module} shapes\n```\n");
     let (_, item) = page.split_once("id=\"py.shapes.Circle.move\"").unwrap();
     let signature = between(item, "div class=\"lsd-api-signature\"", "div");
-    for part in [
-        "<span class=\"lsd-api-name\">move</span>",
-        "to: <a href=\"#py.shapes.Point\">Point</a>",
-    ] {
-        assert!(signature.contains(part), "no {part}: {signature}");
-    }
+    // Both are there in highlighted code.
+    assert!(signature.contains("class=\"hl-"), "{signature}");
+    let name = "<span class=\"lsd-api-name\">move</span>";
+    assert!(signature.contains(name), "{signature}");
+    let link = between(signature, "a href=\"#py.shapes.Point\"", "a");
+    let text: String = link
+        .split('<')
+        .filter_map(|tag| tag.split_once('>'))
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(text, "Point", "{signature}");
 }
