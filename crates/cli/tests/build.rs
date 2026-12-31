@@ -928,6 +928,57 @@ fn todolist_copies_expanded_buttons() {
 }
 
 #[test]
+fn toctree_captions_reach_the_menu() {
+    let (files, stderr) = small_site(
+        "captions",
+        &[
+            (
+                "docs/index.md",
+                "# Home\n\n```{toctree}\n:caption: Learn & use\n\nguide/index\nshapes\n```\n",
+            ),
+            (
+                "docs/guide/index.md",
+                "# Guide\n\n## First\n\nText.\n\n## Second\n\n```{toctree}\ninstall\n```\n",
+            ),
+            ("docs/guide/install.md", "# Install\n"),
+            ("docs/shapes.md", "# Shapes\n"),
+        ],
+        &[
+            ("markdown", "parser-myst"),
+            ("sphinx", "sphinx-addons"),
+            ("toc", "transform-toc"),
+            ("links", "transform-links"),
+            ("nav", "transform-nav"),
+            ("html", "render-html"),
+        ],
+    );
+    assert!(!stderr.contains("warning"), "{stderr}");
+    // The caption is a row that opens its pages; it has no page to go to.
+    // The landing page's row goes to the page, and has a box for the pages
+    // below it.
+    let guide = page(&files, "guide/index.html");
+    let caption = "aria-label=\"Pages in Learn &amp; use\" checked>\
+                   <label class=\"lsd-tier-open lsd-tier-row\"";
+    assert!(guide.contains(caption), "{guide}");
+    assert!(!guide.contains(">Learn &amp; use</a>"), "{guide}");
+    let landing = "<a href=\"index.html\" aria-current=\"page\">Guide</a>\
+                   <input class=\"lsd-tier-toggle\"";
+    assert!(guide.contains(landing), "{guide}");
+    assert!(
+        guide.contains("aria-label=\"Pages in Guide\" checked>"),
+        "{guide}"
+    );
+    assert_eq!(guide.matches("id=\"lsd-contents\"").count(), 1, "{guide}");
+    // On another page of the group, the landing page's list is closed.
+    let shapes = page(&files, "shapes.html");
+    assert!(shapes.contains(caption), "{shapes}");
+    assert!(
+        shapes.contains("aria-label=\"Pages in Guide\">"),
+        "{shapes}"
+    );
+}
+
+#[test]
 fn button_refs_resolve_after_expand() {
     // `expand` (extras) runs in `generate`, before transform-links' stage,
     // so the link a `button-ref` makes is resolved like any other, even

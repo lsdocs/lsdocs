@@ -93,12 +93,18 @@ fn between<'a>(page: &'a str, open: &str, close: &str) -> &'a str {
 }
 
 /// Where each entry of the table of contents beside `page` leads, after how
-/// many lists it is in.
+/// many lists it is in. The bar above the list of an item's members, which
+/// links to the item once more, is no entry.
 fn toc(page: &str) -> Vec<(usize, &str)> {
     let mut depth = 0;
+    let mut in_bar = false;
     let mut out = Vec::new();
     for tag in between(page, "nav class=\"lsd-toc-sidebar\"", "nav").split('<') {
-        if tag.starts_with("ul") {
+        if tag.starts_with("div class=\"lsd-tier-bar\"") {
+            in_bar = true;
+        } else if in_bar {
+            in_bar = !tag.starts_with("/div");
+        } else if tag.starts_with("ul") {
             depth += 1;
         } else if tag.starts_with("/ul") {
             depth -= 1;
@@ -153,6 +159,14 @@ fn items_are_nested_in_the_toc() {
     // The names only, without the scope or the signature.
     let entries = between(&page, "nav class=\"lsd-toc-sidebar\"", "nav");
     assert!(entries.contains("</span>move</a>"), "{entries}");
+    // An item with members opens them in the menu; one without does not, nor
+    // the page's only entry, whose members are shown at once.
+    let boxes: Vec<_> = entries
+        .split("aria-label=\"Members of ")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    assert_eq!(boxes, ["Circle"], "{entries}");
 }
 
 #[test]

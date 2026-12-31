@@ -1423,7 +1423,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-render-html"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#3301ecb411883767c03bdab12e0184a19206846e"
+source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#441dc93d86cbe49617a8622cfc960c1b5b3915b3"
 dependencies = [
  "blake3",
  "lsdocs-plugin-sdk",
@@ -1479,7 +1479,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-sphinx-addons"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#ccbcbd4826c8dba0eae1bdc39fad5b916405078c"
+source = "git+https://github.com/lsdocs/lsdocs-sphinx-addons?branch=main#d3db47a418d22735b8f518708811184ca9975a2a"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-rst",
@@ -1511,7 +1511,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-transform-nav"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-transform-nav?branch=main#0f8e136b2e259d81c59548a2c14e065b773a08bd"
+source = "git+https://github.com/lsdocs/lsdocs-transform-nav?branch=main#29f91b6f027502aef704c889f77d705e851410bb"
 dependencies = [
  "lsdocs-plugin-sdk",
  "serde",
