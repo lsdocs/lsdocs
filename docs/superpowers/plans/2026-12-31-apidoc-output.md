@@ -204,7 +204,7 @@ After tier 1 is merged. Six pull requests, independent.
 
 - [ ] **Step 1:** `tests/toc/items.json`: a list of cases `{"name", "depth", "children", "toc"}`, one for each of Task 4's tests on metadata, `toc` being what the Rust plugin writes (print it from Task 4's tests, don't write it by hand).
 - [ ] **Step 2:** In each binding a test that runs the port's hook on every case and compares the metadata: `bindings/python/tests/test_toc_items.py`, `bindings/node/test/toc-items.test.js`, and in `bindings/lua/spec/plugin_spec.lua`. They need no `lsdocs` binary. Run `nur test python`, `nur test node` and `nur test lua`, at the same time. Expected: FAIL.
-- [ ] **Step 3:** Implement in the three examples, their hooks reading `object_target` and `anchor` too. Run again, and `nur test ports`. Expected: PASS; the sites are still the same byte for byte.
+- [ ] **Step 3:** Implement in the three examples, their hooks reading `object_target` and `anchor` too. Rules the Rust plugin settled: a section without an id or a heading is left out as one too deep is, so the marked nodes in it are listed in its place; a `name` or `kind` that is no string is left out; an empty `title` is a title. Add a case for each. Run again, and `nur test ports`. Expected: PASS; the sites are still the same byte for byte.
 - [ ] **Step 4:** `mise exec -- nur ci`. Expected: exit 0. Commit `feat: the ports of transform-toc list marked nodes`; pull request.
 
 ## Tier 3: lsdocs
