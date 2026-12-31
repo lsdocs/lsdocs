@@ -165,6 +165,9 @@ the sidebar shows every list whatever their state.
 
 ### Items with members
 
+(As built: any entry with API items directly below it, headings included, but
+not the page's only entry.)
+
 In the menu, API items follow the rule for pages: the row of an item with
 others in it (a class) is a link to it, with a chevron that opens a tier of
 its members. The menu so shows a module's classes and functions first, not
