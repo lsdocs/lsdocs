@@ -86,7 +86,7 @@ The first part is the pack, the rest the icon's slug in it.
 A new library crate, `lsdocs-icons`, in lsdocs/lsdocs-extras:
 `find("material/library")` gives the SVG, its width and height (from the
 `viewBox`), a title for people (the brand's or the label where the pack has
-one, else the slug's words), and the pack's name, version and license, or the
+one, else the slug's words), and the pack's name, license and address, and the
 icon's own license where it has one. It depends on the packs from crates.io.
 Each pack is a feature, all on by default. Files are not its business. The
 extras plugin and lsdocs-render-html use it; in the `lsdocs` executable the
@@ -104,12 +104,14 @@ offline.
 - Font Awesome's icons are CC-BY-4.0: they may be passed on with credit. The
   credit is a comment in its SVG files, but redist-icons reads the icons from
   a metadata file that has none. Its generator adds the comment to each of
-  the pack's SVGs.
+  the pack's SVGs. That pack can be published only with the next version of
+  the npm package, whose version it has, so `lsdocs-icons` adds the comment
+  where it is missing.
 - Simple Icons is CC0-1.0, but some 200 brands have a license of their own,
   12 of them for non-commercial use only (Sass, Vue.js, Tauri, ...). All are
   included, as in the pack; whether a site may show one is for the site to
   judge, and the docs say so.
-- The stylesheet names each pack it has icons of in a comment, with version,
+- The stylesheet names each pack it has icons of in a comment, with its
   license and address, and each icon that has a license of its own.
 - `cargo deny` refuses CC-BY-4.0, OFL-1.1 and CC0-1.0 today. Each repository
   that depends on the packs gets exceptions for those crates only.
@@ -254,8 +256,8 @@ leaves out the titles of `seealso` and `todo`, and apidoc those of the notes
 and deprecations in doc comments that are only the kind's name; the renderer
 gives them ("See also", "Todo"), so that a setting can.
 
-The kinds are in a collection, `admonition-kinds` (`kind`, `title`, `icon`,
-`color`), which the stylesheet is made from and later formats can read.
+The kinds that pages use are in a collection, `admonition-kinds` (`kind`,
+`title`, the icon's variable, `color`), which the stylesheet is made from and later formats can read.
 
 ### In HTML
 
@@ -313,14 +315,14 @@ gets the settings' colors for its edge.
 
 ## Order of the work
 
-1. redist-icons (the comments, and a release of the pack); lsdocs-protocol
-   and then lsdocs-doctree (`collapsible`).
+1. redist-icons (the comments); lsdocs-doctree (`collapsible`) and then
+   lsdocs-protocol, whose schemas are made from it.
 2. lsdocs-plugin-sdk: the new field, and hooks declared from a plugin's
    settings (lsdocs-plugin-sdk#47). A hook reads directives by name, and
    those of the settings are not known before.
-3. lsdocs-rst, lsdocs-markdown, lsdocs-sphinx-addons, lsdocs-apidoc (which
-   does not compile with the new field as it is) and lsdocs-extras, with
-   `lsdocs-icons`.
+3. lsdocs-rst and lsdocs-markdown; then lsdocs-sphinx-addons, lsdocs-apidoc
+   (which does not compile with the new field as it is) and lsdocs-extras,
+   with `lsdocs-icons`.
 4. lsdocs-render-html, which uses `lsdocs-icons`.
 5. lsdocs, then the docs.
 
