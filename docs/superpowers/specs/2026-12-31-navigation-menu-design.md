@@ -133,7 +133,8 @@ and the link.
 - What is in a tier that is not shown cannot be reached by keyboard or
   screen reader.
 - The menu opens as described when a page is loaded. On that page it then
-  stays as the reader left it, closed and opened again or not.
+  stays as the reader left it, closed and opened again or not. Only the
+  tiers within the page's contents follow the reader, with JavaScript.
 - Tiers slide as the menu does, and do not with reduced motion.
 
 ### Checkboxes
@@ -145,9 +146,8 @@ states: what it shows, checked while it does ("Pages in Guide"). While its
 tier is shown it is still reachable, right before what is in the tier; those
 of the tiers above are not. The focus stays on it as the tier opens and
 closes, and is drawn around whichever label is to be seen. The template
-checks those of the tiers the current page
-is in, so nothing needs a script. Browsers that keep the state of forms
-over a reload must not keep these (`autocomplete="off"`).
+checks those of the tiers the current page is in, so nothing needs a script.
+Browsers that keep the state of forms over a reload must not keep these (`autocomplete="off"`).
 
 Above 76.25em the checkboxes and buttons are hidden and take no focus, and
 the sidebar shows every list whatever their state.
