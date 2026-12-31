@@ -93,7 +93,8 @@ impl Project {
     }
 }
 
-/// How many times `html` has `text`.
+/// How many times `html` has `text`. (An item's link to itself is
+/// `<a class="lsd-anchor" href="#id">`, any other `<a href="#id">`.)
 fn count(html: &str, text: &str) -> usize {
     html.matches(text).count()
 }
@@ -131,7 +132,11 @@ fn defaults_by_domain() {
     let index = project.page("index.html");
     // In the table, and where it is documented.
     assert_eq!(count(&index, "Scale it."), 2, "{index}\n{stderr}");
-    assert_eq!(count(&index, "href=\"#cpp.geo.Shape.scale\""), 1, "{index}");
+    assert_eq!(
+        count(&index, "<a href=\"#cpp.geo.Shape.scale\""),
+        1,
+        "{index}"
+    );
     assert_eq!(count(&index, "@param"), 0, "{index}");
     let without = project.page("without.html");
     assert_eq!(count(&without, "Scale it."), 1, "{without}");
@@ -342,7 +347,7 @@ fn rust_methods_of_one_name() {
         .collect();
     assert_eq!(ids.len(), 2, "{ids:?}");
     for id in &ids {
-        assert_eq!(count(&index, &format!("href=\"#{id}\"")), 1, "{index}");
+        assert_eq!(count(&index, &format!("<a href=\"#{id}\"")), 1, "{index}");
     }
     ids.dedup();
     assert_eq!(ids.len(), 2, "{ids:?}");
