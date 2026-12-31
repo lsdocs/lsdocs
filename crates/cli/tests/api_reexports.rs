@@ -80,7 +80,8 @@ impl Project {
     }
 }
 
-/// How many times `html` has `text`.
+/// How many times `html` has `text`. (An item's link to itself is
+/// `<a class="lsd-anchor" href="#id">`, any other `<a href="#id">`.)
 fn count(html: &str, text: &str) -> usize {
     html.matches(text).count()
 }
@@ -138,7 +139,7 @@ fn python_package() {
         let link = format!("href=\"modules.html#{id}\"");
         assert_eq!(count(&index, &link), 2, "{index}");
     }
-    assert_eq!(count(&index, "href=\"#py.geo.Circle\""), 1, "{index}");
+    assert_eq!(count(&index, "<a href=\"#py.geo.Circle\""), 1, "{index}");
     let module = "href=\"modules.html#py.geo.solve\"";
     assert_eq!(count(&index, module), 1, "{index}");
 
@@ -154,7 +155,7 @@ fn python_package() {
         assert_eq!(count(&index, docs), 1, "{index}");
     }
     for id in ["py.geo.shapes.Square", "py.geo.solve.solve"] {
-        assert_eq!(count(&index, &format!("href=\"#{id}\"")), 1, "{index}");
+        assert_eq!(count(&index, &format!("<a href=\"#{id}\"")), 1, "{index}");
     }
 }
 
@@ -194,7 +195,7 @@ fn typescript_package() {
     ] {
         assert_eq!(count(&index, docs), 1, "{index}");
         assert_eq!(count(&index, &format!("id=\"{id}\"")), 1, "{index}");
-        assert_eq!(count(&index, &format!("href=\"#{id}\"")), 1, "{index}");
+        assert_eq!(count(&index, &format!("<a href=\"#{id}\"")), 1, "{index}");
     }
     assert_eq!(count(&index, "Is left out."), 0, "{index}");
 

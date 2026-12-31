@@ -89,9 +89,9 @@ impl Project {
 
 /// The item of `page` with the id `id`: up to the next item.
 fn item<'a>(page: &'a str, id: &str) -> &'a str {
-    let open = format!("<span id=\"{id}\"");
+    let open = format!("<div class=\"lsd-api-item\" id=\"{id}\"");
     assert!(page.contains(&open), "no {id}: {page}");
-    let rest = &page[page.find(&open).unwrap()..];
+    let rest = &page[page.find(&open).unwrap() + open.len()..];
     let end = rest
         .find("<div class=\"lsd-api-item\"")
         .or_else(|| rest.find("</article>"));
