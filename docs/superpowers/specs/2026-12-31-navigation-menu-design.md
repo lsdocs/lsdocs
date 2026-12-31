@@ -31,6 +31,8 @@ lsdocs-render-html#59.
   open.
 - Navigation tabs (lsdocs-render-html#20), instant navigation
   (lsdocs-render-html#19).
+- Titles of their own and web links of toctree entries in the navigation
+  (lsdocs-sphinx-addons#52).
 - Tiers in the `plain` theme. It shows the groups' titles, as it shows
   those of directories.
 
