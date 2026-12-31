@@ -76,7 +76,7 @@ impl Collapsible {
 
 - [ ] **Step 1: Failing test** in `crates/fontawesome/tests/test_fontawesome.py`, `test_credit`: `get_icon("solid/star").svg` has `Font Awesome Free` and `https://fontawesome.com/license/free` in a comment.
 - [ ] **Step 2:** The generator puts the comment of the package's own SVG files (`svgs/<family>/<slug>.svg`) after the opening `<svg ...>` of each icon. `nur gen fontawesome`.
-- [ ] **Step 3:** `nur ci` passes. Commit `fix(fontawesome): the credit its license asks for`. It is published with the next version of the npm package, since a pack's version is its package's; Task 7 does not wait for it.
+- [ ] **Step 3:** `nur ci` passes. Commit `fix(fontawesome): the credit its license asks for`. A pull request of its own adds `nur post-release <pack>`; with both merged, `nur post-release fontawesome` in a third makes `7.3.2-post.1`, which its merge publishes. Task 7 depends on that version (`fontawesome-free-pack = "7.3.2-post.1"`, which matches later ones too).
 
 ### Task 3: The wire (lsdocs-protocol)
 
@@ -143,8 +143,7 @@ impl Plugin {
 // lsdocs-icons; features `material`, `octicons`, `fontawesome`, `simple`, all default
 pub struct Pack { pub name: &'static str, pub license: &'static str, pub url: &'static str }
 pub struct Found {
-    /// With the credit in a comment where the license asks for one.
-    pub svg: Cow<'static, str>,
+    pub svg: &'static str,
     pub ratio: f64,
     pub title: String,
     pub pack: &'static Pack,
@@ -161,7 +160,7 @@ pub fn ratio(svg: &str) -> Option<f64>;
 
 The node `custom:icon` has the attributes `name`, `variable`, `ratio` (a number) and `title` (if given), and no children. An entry of the collection `icons` is `{name, variable, svg, ratio, pack?, license?}`.
 
-- [ ] **Step 1: Failing tests, `lsdocs-icons`:** `finds_an_icon_of_each_pack` (`material/library`, `octicons/git-branch-16`, `fontawesome/solid/star`, `simple/github`), `unknown_names` (no pack, an unknown one, an unknown slug, `fontawesome/star`), `font_awesome_is_credited` (one comment, whether or not the pack's SVG has it), `ratios` (640 by 512; no `viewBox`; `viewBox` with commas; not an SVG), `titles` (`simple/github` is `GitHub`; `material/account-box` is `Account box`), `own_licenses` (`simple/sass`), `a_pack_can_be_left_out` (built with `material` alone, `simple/github` is unknown).
+- [ ] **Step 1: Failing tests, `lsdocs-icons`:** `finds_an_icon_of_each_pack` (`material/library`, `octicons/git-branch-16`, `fontawesome/solid/star`, `simple/github`), `unknown_names` (no pack, an unknown one, an unknown slug, `fontawesome/star`), `font_awesome_is_credited` (the SVG has the credit), `ratios` (640 by 512; no `viewBox`; `viewBox` with commas; not an SVG), `titles` (`simple/github` is `GitHub`; `material/account-box` is `Account box`), `own_licenses` (`simple/sass`), `a_pack_can_be_left_out` (built with `material` alone, `simple/github` is unknown).
 - [ ] **Step 2:** Implement. The crate's README has the packs, licenses and where to look icons up.
 - [ ] **Step 3: Failing tests, extras,** each through both parsers: `icon_role`; `icon_role_with_a_title` (``ii`written in Rust <fontawesome/brands/rust>` ``); `icon_files` (relative to the project's root, the dependency recorded; missing; no SVG); `unknown_icons_warn` (code `unknown-icon`, the role's span, its text kept); `names_never_share_a_variable` (`a/logo.svg` and `b/logo.svg`); `icons_leave_no_text` (in a heading: `plain_text` of it, and the `display` of its label's `object_target`, are without the name).
 - [ ] **Step 4:** The hook `expand` (`draft`, 600: after apidoc has placed doc comments, before sphinx-addons collects titles) also reads the role `ii`, writes `custom:icon` and the collection `icons`, and calls `depends_on` for files, missing ones too.

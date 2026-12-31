@@ -104,9 +104,8 @@ offline.
 - Font Awesome's icons are CC-BY-4.0: they may be passed on with credit. The
   credit is a comment in its SVG files, but redist-icons reads the icons from
   a metadata file that has none. Its generator adds the comment to each of
-  the pack's SVGs. That pack can be published only with the next version of
-  the npm package, whose version it has, so `lsdocs-icons` adds the comment
-  where it is missing.
+  the pack's SVGs. It is published as a post-release of npm's 7.3.1:
+  `7.3.2-post.1` on crates.io, `7.3.1.post1` on PyPI.
 - Simple Icons is CC0-1.0, but some 200 brands have a license of their own,
   12 of them for non-commercial use only (Sass, Vue.js, Tauri, ...). All are
   included, as in the pack; whether a site may show one is for the site to
