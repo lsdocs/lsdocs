@@ -32,13 +32,13 @@ social cards; a theme built like mdBook's output.
 
 ## Non-goals
 
-- The drawer (next design). On small screens the table of contents stays
+- The drawer (next design; lsdocs-render-html#59). On small screens the table of contents stays
   where it is now, below the navigation in the drawer.
 - Parameters, "Returns" and the like in the table of contents.
 - One parameter per line in long signatures: that needs each language's
-  formatter. They wrap instead.
-- Search results that lead to items (`html-search-entries`), tooltips
-  (lsdocs-render-html#56), `[source]` links.
+  formatter (lsdocs-apidoc#108). They wrap instead.
+- Search results that lead to items (lsdocs-render-html#60), tooltips
+  (lsdocs-render-html#56), links to the source (lsdocs-apidoc#109).
 - A setting that keeps items out of the table of contents.
 - The inline table of contents (`inline = true`): headings only, as now.
 
