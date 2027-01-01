@@ -14,8 +14,8 @@ use lsdocs_protocol::{
     Capabilities, CollectionParams, CommandParams, CommandResult, Data, Diagnostic, DrawParams,
     DrawResult, HookDecl, HookDocumentParams, HookDocumentResult, HookProjectParams,
     HookProjectResult, HostParseParams, HostRenderParams, InitializeParams, InitializedParams,
-    LogLevel, PROTOCOL_VERSION, ParseParams, ParseResult, RenderParams, RenderResult, Syntax,
-    notification, request,
+    LogLevel, PROTOCOL_VERSION, ParseParams, ParseResult, RenderFormat, RenderParams, RenderResult,
+    Syntax, notification, request,
 };
 use lsdocs_rpc::transport::{Transport, pipe};
 use lsdocs_rpc::{Options, Peer, Router};
@@ -262,8 +262,9 @@ pub struct PluginClient {
     files: Option<GlobSet>,
     /// The plugin's stash directory.
     stash: PathBuf,
-    /// Whether `initialized` was sent.
-    initialized: std::sync::atomic::AtomicBool,
+    /// The collections it writes that nobody reads, once `initialized` was
+    /// sent.
+    unread: std::sync::OnceLock<Vec<String>>,
     /// Limits phase requests in flight to the plugin's `max_concurrency`.
     permits: Semaphore,
     /// Limits `draw` requests, as many again: a plugin that renders waits
@@ -431,6 +432,19 @@ impl PluginClient {
                 format!("declares the hook `{id}` more than once"),
             ));
         }
+        let formats = capabilities.render.iter().flat_map(|r| &r.formats);
+        if let Some(bad) = formats
+            .map(|f| &f.name)
+            .find(|name| !RenderFormat::is_valid_name(name))
+        {
+            return Err(PluginError::handshake(
+                &name,
+                format!(
+                    "the format name `{bad}` is not valid (lowercase letters, digits and `-`, \
+                     starting with a letter)"
+                ),
+            ));
+        }
         let limit = capabilities
             .max_concurrency
             .map_or_else(default_concurrency, |n| (n as usize).max(1));
@@ -446,7 +460,7 @@ impl PluginClient {
             capabilities,
             files,
             stash: stash_dir,
-            initialized: std::sync::atomic::AtomicBool::new(false),
+            unread: std::sync::OnceLock::new(),
             permits: Semaphore::new(limit),
             draw_permits: Semaphore::new(limit),
             kind,
@@ -597,10 +611,7 @@ impl PluginClient {
     /// Sends `initialized`, once every plugin has started. Only the first
     /// call sends it.
     pub async fn initialized(&self, params: InitializedParams) -> Result<(), PluginError> {
-        if self
-            .initialized
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+        if self.unread.set(params.unread.clone()).is_err() {
             return Ok(());
         }
         match &self.kind {
@@ -613,6 +624,12 @@ impl PluginClient {
                 .await
                 .map_err(|e| PluginError::handshake(&self.name, e.to_string())),
         }
+    }
+
+    /// The collections it writes that no plugin reads, as it was told with
+    /// `initialized`.
+    pub fn unread(&self) -> &[String] {
+        self.unread.get().map(Vec::as_slice).unwrap_or_default()
     }
 
     /// The plugin's stash directory (empty if the host gave none).

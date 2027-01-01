@@ -1272,9 +1272,8 @@ fn each_format_has_a_line() {
                 .any(|f| l.starts_with(f))
         })
         .collect();
-    let [broken, text, html] = lines[..] else {
-        panic!("{stderr}");
-    };
+    assert_eq!(lines.len(), 3, "{stderr}");
+    let (broken, text, html) = (lines[0], lines[1], lines[2]);
     assert!(broken.starts_with("broken: failed: "), "{stderr}");
     assert!(broken.contains("no handler for `render`"), "{stderr}");
     for line in [text, html] {

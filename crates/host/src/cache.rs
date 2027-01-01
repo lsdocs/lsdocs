@@ -126,7 +126,8 @@ impl Cache {
     pub fn key(&self, plugin: &PluginClient, phase: &str, parts: &[&[u8]]) -> Option<String> {
         let plugin_key = plugin.capabilities().cache.as_deref()?;
         let mut hasher = blake3::Hasher::new();
-        let fields: [&[u8]; 10] = [
+        let unread = plugin.unread().join("\n");
+        let fields: [&[u8]; 11] = [
             FORMAT.as_bytes(),
             env!("CARGO_PKG_VERSION").as_bytes(),
             // An entry lacks the fields a later version of the protocol
@@ -139,6 +140,8 @@ impl Cache {
             plugin.version().as_bytes(),
             plugin.config_digest(),
             plugin_key.as_bytes(),
+            // It may have left out the entries nobody reads.
+            unread.as_bytes(),
             &self.settings,
             phase.as_bytes(),
         ];

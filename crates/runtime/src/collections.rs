@@ -4,7 +4,7 @@
 //! provides every reader's (see "Shapes" in the wire spec), that no hook
 //! misuses the host's collections, and warns of collections nobody reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use lsdocs_protocol::shape::{self, Mismatch};
@@ -40,6 +40,8 @@ pub struct CollectionPlan {
     /// Warnings for the log: collections with writers and no reader in any
     /// format.
     pub warnings: Vec<String>,
+    /// The collections that a hook or a renderer of any format reads.
+    read: BTreeSet<String>,
 }
 
 impl CollectionPlan {
@@ -133,7 +135,10 @@ pub fn plan_collections(
     plugins: &[PluginHooks],
     format: &str,
 ) -> Result<CollectionPlan, CollectionError> {
-    let mut plan = CollectionPlan::default();
+    let mut plan = CollectionPlan {
+        read: read_in_some_format(plugins),
+        ..CollectionPlan::default()
+    };
     let mut add = |name: &str, who: HookOrRender, shape: &Shape, writes: bool| {
         let info = plan.collections.entry(name.to_owned()).or_default();
         let list = if writes {
@@ -214,7 +219,7 @@ pub fn plan_collections(
                 }
             }
         }
-        if name != FILES && info.readers.is_empty() && !read_in_some_format(plugins, name) {
+        if name != FILES && info.readers.is_empty() && !plan.read.contains(name) {
             let mut plugins_writing: Vec<&str> = info
                 .writers
                 .iter()
@@ -233,26 +238,31 @@ pub fn plan_collections(
     Ok(plan)
 }
 
-/// Whether a hook or a renderer of any format reads the collection `name`.
-fn read_in_some_format(plugins: &[PluginHooks], name: &str) -> bool {
-    let reads = |list: &[Data]| {
-        list.iter()
-            .any(|d| matches!(d, Data::Collection(c) if c.name == name))
-    };
-    plugins.iter().any(|p| {
-        p.hooks.iter().any(|h| reads(&h.reads)) || p.render.as_ref().is_some_and(|r| reads(&r.0))
-    })
+/// The collections that a hook or a renderer of any format reads.
+fn read_in_some_format(plugins: &[PluginHooks]) -> BTreeSet<String> {
+    let hooks = plugins.iter().flat_map(|p| &p.hooks).map(|h| &h.reads);
+    let renderers = plugins.iter().filter_map(|p| Some(&p.render.as_ref()?.0));
+    hooks
+        .chain(renderers)
+        .flatten()
+        .filter_map(|d| match d {
+            Data::Collection(c) => Some(c.name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The collections plugin `plugin` (a config index) writes that no
-/// configured plugin reads in any of `plans`, one for each format of a
-/// session, for its `initialized` notification.
+/// configured plugin reads, for its `initialized` notification. `plans` has
+/// one for each format of the session. A collection read in a format that
+/// is not among them is not unread: a result made now may be used there.
 pub fn unread_for(plans: &[&CollectionPlan], plugin: usize) -> Vec<String> {
     let mut unread: Vec<String> = plans
         .iter()
         .flat_map(|plan| &plan.collections)
         .filter(|(name, info)| {
-            !plans.iter().any(|plan| plan.is_read(name))
+            name.as_str() != FILES
+                && !plans.iter().any(|plan| plan.read.contains(*name))
                 && info.writers.iter().any(|(w, _)| match w {
                     HookOrRender::Hook(h) => h.plugin == plugin,
                     HookOrRender::Render(p) => *p == plugin,
@@ -387,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn unread_is_for_all_formats() {
+    fn unread_does_not_depend_on_the_formats_built() {
         let shape = || record(&["path"]);
         let write = |id, name| hook(id, Stage::Layout, vec![], vec![c(name, shape())]);
         let read = only(
@@ -401,7 +411,8 @@ mod tests {
         let plan = |format| super::plan_collections(&plugins, format).unwrap();
         let (html, pdf) = (plan("html"), plan("pdf"));
         assert_eq!(unread_for(&[&html], 0), [""; 0]);
-        assert_eq!(unread_for(&[&pdf], 0), ["a", "b"]);
+        // `a` is read in HTML: what is made of it may be used there later.
+        assert_eq!(unread_for(&[&pdf], 0), ["b"]);
         assert_eq!(unread_for(&[&html, &pdf], 0), ["b"]);
         assert_eq!(unread_for(&[&html, &pdf], 1), [""; 0]);
     }

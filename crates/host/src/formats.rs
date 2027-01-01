@@ -8,7 +8,7 @@
 //! the order the formats were given: which of two files with one path is
 //! written does not depend on timing.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -142,9 +142,8 @@ pub(crate) async fn run(
     let mut extra = cache::digest(&format);
     let mut render_cache = cache.clone();
     if let Some(cache) = cache {
-        let drawers: BTreeSet<usize> = plan.drawn.values().copied().collect();
-        for drawer in drawers {
-            match cache.key(&set.clients()[drawer], "draw", &[]) {
+        for (kind, &drawer) in &plan.drawn {
+            match cache.key(&set.clients()[drawer], "draw", &[kind.as_bytes()]) {
                 Some(key) => extra.extend_from_slice(key.as_bytes()),
                 // What it draws may not be reused, nor a page with it.
                 None => render_cache = None,
@@ -219,6 +218,15 @@ pub(crate) async fn run(
             Some((stem, _)) if !stem.is_empty() && !stem.ends_with('/') => stem,
             _ => &source,
         };
+        if result.extension.is_empty() {
+            report.diagnostics.push(Diagnostic {
+                severity: Severity::Error,
+                message: format!("{label} gave no `extension` for the page"),
+                source: Some(source),
+                ..Diagnostic::default()
+            });
+            continue;
+        }
         let path = format!("{stem}.{}", result.extension);
         let writer = format!("{} (the page of `{source}`)", renderer.name());
         if let Some(earlier) = owners.get(&under(&path)) {
@@ -1432,10 +1440,12 @@ mod tests {
         pub fn uncached() -> Plugin {
             Plugin::new("stamp", "0")
                 .defines(|_| Defines {
-                    nodes: vec![NodeDefinition {
-                        name: "custom:stamp".into(),
-                        ..NodeDefinition::default()
-                    }],
+                    nodes: ["custom:stamp", "custom:mark"]
+                        .map(|name| NodeDefinition {
+                            name: name.into(),
+                            ..NodeDefinition::default()
+                        })
+                        .into(),
                     ..Defines::default()
                 })
                 .hook(
@@ -1443,6 +1453,7 @@ mod tests {
                     AddStamp,
                 )
                 .draw("stamp", &["html"], Stamp)
+                .draw("mark", &["html"], Stamp)
         }
 
         pub fn plugin() -> Plugin {
@@ -1523,5 +1534,147 @@ mod tests {
         renders();
         project.build(&plugins, &formats, true).await;
         assert_eq!(renders(), [2, 0]);
+    }
+
+    #[tokio::test]
+    async fn a_page_needs_an_extension() {
+        struct Bare;
+        impl Renderer for Bare {
+            fn formats(&self) -> Vec<RenderFormat> {
+                vec!["html".into()]
+            }
+            async fn render(&self, _: RenderParams, _: &Context) -> PluginResult<RenderResult> {
+                Ok(RenderResult::default())
+            }
+        }
+        let project = Project::new("no-extension");
+        let plugins: [Builtin; 2] = [
+            ("txt", txt),
+            ("bare", || Plugin::new("bare", "0").renderer(Bare)),
+        ];
+        let report = project.build(&plugins, &["html"], true).await;
+        assert!(report.has_errors());
+        let messages: Vec<_> = report.diagnostics.iter().map(|d| &d.message).collect();
+        assert_eq!(
+            messages[0], "bare/render gave no `extension` for the page",
+            "{messages:?}"
+        );
+    }
+
+    /// Of two plugins that draw a kind, the one whose definition counts
+    /// draws it: a page is made again when that changes.
+    #[tokio::test]
+    async fn who_draws_a_kind_is_in_the_key() {
+        use lsdocs_plugin_sdk::doctree::{Custom, Node};
+        use lsdocs_plugin_sdk::draw::{Draw, Drawing};
+        use lsdocs_plugin_sdk::protocol::{Defines, NodeDefinition};
+
+        struct Initial;
+        impl Draw for Initial {
+            async fn draw(
+                &self,
+                _: &Custom,
+                out: &mut Drawing,
+                _: &Context,
+            ) -> PluginResult<Option<Vec<Node>>> {
+                Ok(Some(vec![out.raw("second")]))
+            }
+        }
+        // One plugin, by its cache key. It always draws some kind.
+        fn drawing(kinds: &'static [&'static str]) -> Plugin {
+            let nodes = kinds.iter().map(|kind| NodeDefinition {
+                name: format!("custom:{kind}"),
+                is_override: true,
+                ..NodeDefinition::default()
+            });
+            let defines = Defines {
+                nodes: nodes.collect(),
+                ..Defines::default()
+            };
+            let plugin = Plugin::new("second", "0")
+                .defines(move |_| defines.clone())
+                .cacheable();
+            kinds
+                .iter()
+                .fold(plugin, |plugin, kind| plugin.draw(kind, &["html"], Initial))
+        }
+        static RENDERS: AtomicUsize = AtomicUsize::new(0);
+        let mut plugins: [Builtin; 4] = [
+            ("txt", txt),
+            ("stamp", stamps::plugin),
+            ("second", || drawing(&["seal"])),
+            ("html", || {
+                Plugin::new("html", "0")
+                    .renderer(stamps::Count("html", &RENDERS))
+                    .cacheable()
+            }),
+        ];
+        let project = Project::new("who-draws");
+        project.write("ink.txt", "red");
+        project.build(&plugins, &["html"], true).await;
+        assert_eq!(project.read("out/a.html").unwrap(), "red");
+        plugins[2].1 = || drawing(&["seal", "stamp"]);
+        project.build(&plugins, &["html"], true).await;
+        assert_eq!(project.read("out/a.html").unwrap(), "second");
+    }
+
+    /// A plugin skips the entries nobody reads; once someone does, its
+    /// results are made again.
+    #[tokio::test]
+    async fn a_new_reader_gets_the_entries() {
+        const WORDS: Collection<String> = Collection::new("words");
+        struct Words;
+        impl InspectDocument for Words {
+            async fn run(
+                &self,
+                doc: &Document,
+                out: &mut DocumentOutput,
+                ctx: &Context,
+            ) -> PluginResult<()> {
+                if ctx.is_unread(&WORDS) {
+                    return Ok(());
+                }
+                out.add(&WORDS, doc.source.clone())
+            }
+        }
+        struct List;
+        impl RunProject for List {
+            async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+                let words: Vec<String> = ctx
+                    .entries(&WORDS)?
+                    .iter()
+                    .map(|e| e.value.clone())
+                    .collect();
+                out.add(
+                    &FILES,
+                    FileEntry::new("words", FileContent::Bytes(words.join(" ").into_bytes())),
+                )
+            }
+        }
+        let words: Builtin = ("words", || {
+            Plugin::new("words", "0")
+                .hook(Hook::document("words", Stage::Layout).writes(&WORDS), Words)
+                .cacheable()
+        });
+        let list: Builtin = ("list", || {
+            Plugin::new("list", "0").hook(
+                Hook::project("list", Stage::Index)
+                    .reads(&WORDS)
+                    .writes(&FILES),
+                List,
+            )
+        });
+        let html: Builtin = ("html", || {
+            static RENDERS: AtomicUsize = AtomicUsize::new(0);
+            Plugin::new("html", "0").renderer(stamps::Count("html", &RENDERS))
+        });
+        let project = Project::new("new-reader");
+        project
+            .build(&[("txt", txt), words, html], &["html"], true)
+            .await;
+        project
+            .build(&[("txt", txt), words, html, list], &["html"], true)
+            .await;
+        assert!(project.read("out/words").unwrap().contains("a.txt"));
     }
 }

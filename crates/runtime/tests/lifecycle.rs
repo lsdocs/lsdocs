@@ -502,6 +502,32 @@ async fn collection_then_hook_remote() {
     plugins.stop().await;
 }
 
+#[tokio::test]
+async fn an_invalid_format_name_fails_start() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python found");
+        return;
+    };
+    let root = root("format-name");
+    let err = Plugins::start(
+        &config(vec![hooks_entry(python, &["--format", "../up"])]),
+        InitializeParams::default(),
+        &root,
+        &builtins(),
+        &["html".to_owned()],
+        false,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(matches!(err, PluginError::Handshake { .. }), "{err}");
+    let message = err.to_string();
+    assert!(
+        message.contains("`hooks`") && message.contains("format name `../up`"),
+        "{message}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn duplicate_hook_ids_fail_start() {
     let Some(python) = python() else {
