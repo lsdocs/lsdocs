@@ -141,11 +141,11 @@ format that browsers read.
 which are useful without lsdocs too:
 
 1. **`ttf` again** (fontsource-downloader#68). The API stopped listing `ttf`
-   files, but they still answer at the address with a version
-   (`fontsource/fonts/roboto@6.0.1/latin-400-normal.ttf`). Seen for Roboto;
-   DejaVu Mono's `extra` subset was a 502. This is not needed for HTML, but it
-   mends the library's CI and lsdocs/img-gen. The npm packages have no `ttf`,
-   so this address stays its only source.
+   files, and for many fonts (Inter, Lato) the CDN has none. So the library
+   makes the `ttf` from the `woff2`, with the crate `wuff`. For Roboto the
+   result has the size and the outlines of the file that the CDN still has.
+   This is not needed for HTML, but it mends the library's CI and
+   lsdocs/img-gen.
 2. **No `@latest` for variable fonts.** They come from `:vf@latest` today,
    whatever version the metadata is of. The version in the metadata is used.
 3. **Cached means offline.** Metadata expires and is then fetched again, so a
@@ -157,19 +157,19 @@ The new call takes a family and a version and returns a directory,
 `<cache root>/<id>@<version>/`, which has:
 
 - `<id>.css`: the package's stylesheets in one, upright and italic
-  (`index.css` and `wght-italic.css`);
+  (`index.css` and, for an axis `wght`, `wght-italic.css`);
 - `files/`: the `woff2` files that it names;
 - `LICENSE`.
 
 It takes them from that version's npm package on jsDelivr
 (`npm/@fontsource-variable/inter@6.0.3/`), which is served as immutable. So
 the directory is kept for good, and a font that is there needs no request at
-all, not for metadata either. The directory appears only when it is complete,
-so a download that was stopped is not taken for a font. The library's other
-calls keep the cache they have.
+all, not for metadata either. The stylesheet is written last, so a download
+that was stopped is not taken for a font, and the next one goes on from there.
+The library's other calls keep the cache they have.
 
 A family without a variable font (Lato) is taken from its static package:
-weights 400 and 700, upright and italic. A family without italics has none,
+weights 400 (or the one that it has) and 700, upright and italic. A family without italics has none,
 and the browser slants the letters. The library tells the cases apart by the
 list of versions that jsDelivr has for the variable package
 (`data.jsdelivr.com/v1/packages/npm/...`): no such package means a static
