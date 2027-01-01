@@ -518,6 +518,68 @@ fn later_builds_delete_what_earlier_ones_wrote() {
     assert!(left.contains_key("a.html") && left.contains_key("mine.txt"));
 }
 
+/// Makes `link` a link to the directory `to`.
+fn link_dir(to: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    // A junction: symbolic links need a privilege.
+    #[cfg(windows)]
+    {
+        let output = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, to])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+/// Directories go with their last file, but not those with files that are
+/// not lsdocs', nor links that somebody made.
+#[test]
+fn later_builds_delete_directories_they_leave_empty() {
+    let site = temp_dir("prune-dirs");
+    write(&site.join("docs/index.md"), "# Home\n");
+    let pages = [
+        "empty/deep/a",
+        "empty/b",
+        "mine/a",
+        "linked/a",
+        "linked/deep/b",
+    ];
+    for page in pages {
+        write(&site.join(format!("docs/{page}.md")), "# Page\n");
+    }
+    let config_path = site.join("lsdocs.toml");
+    write(
+        &config_path,
+        "[[plugins]]\nname = \"markdown\"\nbuiltin = \"parser-myst\"\n\n\
+         [[plugins]]\nname = \"html\"\nbuiltin = \"render-html\"\n",
+    );
+    let out = site.join("site");
+    let elsewhere = site.join("elsewhere");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    link_dir(&elsewhere, &out.join("linked"));
+    let build = || {
+        let output = lsdocs(&["build", "--config", &config_path.to_string_lossy()]);
+        assert!(output.status.success(), "{}", stderr(&output));
+    };
+    build();
+    assert!(elsewhere.join("deep/b.html").is_file());
+    write(&out.join("mine/mine.txt"), "not lsdocs'");
+    for page in pages {
+        std::fs::remove_file(site.join(format!("docs/{page}.md"))).unwrap();
+    }
+    build();
+    assert!(!out.join("empty").exists());
+    assert!(out.join("mine/mine.txt").is_file());
+    assert!(!out.join("mine/a.html").exists());
+    assert!(out.join("linked").is_dir());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&site);
+}
+
 #[test]
 fn included_files_invalidate_cached_results() {
     let site = temp_dir("deps");

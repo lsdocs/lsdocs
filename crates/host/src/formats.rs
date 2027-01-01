@@ -529,26 +529,38 @@ pub(crate) fn write(
             .collect();
         stale.sort();
         stale.dedup();
-        for rel in stale {
+        for rel in &stale {
             let path = target.dir.join(rel);
             match std::fs::remove_file(&path) {
-                Ok(()) => {
-                    report.changed.push(rel.clone());
-                    // Nor do directories stay that are empty now.
-                    let dirs = Path::new(rel).ancestors().skip(1);
-                    for dir in dirs.filter(|dir| !dir.as_os_str().is_empty()) {
-                        if std::fs::remove_dir(target.dir.join(dir)).is_err() {
-                            break;
-                        }
-                    }
-                }
+                Ok(()) => report.changed.push((*rel).clone()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => report.formats[i].error = Some(HostError::io(path, e)),
             }
         }
+        for rel in stale {
+            remove_empty_parents(&target.dir, rel);
+        }
         if report.formats[i].error.is_none() {
             target.written = files;
             target.earlier.files.clear();
+        }
+    }
+}
+
+/// Removes the directories of the file `rel`, which is gone, below `dir`,
+/// as far as they are empty. Links stay: on Windows, one is removed whatever
+/// is in the directory that it names.
+fn remove_empty_parents(dir: &Path, rel: &str) {
+    let parents = Path::new(rel).ancestors().skip(1);
+    for parent in parents.filter(|parent| !parent.as_os_str().is_empty()) {
+        let parent = dir.join(parent);
+        let is_link = match std::fs::symlink_metadata(&parent) {
+            Ok(metadata) => metadata.is_symlink(),
+            // Gone with another file.
+            Err(_) => continue,
+        };
+        if is_link || std::fs::remove_dir(&parent).is_err() {
+            break;
         }
     }
 }

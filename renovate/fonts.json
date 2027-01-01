@@ -14,7 +14,7 @@
       "customType": "regex",
       "managerFilePatterns": ["/(^|/)\\.config/lsdocs/.+\\.toml$/"],
       "matchStrings": [
-        "fontsource:[ \\t]*(?<depName>[^@\"'\\s][^@\"'\\r\\n]*?)[ \\t]*@[ \\t]*(?<currentValue>[0-9][^\"'\\s]*)"
+        "fontsource:[ \\t]*(?<depName>[^@\"'\\s][^@\"'\\r\\n]*?)[ \\t]*@[ \\t]*(?<currentValue>[0-9][0-9A-Za-z.+-]*[0-9A-Za-z]|[0-9])"
       ],
       "packageNameTemplate": "{{{replace '\\s+' '-' (lowercase depName)}}}",
       "datasourceTemplate": "custom.fontsource",
