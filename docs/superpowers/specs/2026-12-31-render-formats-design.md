@@ -81,8 +81,11 @@ has, and the cache has the results that are the same.
 - A format's files: those of `html` and `pdf` go to the output directory, so
   a website can offer its PDF. Those of `latex` go to `<output_dir>-latex`,
   so that they are not published by accident. A renderer says so with
-  `separate`. Each directory has its own list of files that the last build
-  wrote. Building one format does not delete another one's files.
+  `separate`. The list of files that the last build wrote is kept for each
+  format, so building one does not delete another one's files.
+- A book is only its renderer's own files. Copied source files, and what other
+  plugins add to `files`, are written for a format with pages, such as
+  `html`, and not for a book, whose renderer can use them (below).
 - One format that fails does not stop the others; the build fails at the end.
 
 ### The protocol
@@ -97,11 +100,15 @@ has, and the cache has the results that are the same.
 | `pages` | Whether each document becomes a file. `false` for a book: what `render` gives goes only to collections. |
 
 - `HookDecl.formats`: the formats a hook is for; empty for all. The `files`
-  hooks of render-html, ext-ref (`objects.inv`) and versions are for `html`.
+  hooks of render-html, ext-ref (`objects.inv`) and versions, and the icon
+  stylesheet of extras, are for `html`.
   A hook that is not for a format does not run for it, and its collections do
   not count as unread.
 - `Data::Format`, a new item for `reads`: the hook is given the name and the
   markup of the format it runs for.
+- An `index` hook may read `files`: the entries that hooks wrote before
+  render. Today nothing may. A book gets the images of other plugins so, such
+  as those of doc comments.
 
 ### Hooks for each format
 
@@ -110,6 +117,13 @@ first stage with a hook that reads the format, or is for some formats only,
 and that has something to do in this project (`only` has nothing to do in one
 without the directive). From that stage on they run for each format.
 
+From there the formats are made one after the other, each through to its
+`audit` hooks, with the documents of one in parallel as today. A plugin holds
+one value of each collection, so the host sends it the collections again for
+each format. Two formats at once would need the format in every request and in
+every SDK's state; that can come later, if builds of several formats turn out
+slow.
+
 A hook that does not read the format has the same cache key for each, so one
 with the same input runs once, also in a build with `--no-cache`, where the
 results are kept until the build ends. A diagnostic that is the same in
@@ -117,6 +131,17 @@ several formats is shown once; one that is not says its format.
 
 `pages` and the other collections are one format's: an `index` hook runs for
 each format, with the pages of that format.
+
+A build without output (`lint`, the language server) needs no renderer. It
+runs the hooks for `html` if there is none. The documents it reports are those
+of `html`, or else of the first format.
+
+### Conditions
+
+For a format, these tags are true in `only`: its name and its markup, and both
+with `format_` and `builder_` before them; and `print` for `latex` and `pdf`.
+So `only:: latex` is not in a PDF, and `only:: print` is in both. The guide
+says so, as in Sphinx a PDF is made of LaTeX.
 
 ## A plugin's own nodes: `host/render`
 
@@ -132,7 +157,9 @@ such as `["html", "latex", "typst"]`.
 3. The host sends each plugin its nodes, in one `draw` request. For each node
    the plugin gives a list of nodes: `raw` nodes in the markup for what it
    draws, and around or between them the nodes it wants drawn, usually the
-   children. It may also give core nodes only.
+   children. It may also give core nodes only. An answer can have files
+   (a path and the bytes) that its `image` nodes or its text name: an icon's
+   SVG, say. The renderer puts them where its format needs them.
 4. If there are nodes in the answer that a plugin draws, the host asks again,
    for all of them together. So a plugin gets one request for each level of
    nesting, and the renderer waits for one answer.
@@ -151,7 +178,9 @@ markup (version, settings, and cache key).
 
 In the SDK a plugin has `.draw(kind, markups, handler)`, and so have the
 bindings for Python and Node.js. The handler gets the node, the format and the
-page, and there are helpers for `raw`.
+page, and there are helpers for `raw`. What render-html knows about links (the
+`href` from one page to another) moves to the SDK, as a plugin that draws a
+button in HTML needs it. In print, a button gives back a core `link`.
 
 ### Who draws what
 
@@ -159,11 +188,11 @@ page, and there are helpers for `raw`.
 |---|---|
 | Core nodes; `highlight`, `api-*`, `toc` | Each renderer. They are in every project, and need the renderer's own code: links within highlighted code, badges, numbering. Their attributes are documented. |
 | `tab-set`, `tab-item`, `button`, `icon` | extras |
-| `example`, `productionlist`, and the others of Sphinx | sphinx-addons |
-| `backlinks` | transform-links |
+| Other nodes of sphinx-addons and transform-links (`productionlist`, `backlinks`) | The plugin, in print, where their children are not enough. In HTML they stay as they are: an element with the node's attributes, which any plugin's node gets. |
 
-The code for the last three moves from render-html to the plugins, and the
-HTML stays the same to the byte. A theme draws a kind itself with a template
+The code for the second row moves from render-html to extras, and the HTML
+stays the same to the byte. The plugins define the kinds that they do not
+define yet, such as `tab-set`. A theme draws a kind itself with a template
 `nodes/<kind>.html`, which has the node's attributes and its children as HTML.
 
 In print, tabs are one after the other, each under its label; an admonition
@@ -172,10 +201,11 @@ the book has its own contents.
 
 ## Highlighted code
 
-`highlight` has HTML in its attribute `html`. Instead it gets `tokens`: a list
-of `[scopes, text]`, `scopes` being the token's scopes from the outermost to
-the innermost (`["comment.line", "punctuation.definition.comment"]`).
-render-html makes the same spans of it as today. The other two color it with
+`highlight` has HTML in its attribute `html`. Instead it gets `tokens`, a tree:
+a text, or `[scope, [tokens]]` for what a scope covers
+(`["comment.line", [["punctuation.definition.comment", ["//"]], " text"]]`).
+It has the same structure as the spans of today, so render-html makes the same
+HTML of it. The other two color it with
 the light colors of the default theme, which are in one place in the SDK.
 
 ## The book
@@ -187,7 +217,9 @@ The order and the depth are those of transform-nav's tree (collection
   the tree is a chapter, those below it are its sections, and so on; the
   headings of a page follow on from its depth. A group is a part. Below the
   sixth level headings are bold lines.
-- A page that is not in the tree comes at the end, after a warning.
+- A page that is not in the tree comes at the end, with a warning unless the
+  page asked not to be in the navigation (`nav_exclude`), as a generated index
+  does.
 - A link to a page or an anchor is a link in the book. One to another site is
   a link; one to a file that is not a page is its text, or goes to
   `site.base_url` if there is one.
@@ -266,4 +298,6 @@ These were not discussed; say so if one is wrong.
 - Pages outside the navigation are at the end of the book.
 - lsdocs writes LaTeX but never runs TeX.
 - A theme can still draw a node with a template.
+- `only:: latex` does not hold for a PDF; `only:: print` holds for both.
+- Formats are made one after the other, not at once.
 - The protocol changes without keeping the old form of `formats`.
