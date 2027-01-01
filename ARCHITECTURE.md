@@ -57,7 +57,7 @@ and TODO.
 | lsdocs-apidoc | the API documentation framework |
 | lsdocs-apidoc-python, -typescript, -rust, -clang, -lua | the language packages |
 | lsdocs-ext-ref | `ext-ref` (inventories: references out, `objects.inv` export) and `ext-links` |
-| lsdocs-sphinx-addons, lsdocs-extras, lsdocs-render-html, lsdocs-transform-toc, -links, -nav, -highlight | one plugin each |
+| lsdocs-sphinx-addons, lsdocs-extras, lsdocs-render-html, lsdocs-render-latex, lsdocs-transform-toc, -links, -nav, -highlight | one plugin each |
 | lsdocs (this one) | the host, the CLI and its end-to-end tests, this map |
 | lsdocs-bench | the benchmarks |
 | lsdocs.github.io | the documentation site |

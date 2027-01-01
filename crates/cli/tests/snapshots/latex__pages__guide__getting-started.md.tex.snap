@@ -1,0 +1,38 @@
+---
+source: crates/cli/tests/latex.rs
+expression: text
+---
+\lsdheading{0}{guide/getting-started.md:getting-started}{Getting started}{\lsdanchor{guide/getting-started.md}Getting started}
+
+Install lsdocs, create a site, and build it. Back to \lsdlink{index.md}{home}.
+
+\lsdheading{1}{guide/getting-started.md:install}{Install}{Install}
+
+\begin{lsdcode}{}
+\lsdline{\lsdtok{6E42C1}{cargo}\lsdsp{}install\lsdsp{}lsdocs}
+\end{lsdcode}
+
+\lsdheading{1}{guide/getting-started.md:create-a-site}{Create a site}{Create a site}
+
+\begin{enumerate}
+\item\relax
+Run \lsdinline{lsdocs\lsdsp{}init\lsdsp{}my-\lsdbrk{}docs}.
+\item\relax
+Edit \emph{my-docs/docs/index.md}.
+\item\relax
+Build with \textbf{\lsdinline{lsdocs\lsdsp{}build}}.
+\end{enumerate}
+
+\lsdheading{1}{guide/getting-started.md:build}{Build}{Build}
+
+The output goes to \lsdinline{site/\lsdbrk{}}; \lsdlink{guide/configuration.md:options}{Options} says how to change
+that.
+Each Markdown page becomes an HTML page;
+other files are copied as they are.
+
+\lsdheading{1}{guide/getting-started.md:build-1}{Build}{Build}
+
+A second heading with the same title gets a unique id.
+Building \(n\) pages takes about \[
+O(n)
+\] time.

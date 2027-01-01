@@ -7,8 +7,9 @@ First-party plugins also run in-process, with no serialization. Plugins
 can be written in Rust, Python or Node.js.
 
 Its most common use is building a static website (with the `render-html`
-plugin), but what it outputs is up to the renderers: a render plugin can
-produce other formats.
+plugin). `render-latex` makes the same project a book, for XeLaTeX and
+LuaLaTeX (`lsdocs build --format latex`), and a render plugin can produce
+other formats.
 
 This repository holds the host and the `lsdocs` command line tool
 (`build`, `lint`, `serve`, `lsp`, `init`, `shapes`, `commands`); the protocol, the SDKs, the parsers and the

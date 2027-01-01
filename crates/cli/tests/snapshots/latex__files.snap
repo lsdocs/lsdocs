@@ -1,0 +1,15 @@
+---
+source: crates/cli/tests/latex.rs
+expression: "names.join(\"\\n\")"
+---
+images/img/logo.svg=.png
+lsdocs-sample.tex
+lsdocs.sty
+pages/genindex.md.tex
+pages/guide/configuration.md.tex
+pages/guide/getting-started.md.tex
+pages/guide/myst.md.tex
+pages/index.md.tex
+pages/reference/cli.md.tex
+pages/reference/rst.rst.tex
+pages/reference/sphinx.rst.tex

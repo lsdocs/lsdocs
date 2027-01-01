@@ -1,0 +1,34 @@
+---
+source: crates/cli/tests/latex.rs
+expression: text
+---
+\lsdheading{0}{reference/cli.md:cli-reference}{CLI reference}{\lsdanchor{reference/cli.md}CLI reference}
+
+\lsdheading{1}{reference/cli.md:commands}{Commands}{Commands}
+
+\lsdterm{lsdocs build}
+
+\begin{lsdbody}
+\item\relax
+Builds the site.
+\end{lsdbody}
+
+\lsdterm{lsdocs init}
+
+\begin{lsdbody}
+\item\relax
+Starts a new site.
+\end{lsdbody}
+
+\lsdheading{2}{reference/cli.md:lsdocs-build}{lsdocs build}{\lsdinline{lsdocs\lsdsp{}build}}
+
+Builds the site. Use \lsdinline{-\lsdsplit{}-trace-\lsdbrk{}rpc} to see every plugin message.
+
+\lsdheading{2}{reference/cli.md:lsdocs-init}{lsdocs init}{\lsdinline{lsdocs\lsdsp{}init}}
+
+Creates \lsdinline{lsdocs.\lsdbrk{}toml} and \lsdinline{docs/\lsdbrk{}index.\lsdbrk{}md}.
+Line one,\lsdbreak{}line two after a hard break.
+
+\lsdrule
+
+See the \lsdlink{guide/configuration.md:options}{configuration guide}.

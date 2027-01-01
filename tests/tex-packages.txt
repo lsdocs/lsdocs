@@ -1,0 +1,27 @@
+# The TeX Live packages that a book needs, with all they depend on.
+# The list of lsdocs-render-latex's tests, copied.
+# tlmgr install (names below), or setup-texlive-action's `package-file`.
+latex-bin
+latexmk
+luahbtex
+xetex
+amsmath
+bookmark
+booktabs
+enumitem
+fontspec
+geometry
+graphics
+hyperref
+lm
+lm-math
+lualatex-math
+luaotfload
+pdfcol
+tcolorbox
+tikzfill
+tools
+unicode-math
+xcolor
+# For the characters that Latin Modern lacks.
+dejavu
