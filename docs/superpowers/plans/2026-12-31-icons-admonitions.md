@@ -126,6 +126,8 @@ impl Plugin {
 
 ### Task 6: Admonitions of other plugins (lsdocs-sphinx-addons, lsdocs-apidoc)
 
+> From Task 5: `{note}` in Markdown is an `admonition` node, no longer a `directive`. lsdocs-apidoc's test `language_adjusts_code_directives` uses `{note} sample` as a directive that is not code: take another name there.
+
 **Files:** Modify `lsdocs-sphinx-addons/crates/sphinx-addons/src/{lib,directives,roles,tests}.rs`; `lsdocs-apidoc/crates/apidoc-plugin/src/render.rs` and its tests.
 
 - [ ] **Step 1: Failing tests, sphinx-addons:** `collapsible_on_its_admonitions`: `versionadded`, `versionchanged`, `deprecated`, `versionremoved`, `seealso`, `todo`, in both markups; the option is not in the text. `kinds_titles_are_the_renderers`: `seealso`, `todo` and the entries of `todolist` have no `title`; `versionadded` keeps "Added in version 1.0". A folded todo is folded in the list too.
@@ -177,6 +179,8 @@ The node `custom:icon` has the attributes `name`, `variable`, `ratio` (a number)
 - [ ] **Step 3:** `nur ci`. Commit `feat: one stylesheet of the icons a site uses`.
 
 ### Task 9: Custom admonitions (lsdocs-extras, closes #9)
+
+> From Task 5: the kind that `:class:` gives is written as docutils writes classes, in both parsers: `reading_list` is `reading-list`. A setting `[admonitions.reading_list]` must be found for it too.
 
 **Files:** Create `crates/extras/src/admonitions.rs`; modify `src/{lib,tests}.rs`.
 
