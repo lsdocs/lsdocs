@@ -31,7 +31,7 @@ A definition.
 
 \lsdmark{reference/rst.rst:logo}
 \begin{lsdfigure}{l}{}
-\lsdimage{img/logo.svg.png}{}{}{The lsdocs logo}
+\lsdimage{img/logo.svg=.png}{}{}{The lsdocs logo}
 
 \lsdcaption{Fig. 1 The logo, as a figure.}
 \end{lsdfigure}
@@ -48,6 +48,6 @@ A definition.
 
 \begin{lsdadmonition}{FF9100}{Unknown directive \textquotedbl{}mermaid\textquotedbl{}}
 \begin{lsdcodein}{content}
-\lsdline{graph\lsdsp{}LR;\lsdsp{}rst\lsdsp{}-{}->\lsdsp{}html}
+\lsdline{graph\lsdsp{}LR;\lsdsp{}rst\lsdsp{}-\lsdsplit{}->\lsdsp{}html}
 \end{lsdcodein}
 \end{lsdadmonition}

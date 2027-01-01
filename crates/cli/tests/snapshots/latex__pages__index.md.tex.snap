@@ -8,7 +8,7 @@ This site shows what the first-party plugins produce. Start with the
 \lsdlink{guide/getting-started.md}{getting started guide} or jump to the
 \lsdlink{reference/cli.md:commands}{CLI reference}.
 
-\lsdimage{img/logo.svg.png}{}{}{The lsdocs logo}
+\lsdimage{img/logo.svg=.png}{}{}{The lsdocs logo}
 
 \lsdheading{1}{index.md:what-s-inside}{What\textquotesingle{}s inside}{What\textquotesingle{}s inside}
 

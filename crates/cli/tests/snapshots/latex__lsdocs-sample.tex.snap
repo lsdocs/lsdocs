@@ -11,7 +11,7 @@ expression: text
 \hypersetup{pdftitle={lsdocs sample},pdfauthor={}}
 \setcounter{tocdepth}{2}
 \setcounter{secnumdepth}{3}
-\lsdimagesize{img/logo.svg.png}{48bp}{48bp}
+\lsdimagesize{img/logo.svg=.png}{48bp}{48bp}
 \begin{document}
 \frontmatter
 \maketitle

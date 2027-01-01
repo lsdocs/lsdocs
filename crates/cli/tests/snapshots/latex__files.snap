@@ -2,7 +2,7 @@
 source: crates/cli/tests/latex.rs
 expression: "names.join(\"\\n\")"
 ---
-images/img/logo.svg.png
+images/img/logo.svg=.png
 lsdocs-sample.tex
 lsdocs.sty
 pages/genindex.md.tex

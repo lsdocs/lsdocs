@@ -22,7 +22,7 @@ Starts a new site.
 
 \lsdheading{2}{reference/cli.md:lsdocs-build}{lsdocs build}{\lsdinline{lsdocs\lsdsp{}build}}
 
-Builds the site. Use \lsdinline{-{}-trace-\lsdbrk{}rpc} to see every plugin message.
+Builds the site. Use \lsdinline{-\lsdsplit{}-trace-\lsdbrk{}rpc} to see every plugin message.
 
 \lsdheading{2}{reference/cli.md:lsdocs-init}{lsdocs init}{\lsdinline{lsdocs\lsdsp{}init}}
 
