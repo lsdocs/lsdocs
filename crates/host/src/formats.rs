@@ -532,7 +532,16 @@ pub(crate) fn write(
         for rel in stale {
             let path = target.dir.join(rel);
             match std::fs::remove_file(&path) {
-                Ok(()) => report.changed.push(rel.clone()),
+                Ok(()) => {
+                    report.changed.push(rel.clone());
+                    // Nor do directories stay that are empty now.
+                    let dirs = Path::new(rel).ancestors().skip(1);
+                    for dir in dirs.filter(|dir| !dir.as_os_str().is_empty()) {
+                        if std::fs::remove_dir(target.dir.join(dir)).is_err() {
+                            break;
+                        }
+                    }
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => report.formats[i].error = Some(HostError::io(path, e)),
             }
