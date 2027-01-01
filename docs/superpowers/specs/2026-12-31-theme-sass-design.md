@@ -1,6 +1,6 @@
 # Sass for the built-in HTML themes
 
-Status: waiting for approval.
+Status: approved 2026-12-31.
 
 ## Why
 
@@ -77,7 +77,8 @@ Mixins are for repeated rules.
 
 Browsers and Sass resolve nested rules a little differently: for a parent with
 several selectors, CSS gives all of them the highest specificity among them, and
-Sass does not. So the first pull request changes no rule on purpose, and has to
+Sass does not. Two rules of ours are of that kind, both for the bar of the
+phone's menu. So the first pull request changes no rule on purpose, and has to
 show that pages look the same: the computed styles of every element and of its
 `::before` and `::after`, before and after, on pages with every construct, in
 both themes, light and dark, at three widths, and in print.
