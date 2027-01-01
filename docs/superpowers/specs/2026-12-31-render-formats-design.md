@@ -120,7 +120,9 @@ early as today, and everything after it sees only what the format has.
 - `HookDecl.formats`: the formats a hook is for; empty for all. The `files`
   hooks of render-html, ext-ref (`objects.inv`) and versions, and the icon
   stylesheet of extras, are for `html`. A hook that is not for the build's
-  format does not run, and its collections do not count as unread.
+  format does not run, and its collections do not count as unread. ext-ref
+  reports an inventory it cannot load from that hook today; `targets` does it
+  instead, so that a build of a PDF tells too.
 - `Data::Format`, a new item for `reads`: the hook is given the name and the
   markup of the build's format. Only such a hook has the format in its cache
   key, so a build for another format has the other hooks' results from the
@@ -132,15 +134,17 @@ early as today, and everything after it sees only what the format has.
 ### Several formats at once
 
 Documents are parsed once. Then each format has a run of its own through the
-hooks, its renderer and its `index` and `audit` hooks. The runs do not wait for
-each other, so a PDF can be drawn while the website's links are checked.
+hooks, its renderer and its `index` and `audit` hooks. The runs wait for each
+other only for a result they share, so a PDF can be drawn while the website's
+links are checked.
 
 - The requests `hook/document`, `hook/project` and `collection` get `format`, as
   `render` has. The SDK keeps the collections by format and name, and a
   handler gets those of its own request, so plugins do not change. The
   bindings for Python, Node.js and Lua are built on the SDK and get this from
-  it. A plugin that keeps something between its hooks keeps it by format; the
-  context has the format's name for that. None of ours does so today.
+  it. What a plugin itself keeps between its hooks is for all formats, unless it
+  keeps it by the format's name, which the context has. Ours keep only what is
+  the same for all: settings, inventories, and apidoc's reading of the sources.
 - A result is shared by its cache key, which has no format unless the hook
   reads it. If a run needs a result that another is making, it waits for that
   one. So what does not depend on the format, such as apidoc's reading of the
