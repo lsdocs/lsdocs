@@ -660,7 +660,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1608,6 +1608,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#f8ae22a2edaa1b51e818e6600b1ad2e756de12e2"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -1621,6 +1622,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#f8ae22a2edaa1b51e818e6600b1ad2e756de12e2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1642,7 +1644,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-render-html"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#c787725e36bd000363c94059ea6e9d0555ebc291"
+source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#5f41031eec8e8dc95a39d900cfc571c5933d3530"
 dependencies = [
  "blake3",
  "lsdocs-icons",
@@ -1656,6 +1658,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-render-latex"
 version = "0.1.0"
+source = "git+https://github.com/lsdocs/lsdocs-render-latex?branch=main#00fbd56e8f46cde8de00e9bde38e5977e2c05313"
 dependencies = [
  "lsdocs-plugin-sdk",
  "resvg",
@@ -1666,6 +1669,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#f8ae22a2edaa1b51e818e6600b1ad2e756de12e2"
 dependencies = [
  "bytes",
  "futures-util",
@@ -2722,7 +2726,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.101.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3163,7 +3167,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3682,7 +3686,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3938,15 +3942,3 @@ checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
 dependencies = [
  "zune-core",
 ]
-
-[[patch.unused]]
-name = "lsdocs-plugin-node"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "lsdocs-plugin-python"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "lsdocs-plugin-sdk-bindings"
-version = "0.1.0"

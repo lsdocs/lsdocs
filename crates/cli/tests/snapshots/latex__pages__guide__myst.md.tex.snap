@@ -4,7 +4,7 @@ expression: text
 ---
 \lsdheading{0}{guide/myst.md:directives-in-markdown}{Directives in Markdown}{\lsdanchor{guide/myst.md}Directives in Markdown}
 
-\begin{lsdadmonition}{9E9E9E}{See also}
+\begin{lsdadmonition}{AB47BC}{See also}
 The \lsdlink{reference/sphinx.rst:sphinx-page}{Sphinx page} and the \lsdlink{reference/sphinx.rst:term-Plugin}{plugin} glossary.
 \end{lsdadmonition}
 
