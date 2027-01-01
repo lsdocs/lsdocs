@@ -1,0 +1,36 @@
+---
+source: crates/cli/tests/latex.rs
+expression: text
+---
+\lsdheading{0}{index.md:lsdocs-sample-site}{lsdocs sample site}{\lsdanchor{index.md}lsdocs sample site}
+
+This site shows what the first-party plugins produce. Start with the
+\lsdlink{guide/getting-started.md}{getting started guide} or jump to the
+\lsdlink{reference/cli.md:commands}{CLI reference}.
+
+\lsdimage{img/logo.svg.png}{}{}{The lsdocs logo}
+
+\lsdheading{1}{index.md:what-s-inside}{What\textquotesingle{}s inside}{What\textquotesingle{}s inside}
+
+\begin{longtable}{lr}
+\toprule
+{\bfseries Page}&{\bfseries Shows}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+{\lsdlink{guide/getting-started.md}{Getting started}}&{code, lists, images}\\
+{\lsdlink{guide/configuration.md}{Configuration}}&{tables, quotes, raw HTML}\\
+{\lsdlink{reference/cli.md}{CLI}}&{headings, inline code}\\
+\end{longtable}
+
+\lsdheading{1}{index.md:status}{Status}{Status}
+
+\begin{itemize}
+\item[\lsdcheck{1}]\relax
+Markdown parsing
+\item[\lsdcheck{1}]\relax
+Table of contents
+\item[\lsdcheck{1}]\relax
+Site navigation
+\end{itemize}

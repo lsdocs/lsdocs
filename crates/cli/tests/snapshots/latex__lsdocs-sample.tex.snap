@@ -1,0 +1,30 @@
+---
+source: crates/cli/tests/latex.rs
+expression: text
+---
+% Written by lsdocs, for XeLaTeX and LuaLaTeX.
+\documentclass[a4paper,oneside]{book}
+\usepackage{lsdocs}
+\title{lsdocs sample}
+\author{}
+\date{}
+\hypersetup{pdftitle={lsdocs sample},pdfauthor={}}
+\setcounter{tocdepth}{2}
+\setcounter{secnumdepth}{3}
+\lsdimagesize{img/logo.svg.png}{48bp}{48bp}
+\begin{document}
+\frontmatter
+\maketitle
+\tableofcontents
+\mainmatter
+\lsdintro{\lsdpage{1}\input{pages/index.md.tex}}
+\lsdpage{1}\lsdheading{0}{}{Guide}{Guide}
+\lsdpage{2}\input{pages/guide/getting-started.md.tex}
+\lsdpage{2}\input{pages/guide/configuration.md.tex}
+\lsdpage{2}\input{pages/guide/myst.md.tex}
+\lsdpage{1}\lsdheading{0}{}{Reference}{Reference}
+\lsdpage{2}\input{pages/reference/cli.md.tex}
+\lsdpage{2}\input{pages/reference/rst.rst.tex}
+\lsdpage{2}\input{pages/reference/sphinx.rst.tex}
+\lsdpage{1}\input{pages/genindex.md.tex}
+\end{document}

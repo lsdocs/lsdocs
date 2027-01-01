@@ -1,0 +1,40 @@
+---
+source: crates/cli/tests/latex.rs
+expression: text
+---
+\lsdheading{0}{guide/configuration.md:config}{Configuring a site}{\lsdanchor{guide/configuration.md}Configuring a site}
+
+\begin{lsdquote}
+\item\relax
+Settings live in \lsdinline{lsdocs.\lsdbrk{}toml}, next to the \lsdinline{docs/\lsdbrk{}} directory.
+\end{lsdquote}
+
+\begin{lsdadmonition}{448AFF}{Note}
+Unknown keys are an error\lsdfootmark{guide/configuration.md:strict}, so typos are caught early.
+\end{lsdadmonition}%
+\lsdfoottext{guide/configuration.md:strict}{Plugin settings are the plugins\textquotesingle{} own files, under \lsdinline{.\lsdbrk{}config/\lsdbrk{}}.}
+
+\lsdheading{1}{guide/configuration.md:options}{Options}{Options}
+
+\begin{longtable}{lcl}
+\toprule
+{\bfseries Key}&{\bfseries Default}&{\bfseries Meaning}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+{\lsdinline{build.\lsdbrk{}source\_\lsdbrk{}dir}}&{\lsdinline{docs}}&{Where pages are read from}\\
+{\lsdinline{build.\lsdbrk{}output\_\lsdbrk{}dir}}&{\lsdinline{site}}&{Where the site is written}\\
+\end{longtable}
+
+\lsdheading{1}{guide/configuration.md:plugins}{Plugins}{Plugins}
+
+\begin{lsdcode}{}
+\lsdline{[[\lsdtok{6E42C1}{plugins}]]}
+\lsdline{\lsdtok{D33A2C}{name}\lsdsp{}=\lsdsp{}\lsdtok{1C7D4D}{\textquotedbl{}markdown\textquotedbl{}}}
+\lsdline{\lsdtok{D33A2C}{builtin}\lsdsp{}=\lsdsp{}\lsdtok{1C7D4D}{\textquotedbl{}parser-\lsdbrk{}myst\textquotedbl{}}}
+\end{lsdcode}
+
+Content inside is still Markdown.
+
+Escaping works: 1 < 2 \&\& \textquotedbl{}quotes\textquotedbl{} stay safe.

@@ -37,3 +37,7 @@ builtin = "transform-highlight"
 [[plugins]]
 name = "html"
 builtin = "render-html"
+
+[[plugins]]
+name = "latex"
+builtin = "render-latex"

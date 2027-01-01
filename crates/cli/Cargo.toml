@@ -34,6 +34,7 @@ serde_json.workspace = true
 lsdocs-ext-links = { workspace = true, optional = true }
 lsdocs-ext-ref = { workspace = true, optional = true }
 lsdocs-render-html = { workspace = true, optional = true }
+lsdocs-render-latex = { workspace = true, optional = true }
 lsdocs-transform-highlight = { workspace = true, optional = true }
 lsdocs-transform-links = { workspace = true, optional = true }
 lsdocs-sphinx-addons = { workspace = true, optional = true }
@@ -70,6 +71,7 @@ default = [
     "parser-pulldown-cmark",
     "parser-rst",
     "render-html",
+    "render-latex",
     "sphinx-addons",
     "transform-highlight",
     "transform-links",
@@ -86,6 +88,7 @@ parser-myst = ["dep:lsdocs-parser-markdown", "lsdocs-parser-markdown/myst"]
 parser-pulldown-cmark = ["dep:lsdocs-parser-markdown", "lsdocs-parser-markdown/pulldown-cmark"]
 parser-rst = ["dep:lsdocs-parser-rst"]
 render-html = ["dep:lsdocs-render-html"]
+render-latex = ["dep:lsdocs-render-latex"]
 sphinx-addons = ["dep:lsdocs-sphinx-addons"]
 transform-highlight = ["dep:lsdocs-transform-highlight"]
 transform-links = ["dep:lsdocs-transform-links"]

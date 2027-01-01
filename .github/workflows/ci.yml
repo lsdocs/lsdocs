@@ -88,6 +88,28 @@ jobs:
         env:
           LSDOCS_BIN: ${{ github.workspace }}/target/debug/lsdocs
 
+  # The sample site as a LaTeX book, compiled with XeLaTeX and LuaLaTeX.
+  latex:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: lsdocs/.github/.github/setup-repo@main
+        with:
+          mise-install-args: cargo:nur
+      - uses: TeX-Live/setup-texlive-action@eb78d21f41941476d9121e3a0abcab73265c876f # v4.1.1
+        with:
+          package-file: tests/tex-packages.txt
+      - run: nur test latex
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: latex
+          path: target/tmp/latex/compile
+          if-no-files-found: ignore
+
   # Each crate on its own rust-version (nur msrv installs the toolchains).
   msrv:
     uses: lsdocs/.github/.github/workflows/msrv.yml@main

@@ -1,0 +1,34 @@
+---
+source: crates/cli/tests/latex.rs
+expression: text
+---
+\lsdheading{0}{reference/sphinx.rst:sphinx-page}{Sphinx add-ons}{\lsdanchor{reference/sphinx.rst}Sphinx add-ons}
+
+This page uses the directives and roles of \lsdinline{sphinx-\lsdbrk{}addons}. They work
+in Markdown too: see \lsdlink{guide/myst.md}{Directives in Markdown}.
+
+\lsdmark{reference/sphinx.rst:index-0}
+\begin{lsdadmonition}{00C853}{Added in version 0.1}
+Pages can use Sphinx\textquotesingle{}s directives.
+\end{lsdadmonition}
+
+\lsdmark{reference/sphinx.rst:plugin-entry}
+\begin{lsdcode}{Listing 1 A plugin entry}
+\lsdline{[[\lsdtok{6E42C1}{plugins}]]}
+\lsdline{\lsdtok{D33A2C}{name}\lsdsp{}=\lsdsp{}\lsdtok{1C7D4D}{\textquotedbl{}sphinx\textquotedbl{}}}
+\lsdemphline{\lsdtok{D33A2C}{builtin}\lsdsp{}=\lsdsp{}\lsdtok{1C7D4D}{\textquotedbl{}sphinx-\lsdbrk{}addons\textquotedbl{}}}
+\end{lsdcode}
+
+\lsdlink{reference/sphinx.rst:plugin-entry}{Listing 1} shows the entry. Press \lsdinline{Ctrl}+\lsdinline{C} to stop
+\textbf{lsdocs serve}, pick File \lsdsym{‣} Save, and read
+the TOC. Everything indexed is in the
+\lsdlink{genindex.md}{Index}.
+
+\lsdrubric{Terms}
+
+\lsdterm{\lsdanchor{reference/sphinx.rst:term-Plugin}Plugin}
+
+\begin{lsdbody}
+\item\relax
+A program lsdocs talks to.
+\end{lsdbody}

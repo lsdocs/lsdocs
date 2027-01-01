@@ -264,6 +264,8 @@ fn builtins() -> Builtins {
     let builtins = builtins.with("transform-toc", lsdocs_transform_toc::plugin);
     #[cfg(feature = "render-html")]
     let builtins = builtins.with("render-html", lsdocs_render_html::plugin);
+    #[cfg(feature = "render-latex")]
+    let builtins = builtins.with("render-latex", lsdocs_render_latex::plugin);
     #[cfg(feature = "versions")]
     let builtins = builtins.with("versions", lsdocs_versions::plugin);
     builtins
@@ -666,6 +668,7 @@ mod tests {
         feature = "parser-pulldown-cmark",
         feature = "parser-rst",
         feature = "render-html",
+        feature = "render-latex",
         feature = "sphinx-addons",
         feature = "transform-highlight",
         feature = "transform-links",
@@ -689,6 +692,7 @@ mod tests {
                 "parser-pulldown-cmark",
                 "parser-rst",
                 "render-html",
+                "render-latex",
                 "sphinx-addons",
                 "transform-highlight",
                 "transform-links",
@@ -714,6 +718,7 @@ mod tests {
             feature = "parser-pulldown-cmark",
             feature = "parser-rst",
             feature = "render-html",
+            feature = "render-latex",
             feature = "sphinx-addons",
             feature = "transform-highlight",
             feature = "transform-links",

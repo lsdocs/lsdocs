@@ -1,0 +1,20 @@
+---
+source: crates/cli/tests/latex.rs
+expression: text
+---
+\lsdheading{0}{guide/myst.md:directives-in-markdown}{Directives in Markdown}{\lsdanchor{guide/myst.md}Directives in Markdown}
+
+\begin{lsdadmonition}{9E9E9E}{See also}
+The \lsdlink{reference/sphinx.rst:sphinx-page}{Sphinx page} and the \lsdlink{reference/sphinx.rst:term-Plugin}{plugin} glossary.
+\end{lsdadmonition}
+
+\begin{lsdadmonition}{FF5252}{Deprecated since version 0.0}
+Nothing yet.
+\end{lsdadmonition}
+
+\begin{lsdcode}{}
+\lsdline{\lsdtok{D33A2C}{title}\lsdsp{}=\lsdsp{}\lsdtok{1C7D4D}{\textquotedbl{}Configuration\textquotedbl{}}}
+\lsdline{\lsdtok{D33A2C}{nav\_\lsdbrk{}order}\lsdsp{}=\lsdsp{}\lsdtok{A846B9}{2}}
+\end{lsdcode}
+
+\lsdlink{reference/sphinx.rst:plugin-entry}{Listing 1} is on \lsdlink{reference/sphinx.rst}{another page}.

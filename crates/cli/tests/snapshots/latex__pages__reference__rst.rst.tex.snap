@@ -1,0 +1,53 @@
+---
+source: crates/cli/tests/latex.rs
+expression: text
+---
+\lsdheading{0}{reference/rst.rst:rst-page}{reStructuredText}{\lsdanchor{reference/rst.rst}reStructuredText}
+
+This page is parsed by \lsdinline{parser-\lsdbrk{}rst}. It links to the
+\lsdlink{guide/configuration.md:config}{configuration guide} by label, and to \lsdlink{reference/rst.rst:its-own-section}{its own
+section} by title.
+
+\lsdheading{1}{reference/rst.rst:its-own-section}{Its own section}{Its own section}
+
+\begin{lsdadmonition}{448AFF}{Note}
+Admonitions, footnotes \lsdfootmark{reference/rst.rst:1} and math such as \(a^2 + b^2\) have
+core node kinds.
+\end{lsdadmonition}%
+\lsdfoottext{reference/rst.rst:1}{Numbered automatically.}
+
+\begin{lsdcode}{}
+\lsdline{\lsdtok{3F6EC6}{fn}\lsdsp{}\lsdtok{6E42C1}{main}()\lsdsp{}\{}
+\lsdline{\lsdsp{}\lsdsp{}\lsdsp{}\lsdsp{}\lsdtok{A846B9}{println!}(\lsdbrk{}\lsdtok{1C7D4D}{\textquotedbl{}hello\textquotedbl{}});}
+\lsdline{\}}
+\end{lsdcode}
+
+\lsdterm{term}
+
+\begin{lsdbody}
+\item\relax
+A definition.
+\end{lsdbody}
+
+\lsdmark{reference/rst.rst:logo}
+\begin{lsdfigure}{l}{}
+\lsdimage{img/logo.svg.png}{}{}{The lsdocs logo}
+
+\lsdcaption{Fig. 1 The logo, as a figure.}
+\end{lsdfigure}
+
+\begin{longtable}{ll}
+\toprule
+{\bfseries Input}&{\bfseries Output}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+{rst}&{html}\\
+\end{longtable}
+
+\begin{lsdadmonition}{FF9100}{Unknown directive \textquotedbl{}mermaid\textquotedbl{}}
+\begin{lsdcodein}{content}
+\lsdline{graph\lsdsp{}LR;\lsdsp{}rst\lsdsp{}-{}->\lsdsp{}html}
+\end{lsdcodein}
+\end{lsdadmonition}

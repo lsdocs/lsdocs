@@ -58,6 +58,9 @@
     lsdocs-render-html: [
         lsdocs-render-html
     ],
+    lsdocs-render-latex: [
+        lsdocs-render-latex
+    ],
     lsdocs-versions: [
         lsdocs-versions
     ],

@@ -1,0 +1,13 @@
+---
+source: crates/cli/tests/latex.rs
+expression: "main.split_once(\"\\\\mainmatter\\n\").unwrap().1"
+---
+\lsdintro{\lsdpage{1}\input{pages/index.rst.tex}}
+\lsdpart{First part}
+\lsdpage{1}\input{pages/b.rst.tex}
+\lsdpage{1}\input{pages/a.rst.tex}
+\lsdendpart
+\lsdpage{1}\input{pages/sub/index.rst.tex}
+\lsdpage{2}\input{pages/sub/z.rst.tex}
+\lsdpage{2}\input{pages/sub/y.rst.tex}
+\end{document}
