@@ -16,7 +16,7 @@
 - `content.css`, `theme.css`, `plain.css`, the `lsd-` classes, the `--lsd-` properties and the cascade layers keep their names and order.
 - Standard Sass only, so that Dart Sass compiles the sources too: `@use`, never `@import`; no `if()` function.
 - sasso's command line, not its JavaScript API (which does not find partials on Windows).
-- Committed CSS: expanded style, no source map, ASCII, LF.
+- Committed CSS: expanded style, no source map, LF. Sass writes escapes as characters, so a file that has some begins with `@charset "UTF-8"`.
 - What a site, a setting or the color scheme changes is a `--lsd-` property. Sass variables are for what is fixed.
 
 ## Review Focus
@@ -35,10 +35,10 @@
 
 **Interfaces:** Produces `node compare.mjs <dir of old site> <dir of new site>`: prints each difference and exits with 1, or prints `same: <n> elements` and exits with 0.
 
-- [ ] **Step 1:** For each page, theme, scheme (light, dark), width (375, 900, 1400), and for the media `screen`, `print` and forced colors: the computed style of every element, its `::before`, `::after` and `::marker`, with menus closed and, at 375, open at each tier. It finishes in about a minute: one Chrome, a page for each theme at a time.
-- [ ] **Step 2:** Hovered rules are not in computed styles. For both stylesheets, list each style rule from the CSSOM as (layer, conditions, selector with `&` resolved to `:is(parent)`, specificity, declarations); compare specificity and order of rules that set the same property.
-- [ ] **Step 3:** Prove that it sees a change: remove `.lsd-tier-bar`'s `:is(a, span)` color in a copy. Expected: exit 1, naming that element. The same site twice: exit 0.
-- [ ] **Step 4:** Build the "before" sites with lsdocs-render-html at `main`: the pages of `icons-trial`, `kinds.md`, and the lsdocs documentation, in both themes.
+- [x] **Step 1:** For each page, theme, scheme (light, dark), width (375, 900, 1400), and for the media `screen`, `print` and forced colors: the computed style of every element, its `::before`, `::after` and `::marker`, with menus closed and, at 375, open at each tier. It finishes in about a minute: one Chrome, a page for each theme at a time.
+- [x] **Step 2:** Hovered rules are not in computed styles. For both stylesheets, list each style rule from the CSSOM as (layer, conditions, selector with `&` resolved to `:is(parent)`, specificity, declarations); compare specificity and order of rules that set the same property.
+- [x] **Step 3:** Prove that it sees a change: remove `.lsd-tier-bar`'s `:is(a, span)` color in a copy. Expected: exit 1, naming that element. The same site twice: exit 0.
+- [x] **Step 4:** Build the "before" sites with lsdocs-render-html at `main`: the pages of `icons-trial`, `kinds.md`, and the lsdocs documentation, in both themes.
 
 ### Task 2: The tool and the three files (pull request 1)
 
@@ -49,15 +49,17 @@
 
 **Interfaces:** Produces in `nurfile`: `def theme-styles [themes: string, out: string]: nothing -> nothing`, which compiles each `<themes>/<theme>/styles/<name>.scss` (not `_*.scss`) to `<out>/<theme>/<name>.css`.
 
-- [ ] **Step 1:** Add `"sasso": "0.23.4"` to `devDependencies`, and install with `npm install --ignore-scripts`. Expected: the lock file adds `sasso` and its optional `sasso-native-*` packages, nothing else.
-- [ ] **Step 2: The failing check.** In `nur test theme`, compile into `target/theme-check/styles` and compare each file with the committed one; error `<path> is stale: run \`nur gen theme\``. Run it with the sources copied as they are and one color changed. Expected: FAIL, naming the file.
-- [ ] **Step 3:** `git mv` the three files to `styles/*.scss`. Turn comments into `//`, but for the first one of each file, which becomes `/* <name>.css of lsdocs' theme <theme>. Made from styles/ by nur gen theme: do not edit. */`.
-- [ ] **Step 4:** Keep the specificity of the two rules of the Review Focus: take them out of their parent, as `:is(.lsd-tier-bar, .lsd-tier > .lsd-tier-bar, .lsd-toc-sidebar > .lsd-tier-bar) :is(a, span)` and the same with `:is(.lsd-tier-open, .lsd-tier-back):hover`.
-- [ ] **Step 5:** `theme-styles` runs `node src/node_modules/sasso/cli.mjs --style=expanded --no-source-map --no-charset --stop-on-error --no-error-css <in>:<out> ...`; `nur gen theme` calls it with `out` at the themes' `assets/`. Run `nur gen theme`, then `nur test theme`. Expected: PASS.
-- [ ] **Step 6:** Dart Sass (in the scratchpad) compiles the same sources; the results differ only in spaces around `/`.
-- [ ] **Step 7:** Build the "after" sites with the same pages; run `compare.mjs`. Expected: `same`.
-- [ ] **Step 8:** AGENTS.md: what `styles/` is, that `assets/*.css` is generated, which values are Sass variables. `INSTA_UPDATE=always cargo test --test site`; only hashes change. `nur ci`, `nur deny`, `nur msrv`.
-- [ ] **Step 9:** Commit `build(themes): stylesheets from Sass`. A fresh reviewer, then the pull request.
+- [x] **Step 1:** Add `"sasso": "0.23.4"` to `devDependencies`, and install with `npm install --ignore-scripts`. Expected: the lock file adds `sasso` and its optional `sasso-native-*` packages, nothing else.
+- [x] **Step 2: The failing check.** In `nur test theme`, compile into `target/theme-check/styles` and compare each file with the committed one; error `<path> is stale: run \`nur gen theme\``. Run it with the sources copied as they are and one color changed. Expected: FAIL, naming the file.
+- [x] **Step 3:** `git mv` the three files to `styles/*.scss`. Turn comments into `//`, but for the first one of each file, which becomes `/* <name>.css of lsdocs' theme <theme>. Made from styles/ by nur gen theme: do not edit. */`.
+- [x] **Step 4:** Keep the specificity of the two rules of the Review Focus: take them out of their parent, as `:is(.lsd-tier-bar, .lsd-tier > .lsd-tier-bar, .lsd-toc-sidebar > .lsd-tier-bar) :is(a, span)` and the same with `:is(.lsd-tier-open, .lsd-tier-back):hover`.
+- [x] **Step 5:** `theme-styles` runs `node src/node_modules/sasso/cli.mjs --style=expanded --no-source-map --no-error-css <in>:<out> ...`; `nur gen theme` calls it with `out` at the themes' `assets/`. Run `nur gen theme`, then `nur test theme`. Expected: PASS.
+- [x] **Step 6:** Dart Sass (in the scratchpad) compiles the same sources; the results differ only in spaces around `/`.
+- [x] **Step 7:** Build the "after" sites with the same pages; run `compare.mjs`. Expected: `same`.
+- [x] **Step 8:** AGENTS.md: what `styles/` is, that `assets/*.css` is generated, which values are Sass variables. `INSTA_UPDATE=always cargo test --test site`; only hashes change. `nur ci`, `nur deny`, `nur msrv`.
+- [x] **Step 9:** Commit `build(themes): stylesheets from Sass`. A fresh reviewer, then the pull request.
+
+> Built: `theme-compile-styles` compiles into a fresh directory, and `nur gen theme` copies from there, since sasso deletes its output file after an error. `nur test theme` compares the whole sets, so it finds CSS without a source. sasso runs with `SASSO_ENGINE=wasm`: else it takes a native one where there is one. The rules for the styles are in THEMES.md.
 
 ### Task 3: Parts, and what the themes share (pull request 2)
 
