@@ -6,11 +6,11 @@
 
 **Architecture:** `render` turns each document into LaTeX that does not know its place in the book, and gives it to a collection, so an unchanged page comes from the cache. An `index` hook puts the pages in the order of the navigation, converts the images and writes the files. What is not about LaTeX (the order, where links go, code as colored runs, the colors) is in a module `print` of the SDK, which `render-pdf` will use too.
 
-**Tech Stack:** Rust, lsdocs-plugin-sdk, svg2pdf 0.13, insta snapshots, TinyTeX in tests only.
+**Tech Stack:** Rust, lsdocs-plugin-sdk, resvg 0.51, insta snapshots, TinyTeX in tests only.
 
 **Spec:** docs/superpowers/specs/2026-12-31-render-formats-design.md ("Who draws what", "Highlighted code", "The book", "LaTeX")
 
-**Scope:** Step 5 of the design's order of work, and its documentation. `render-pdf` gets its own plan after this one.
+**Scope:** Step 5 of the design's order of work, and its documentation. `render-pdf` gets its own plan after this one. Fonts from Fontsource (opt-in, for the website, LaTeX and PDF alike) get a design of their own; until then `preamble` names fonts.
 
 ## Global Constraints
 
@@ -57,7 +57,8 @@ Compiled with TinyTeX in both engines, 2027-01-01. `lsdocs.sty` keeps to these:
 - A footnote is a mark in its place and its text after the outermost table or box around it, by the number that the mark kept. Texts inside a box would get letters. A second mark of one footnote repeats the number.
 - `longtable` needs `\LTleft=\@totalleftmargin`, or it ignores the indentation. It cannot be in a box or a cell: there a table is a `tabular`.
 - Latin Modern has no box drawing, check marks or `<=` as one character. `\iffontchar` finds that, and `\lsdsym{...}` then takes `DejaVuSansMono.ttf`.
-- svg2pdf makes lsdocs about 4 MB larger (of 70). Without its feature `text` it is 1 MB, but text in an image disappears without a word, so the feature is on, with the fonts of the system.
+- TeX engines put the fonts they use into the PDF by themselves.
+- An SVG becomes a PNG with resvg, not a PDF with svg2pdf as the design says. Both make lsdocs about 4 MB larger (of 70), with the text in images, which would disappear without a word if that feature were off. But img-gen uses resvg 0.51, so the social cards will not add it again, while svg2pdf and its successor krilla-svg each bring another version of its parser (usvg 0.45 and 0.47). The price: a diagram is a picture of four times its size in pixels (384 dpi), whose text cannot be selected.
 
 ---
 
@@ -220,14 +221,14 @@ pub fn columns(table: &Table) -> Columns;
 
 - [ ] **Step 1: Failing tests** code, as snapshots: colors as `\lsdtok{3F6EC6}{...}`, bold and italics; a link in a signature; a title and a caption; line numbers from 5; emphasized lines; an empty line keeps its height; a tab is four spaces.
 - [ ] **Step 2: Failing tests** admonitions: `\begin{lsdadmonition}{448AFF}{Note}`; `seealso` has the title `See also`; one that folds is open.
-- [ ] **Step 3: Failing tests** API: an `api-item` with two signatures and a nested member gives its anchor, `lsdsignature` with the name in bold, and `lsdbody` in `lsdbody`; `api-field` has its title in bold; `toc`, `toctree` and `backlinks` write nothing.
+- [ ] **Step 3: Failing tests** API: an `api-item` with two signatures and a nested member gives its anchor, `lsdsignature` with the name in bold, and `lsdbody` in `lsdbody`; `api-field` has its title in bold; `toc` and `backlinks` write nothing. `toctree`: nothing for its pages, which are the book's chapters; entries that go to another site stay as a list of links, under the caption if it has one.
 - [ ] **Step 4: Failing tests** other `custom` nodes: an inline one follows its `html_tag` (`strong`, `b` bold; `em`, `i`, `cite`, `dfn` italics; `code`, `kbd`, `samp` code; else its children); a block with `html_tag` `pre` (`productionlist`) is code with its links; `h1` to `h6` (`rubric`) is a bold line; `centered` is centered; a directive that nobody handled shows its content with a warning, as in HTML; a node without children warns once for its kind.
 - [ ] **Step 5:** Run `nur test`. Expected: FAIL.
 - [ ] **Step 6:** Implement, `nur ci` passes. Commit `feat: code, admonitions and API items`.
 
 ### Task 6: Images (lsdocs-render-latex)
 
-**Files:** Create `src/images.rs`; modify `src/{page,book}.rs`, `Cargo.toml` (`svg2pdf` without default features, with `text` and `image`).
+**Files:** Create `src/images.rs`; modify `src/{page,book}.rs`, `src/lsdocs.sty`, `Cargo.toml` (`resvg` without default features, with `text`, `system-fonts`, `memmap-fonts` and `raster-images`).
 
 **Interfaces:** Produces
 
@@ -235,16 +236,18 @@ pub fn columns(table: &Table) -> Columns;
 /// The path an image's URL means: from the document, or with a leading `/`
 /// from the source directory. `None`: on another site.
 pub fn path(from: &str, url: &str) -> Option<String>;
-/// Its file in `images/`: `name(path)`, and `.pdf` after that for an SVG.
+/// Its file in `images/`: `name(path)`, and `.png` after that for an SVG.
 /// `None`: no type LaTeX takes.
 pub fn file(path: &str) -> Option<String>;
 /// A CSS length in TeX: `50%` is `0.5\linewidth`, `200px` is `150bp`.
 pub fn length(css: &str) -> Option<String>;
+/// An SVG as a PNG, four times its size in pixels, and its size in CSS pixels.
+pub fn rasterize(svg: &[u8], dir: &Path) -> Result<(Vec<u8>, f32, f32), String>;
 ```
 
 - [ ] **Step 1: Failing tests** for the three: `png`, `jpg`, `jpeg`, `pdf` and `svg` have a file, `gif` and `webp` do not; `em`, `ex`, `pt`, `cm`, `mm`, `in`, `px`, `%` and a bare number (pixels); `auto` is `None`.
 - [ ] **Step 2: Failing tests** pages: `\lsdimage{<file>}{<width>}{<height>}{<alternative text>}`; a figure with a caption; an image in a line of text. An image that is not in the book is its alternative text.
-- [ ] **Step 3: Failing tests** book: an image in the source directory is in `images/` once, though two pages show it; one from a plugin's `files` or a drawing (an icon) comes before one in the source directory; an SVG becomes a PDF that starts with `%PDF`; one that is missing, remote, of another type or not valid SVG is one warning at its place, and `\lsdimage` shows the alternative text as the file is not there; the images are dependencies of the hook, those that are missing included; no image leaves the source directory through `..`.
+- [ ] **Step 3: Failing tests** book: an image in the source directory is in `images/` once, though two pages show it; one from a plugin's `files` or a drawing (an icon) comes before one in the source directory; an SVG of 10 by 20 pixels becomes a PNG of 40 by 80, and the main file gives its size, `\lsdimagesize{<file>}{7.5bp}{15bp}`, as the PNG has none that TeX reads; one larger than 8000 pixels on a side then is scaled to that; one that is missing, remote, of another type or not valid SVG is one warning at its place, and `\lsdimage` shows the alternative text as the file is not there; the images are dependencies of the hook, those that are missing included; no image leaves the source directory through `..`.
 - [ ] **Step 4:** Run `nur test`. Expected: FAIL.
 - [ ] **Step 5:** Implement. `\lsdimage` scales down what is wider than the line. `nur ci` and `nur deny` pass. Commit `feat: images`.
 
@@ -266,6 +269,7 @@ pub fn length(css: &str) -> Option<String>;
 **Files:** Modify `Cargo.toml`, `crates/cli/Cargo.toml` (feature `render-latex`, on by default), `crates/cli/src/main.rs`, `crates/runtime/src/plugins.rs`, `scripts/org.nuon`, `tests/site/lsdocs.toml`, `tests/site/.config/lsdocs/latex/settings.toml`, `crates/cli/tests/sample_site.rs` and its snapshots, `nurfile`, `.github/workflows/ci.yml`, `README.md`.
 
 - [ ] **Step 1: Failing tests** `sample_site_as_latex`: `build --format latex` of the sample site, each text file as a snapshot, the order as in the navigation. `both_at_once`: `--format html,latex` gives the files that each gives alone. `a_second_build_is_from_the_cache`: no page is rendered again. `html_is_the_default`: `build` makes no `-latex` folder.
+  `toctrees_are_the_book`: an `index.rst` with a captioned, a hidden and a nested toctree, and an entry to another site: the caption is a part, the pages are chapters and sections in that order, each once, and the link is in the introduction.
 - [ ] **Step 2:** Run them. Expected: FAIL, `no configured plugin renders latex`.
 - [ ] **Step 3:** Register the builtin. The snapshot of the HTML does not change.
 - [ ] **Step 4:** `nur test latex` compiles the sample site in both engines, with the same checks of the log; a CI job does it on Ubuntu. The renderer's own book covers the other systems.
@@ -282,7 +286,8 @@ pub fn length(css: &str) -> Option<String>;
 ## Calls made here
 
 - `print` is a module of the SDK, not a crate: two renderers use it, and it adds no dependency.
-- `toctree` is left out as `toc` is, as the book has its own contents. The design does not name it.
+- There is one tree. sphinx-addons turns toctrees into `nav_children`, transform-nav makes its tree of them, and the book's parts, chapters and contents are that tree, hidden toctrees included. So the list that a toctree also draws on its page is not printed again.
+- SVG images become PNG, which changes the design's `svg2pdf` (see "Settled by trial").
 - The renderer draws the nodes of sphinx-addons from their `html_tag`. They need no drawing of their own, so that repository does not change.
 - `warn_raw` is the name of the setting for raw HTML.
 - Every system compiles the renderer's own book, and Ubuntu also the sample site. The design has the sample site on every system.
