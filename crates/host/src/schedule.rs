@@ -1,8 +1,8 @@
 //! Runs the hooks of the build graph (see "Running the graph" in
 //! `spec/wire.md`).
 //!
-//! The graph is fixed when the plugins start ([`Plugins::graph`]); this
-//! module walks it for one build. It is driven by one coordinator loop that
+//! The graph of a format is fixed when the plugins start
+//! ([`FormatPlan::graph`]); this module walks it for one build. It is driven by one coordinator loop that
 //! owns every document and all scheduling state; plugin requests run as
 //! tasks in a [`JoinSet`] and report back to it. Nothing waits inside a
 //! task for another task, so nothing can be left waiting on a barrier.
@@ -75,12 +75,12 @@ use std::sync::Arc;
 
 use lsdocs_protocol::doctree::{Document, Value};
 use lsdocs_protocol::{
-    Data, Diagnostic, Entries, Entry, FILES, HookDocumentParams, HookDocumentResult,
-    HookProjectParams, HookProjectResult, PAGES, Scope, Severity, Stage,
+    CollectionParams, Data, Diagnostic, Entries, Entry, FILES, FormatInfo, HookDocumentParams,
+    HookDocumentResult, HookProjectParams, HookProjectResult, PAGES, Scope, Severity, Stage,
 };
 use lsdocs_runtime::collections::{CollectionPlan, HookOrRender};
 use lsdocs_runtime::graph::{BuildGraph, HookRef, items_overlap, post_render};
-use lsdocs_runtime::{PluginClient, Plugins, default_concurrency};
+use lsdocs_runtime::{FormatPlan, PluginClient, Plugins, default_concurrency};
 use tokio::task::JoinSet;
 
 use crate::cache::{self, Cache};
@@ -107,12 +107,13 @@ pub(crate) struct Exported {
 /// Diagnostics and dependencies go to `report`.
 pub(crate) async fn run_pre_render(
     plugins: &Plugins,
+    format: &FormatPlan,
     documents: &mut Vec<Document>,
     cache: &Option<Arc<Cache>>,
     report: &mut BuildReport,
     root: &Path,
 ) -> Result<Exported, HostError> {
-    let mut run = Run::new(plugins, cache, false, BTreeMap::new());
+    let mut run = Run::new(plugins, format, cache, false, BTreeMap::new());
     for (i, document) in std::mem::take(documents).into_iter().enumerate() {
         run.parsed_sources.insert(document.source.clone());
         run.add_document(document, None, (0, i))?;
@@ -133,10 +134,12 @@ pub(crate) async fn run_pre_render(
 }
 
 /// Runs the `index` hooks, then the `audit` hooks, after render with the
-/// collections the host provides (`pages`, and those a renderer wrote),
-/// and returns the entries of the collections the host reads (`files`).
+/// collections the host provides (`pages`, those a renderer wrote, and
+/// `files`, as it is before these hooks, if one of them reads it), and
+/// returns the entries of the collections the host reads (`files`).
 pub(crate) async fn run_post_render(
     plugins: &Plugins,
+    format: &FormatPlan,
     provide: BTreeMap<String, Vec<Entry>>,
     exported: &Exported,
     cache: &Option<Arc<Cache>>,
@@ -151,7 +154,7 @@ pub(crate) async fn run_post_render(
     for (name, entries) in provide {
         provided.insert(name, Provided::Send(entries));
     }
-    let mut run = Run::new(plugins, cache, true, provided);
+    let mut run = Run::new(plugins, format, cache, true, provided);
     run.drive().await?;
     run.finish(report, root);
     Ok(run.collections().1)
@@ -277,6 +280,7 @@ enum Done {
 }
 
 struct Run<'a> {
+    format: FormatInfo,
     clients: &'a [Arc<PluginClient>],
     graph: &'a BuildGraph,
     plan: &'a CollectionPlan,
@@ -325,11 +329,12 @@ fn names_collection(list: &[Data], name: &str) -> bool {
 impl<'a> Run<'a> {
     fn new(
         plugins: &'a Plugins,
+        format: &'a FormatPlan,
         cache: &Option<Arc<Cache>>,
         after_render: bool,
         mut provided: BTreeMap<String, Provided>,
     ) -> Self {
-        let graph = plugins.graph();
+        let graph = &format.graph;
         let in_run = |h: &HookRef| post_render(graph.decl(*h).stage) == after_render;
         let rank: HashMap<HookRef, usize> = graph
             .order
@@ -354,7 +359,7 @@ impl<'a> Run<'a> {
 
         // Collections: every one someone reads. Those a renderer writes
         // (complete only after render) and `files` are held before render.
-        let plan = plugins.collections();
+        let plan = &format.collections;
         let names: BTreeSet<String> = plan
             .collections
             .keys()
@@ -367,6 +372,14 @@ impl<'a> Run<'a> {
             let mut node = NodeState::new(NodeKind::Collection(name.clone()), doc_hooks.len());
             if let Some(p) = provided.remove(&name) {
                 node.provided = Some(p);
+                // What these hooks write to it, they do not read.
+                if name == FILES {
+                    node.writers = hooks
+                        .iter()
+                        .copied()
+                        .filter(|&h| names_collection(&graph.decl(h).writes, FILES))
+                        .collect();
+                }
             } else {
                 let rendered = plan.collections[&name]
                     .writers
@@ -442,6 +455,7 @@ impl<'a> Run<'a> {
                             .decl(p)
                             .writes
                             .iter()
+                            .filter(|w| !matches!(w, Data::Collection(c) if c.name == FILES))
                             .any(|w| reads.iter().any(|r| items_overlap(w, r)))
                         || (writes_documents(p) && graph.precedes(p, q))
                 })
@@ -486,6 +500,7 @@ impl<'a> Run<'a> {
             .collect();
 
         Self {
+            format: format.format.info(),
             clients: plugins.clients(),
             graph,
             plan,
@@ -726,14 +741,14 @@ impl<'a> Run<'a> {
     }
 
     /// The digests a document hook's cache key covers besides the
-    /// document: each collection it reads, and each earlier project hook of
+    /// document: the format, if the hook's result depends on it, each collection it reads, and each earlier project hook of
     /// its own plugin (whose result the plugin may keep and use, such as
     /// the documents it generated).
     fn key_extra(&self, h: HookRef, hi: usize) -> Vec<u8> {
         if self.cache.is_none() {
             return Vec::new();
         }
-        let mut extra = Vec::new();
+        let mut extra = self.format_key(h);
         for &n in &self.gates[hi] {
             let node = &self.nodes[n];
             let counts = match node.kind {
@@ -746,6 +761,16 @@ impl<'a> Run<'a> {
             }
         }
         extra
+    }
+
+    /// The part of the cache key of hook `h` that is for the format: empty
+    /// if its result serves every format.
+    fn format_key(&self, h: HookRef) -> Vec<u8> {
+        if self.graph.decl(h).reads_format() {
+            cache::digest(&self.format)
+        } else {
+            Vec::new()
+        }
     }
 
     fn spawn_document(&mut self, d: usize) {
@@ -763,25 +788,22 @@ impl<'a> Run<'a> {
         let client = Arc::clone(&self.clients[h.plugin]);
         let cache = self.cache.clone();
         let id = self.graph.decl(h).id.clone();
+        let format = self.format.clone();
         tracing::trace!("hook {}: {}", self.graph.label(h), document.source);
         self.tasks.spawn(async move {
             let phase = format!("hook/document {id}");
             let key = cache::document_key(&cache, &client, &phase, &document, &extra);
-            if let Some(result) = cache::get(&cache, &key) {
-                return Ok(Done::Document {
-                    doc: d,
-                    document,
-                    result,
-                });
-            }
-            // A copy: a result without `document` leaves it unchanged.
-            let result = client
-                .hook_document(HookDocumentParams {
+            let name = format.name.clone();
+            let result = cache::get_or_make(&cache, &name, &key, async {
+                // A copy: a result without `document` leaves it unchanged.
+                let params = HookDocumentParams {
                     hook: id,
                     document: document.clone(),
-                })
-                .await?;
-            cache::put(&cache, &key, &result, &result.dependencies);
+                    format,
+                };
+                Ok(client.hook_document(params).await?)
+            })
+            .await?;
             Ok(Done::Document {
                 doc: d,
                 document,
@@ -931,10 +953,12 @@ impl<'a> Run<'a> {
             .map(|&p| self.nodes[p].digest.as_slice())
             .collect();
         let phase = format!("hook/project {id}");
+        let format_key = self.format_key(q);
         let client = Arc::clone(&self.clients[q.plugin]);
         let key = match &self.cache {
             Some(cache) => {
                 let mut all: Vec<&[u8]> = vec![phase.as_bytes()];
+                all.push(&format_key);
                 all.extend(parts);
                 let key = cache.key(&client, "hook/project", &all);
                 // A project hook may read any document, overlays included.
@@ -948,13 +972,15 @@ impl<'a> Run<'a> {
             _ => None,
         };
         let cache = self.cache.clone();
+        let format = self.format.clone();
         tracing::debug!("hook {}", self.graph.label(q));
         self.tasks.spawn(async move {
-            if let Some(result) = cache::get(&cache, &key) {
-                return Ok(Done::Project { node: n, result });
-            }
-            let result = client.hook_project(HookProjectParams { hook: id }).await?;
-            cache::put(&cache, &key, &result, &result.dependencies);
+            let name = format.name.clone();
+            let result = cache::get_or_make(&cache, &name, &key, async {
+                let params = HookProjectParams { hook: id, format };
+                Ok(client.hook_project(params).await?)
+            })
+            .await?;
             Ok(Done::Project { node: n, result })
         });
     }
@@ -1146,10 +1172,15 @@ impl<'a> Run<'a> {
             .collect();
         let to: Vec<usize> = to.into_iter().map(|(p, _)| p).collect();
         tracing::debug!("collection `{name}` to {} plugin(s)", to.len());
+        let format = self.format.clone();
         self.tasks.spawn(async move {
             futures_util::future::try_join_all(sends.into_iter().map(|(client, entries)| {
-                let name = name.clone();
-                async move { client.send_collection(&name, entries).await }
+                let params = CollectionParams {
+                    name: name.clone(),
+                    entries,
+                    format: format.clone(),
+                };
+                async move { client.send_collection(params).await }
             }))
             .await?;
             Ok(Done::Delivered { node: n, to })
@@ -1175,7 +1206,7 @@ impl<'a> Run<'a> {
             let NodeKind::Collection(name) = &node.kind else {
                 continue;
             };
-            if node.held {
+            if node.held || (self.after_render && name == FILES) {
                 node.entries.sort_by_key(|(key, _)| *key);
                 let entries = std::mem::take(&mut node.entries);
                 held.insert(name.clone(), entries.into_iter().map(|(_, e)| e).collect());
@@ -1207,8 +1238,8 @@ mod tests {
 
     use lsdocs_plugin_sdk::doctree::{Custom, Document, Node, Value, text};
     use lsdocs_plugin_sdk::protocol::{
-        Diagnostic, FileContent, FileEntry, RenderParams, RenderResult, RenderedPage, Severity,
-        Stage,
+        Diagnostic, FileContent, FileEntry, RenderFormat, RenderParams, RenderResult, RenderedPage,
+        Severity, Stage,
     };
     use lsdocs_plugin_sdk::{
         Collection, Context, DocumentOutput, Hook, InspectDocument, Plugin, PluginError,
@@ -1266,7 +1297,7 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        Plugins::start(&config, init, &root, &builtins)
+        Plugins::start(&config, init, &root, &builtins, &["html".to_owned()], false)
             .await
             .unwrap()
     }
@@ -1302,7 +1333,14 @@ mod tests {
         let mut report = BuildReport::default();
         let result = tokio::time::timeout(
             LIMIT,
-            run_pre_render(plugins, docs, cache, &mut report, &root("unused")),
+            run_pre_render(
+                plugins,
+                &plugins.plans()[0],
+                docs,
+                cache,
+                &mut report,
+                &root("unused"),
+            ),
         )
         .await
         .expect("the build did not finish in time");
@@ -1464,11 +1502,10 @@ mod tests {
         )
         .await;
         // Ordered on each document, but no document waits for another.
-        assert!(
-            plugins
-                .graph()
-                .precedes(plugins.graph().order[0], plugins.graph().order[1])
-        );
+        assert!({
+            let graph = &plugins.plans()[0].graph;
+            graph.precedes(graph.order[0], graph.order[1])
+        });
         let mut docs = documents();
         let (result, _) = run(&plugins, &mut docs).await;
         result.unwrap();
@@ -2011,7 +2048,7 @@ mod tests {
         .await;
         // Ordered in the graph (an earlier stage), but sharing no data:
         // `signal` runs while `wait` waits for it.
-        let graph = plugins.graph();
+        let graph = &plugins.plans()[0].graph;
         assert!(graph.precedes(graph.order[0], graph.order[1]));
         let mut docs = documents();
         let (result, report) = run(&plugins, &mut docs).await;
@@ -2324,8 +2361,8 @@ mod tests {
     struct Rend;
 
     impl Renderer for Rend {
-        fn formats(&self) -> Vec<String> {
-            vec!["txt".into()]
+        fn formats(&self) -> Vec<RenderFormat> {
+            vec!["html".into()]
         }
 
         async fn render(&self, _: RenderParams, _: &Context) -> PluginResult<RenderResult> {
@@ -2353,6 +2390,7 @@ mod tests {
         let provide = BTreeMap::from([(PAGES.to_owned(), Vec::new())]);
         let mut files = run_post_render(
             &plugins,
+            &plugins.plans()[0],
             provide,
             &Exported::default(),
             &None,
@@ -2514,6 +2552,7 @@ mod tests {
             },
             reads: r,
             writes: w,
+            formats: Vec::new(),
         }
     }
 
@@ -3086,6 +3125,7 @@ mod tests {
         let provide = BTreeMap::from([(PAGES.to_owned(), Vec::new())]);
         let mut files = run_post_render(
             &plugins,
+            &plugins.plans()[0],
             provide,
             &Exported::default(),
             &None,

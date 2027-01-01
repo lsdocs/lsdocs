@@ -12,6 +12,11 @@
 //!    takes are copied to the output as static assets.
 //! 4. **Normalize** the parsed documents (see the `normalize` module):
 //!    generated ids for sections and headings, and link targets.
+//!
+//! The steps from here to the audit are for one output format; the builds
+//! of several run them at the same time (see the `formats` module), sharing
+//! the cache, each with its own copy of the documents.
+//!
 //! 5. **Run the hooks** of the stages before render (`generate`, `draft`,
 //!    `edit`, `layout`) as the build graph orders them (see the `schedule`
 //!    module). Each stage is a barrier: no hook of a stage starts on any
@@ -24,14 +29,14 @@
 //!    project hooks generate join the walk after them. Link targets are set
 //!    again after a hook that writes links. Then references no plugin
 //!    resolved are replaced by their text, with a warning.
-//! 6. **Render** each document with the first renderer, in its first format.
+//! 6. **Render** each document with the first renderer of the format.
 //! 7. **Index, then audit**: the `index` hooks read the `pages` export
 //!    (every rendered page) and return files no single page makes; the
 //!    renderer's are taken first, then the other plugins' in config order.
 //!    The `audit` hooks run after every `index` hook, to check what goes
 //!    out.
-//! 8. **Write** rendered files and assets to the output directory, and
-//!    delete what the last build wrote and this one did not (see the
+//! 8. **Write** rendered files and assets to the output directory, format by
+//!    format, and delete what the last build wrote and this one did not (see the
 //!    `manifest` module).
 //! 9. **Stop** every plugin.
 //!
@@ -44,22 +49,19 @@
 //! order, so the output and the order of diagnostics do not depend on
 //! timing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lsdocs_config::Config;
-use lsdocs_protocol::doctree::Document;
-use lsdocs_protocol::{
-    Diagnostic, Entry, FILES, FileBase, FileContent, FileEntry, PAGES, ParseParams, ParseResult,
-    ProgramInfo, RenderParams, RenderedPage, Severity, Syntax,
-};
+use lsdocs_protocol::{Diagnostic, ParseParams, ParseResult, ProgramInfo, Severity, Syntax};
 
 mod cache;
 mod entries;
 pub mod fix;
+mod formats;
 mod manifest;
 mod normalize;
 mod places;
@@ -71,6 +73,7 @@ pub use normalize::slug;
 
 pub use lsdocs_protocol::shape;
 pub use lsdocs_runtime::Builtins;
+pub use lsdocs_runtime::FormatPlan;
 pub use lsdocs_runtime::command;
 pub use lsdocs_runtime::config_dir;
 use lsdocs_runtime::{PluginClient, PluginError, Plugins, discover, initialize_params};
@@ -90,8 +93,6 @@ pub enum HostError {
     },
     /// Starting, talking to or stopping a plugin failed.
     Plugin(PluginError),
-    /// There are documents to render but no plugin can render.
-    NoRenderer,
     /// The host itself failed (a bug): the hook graph could not be run to
     /// the end, say.
     Internal(String),
@@ -118,7 +119,6 @@ impl fmt::Display for HostError {
             HostError::Config(msg) => write!(f, "config: {msg}"),
             HostError::Io { path, error } => write!(f, "{}: {error}", path.display()),
             HostError::Plugin(error) => error.fmt(f),
-            HostError::NoRenderer => f.write_str("no configured plugin can render documents"),
             HostError::Internal(msg) => write!(f, "internal error: {msg}"),
         }
     }
@@ -146,13 +146,21 @@ pub struct BuildOptions {
     /// the output directory, no renderer is needed, and cache entries the
     /// build did not use are kept. On by default.
     pub output: bool,
+    /// The names of the formats to build, at the same time; none for HTML
+    /// alone, the default. One that no plugin renders is an error, unless
+    /// there is no output.
+    pub formats: Vec<String>,
 }
+
+/// The format of a build that names none.
+const DEFAULT_FORMAT: &str = "html";
 
 impl Default for BuildOptions {
     fn default() -> Self {
         Self {
             cache: true,
             output: true,
+            formats: vec![DEFAULT_FORMAT.to_owned()],
         }
     }
 }
@@ -201,17 +209,37 @@ impl Overlays {
     }
 }
 
+/// What a build did for one format.
+#[derive(Debug, Default)]
+pub struct FormatReport {
+    /// The format's name.
+    pub name: String,
+    /// Where its files go.
+    pub output_dir: PathBuf,
+    /// Documents rendered.
+    pub documents: usize,
+    /// Files copied unchanged.
+    pub assets: usize,
+    /// Its files in the output directory, copies included.
+    pub written: usize,
+    /// Why it was not made. In a build of this format alone, that is the
+    /// build's error instead.
+    pub error: Option<HostError>,
+}
+
 /// What a build did.
 #[derive(Debug, Default)]
 pub struct BuildReport {
+    /// Each format built, in the order given; empty without output.
+    pub formats: Vec<FormatReport>,
     /// Documents parsed and rendered.
     pub documents: usize,
-    /// Parse and render results reused from the cache.
+    /// Results reused from earlier builds.
     pub cached: usize,
     /// Files copied unchanged.
     pub assets: usize,
-    /// Files in the output directory after the build, relative to it with
-    /// `/` separators.
+    /// Files in the output directory after the build, relative to it (to
+    /// that of their format) with `/` separators.
     pub written: Vec<String>,
     /// Of those, files whose content changed (and so were written), plus
     /// files deleted because the build no longer produces them.
@@ -237,11 +265,14 @@ pub struct BuildReport {
 }
 
 impl BuildReport {
-    /// Whether any diagnostic is an error (lint findings never count).
+    /// Whether a format was not made, or any diagnostic is an error (lint
+    /// findings never count).
     pub fn has_errors(&self) -> bool {
-        self.diagnostics
-            .iter()
-            .any(|d| !d.lint && d.severity == Severity::Error)
+        self.formats.iter().any(|f| f.error.is_some())
+            || self
+                .diagnostics
+                .iter()
+                .any(|d| !d.lint && d.severity == Severity::Error)
     }
 
     /// Whether any diagnostic is a warning (lint findings never count).
@@ -367,7 +398,7 @@ async fn parse_text(
         )
     });
     if let (Some(cache), Some(key)) = (cache, &key)
-        && let Some(result) = cache.get::<ParseResult>(key)
+        && let Some(result) = cache.get::<ParseResult>("", key)
     {
         tracing::trace!("parse: {source} (cached)");
         return Ok(result);
@@ -383,7 +414,7 @@ async fn parse_text(
         .await?;
     if let (Some(cache), Some(key)) = (cache, &key) {
         if persist {
-            cache.put(key, &result, &result.dependencies);
+            cache.put("", key, &result, &result.dependencies);
         } else {
             cache.remember(source, key, &result, &result.dependencies);
         }
@@ -550,14 +581,9 @@ pub struct Session {
     /// Where they keep their stashes.
     stash: stash::StashRoot,
     cache: Option<Arc<cache::Cache>>,
-    /// Digests of the files the last build left in the output directory.
-    outputs: HashMap<String, blake3::Hash>,
-    /// From the output manifest: the files an earlier session's last build
-    /// wrote, until a build of this session has pruned against them, and
-    /// the files of builds with other output prefixes, never deleted.
-    earlier: manifest::Earlier,
-    /// Whether builds render and write the output ([`BuildOptions::output`]).
-    output: bool,
+    /// Where each format's files go and what the last build left there;
+    /// `None` for builds without output ([`BuildOptions::output`]).
+    targets: Option<Vec<formats::Target>>,
     /// The files the last build's results depended on.
     dependencies: std::collections::BTreeSet<PathBuf>,
     /// Editor text over source files.
@@ -592,25 +618,26 @@ impl Session {
         let init = init_params(&config, root, files, &stash);
         let plugins = {
             let _phase = Phase::start("start", format_args!("{} plugin(s)", config.plugins.len()));
-            Plugins::start(&config, init, root, builtins).await?
+            let html = [DEFAULT_FORMAT.to_owned()];
+            let formats = match &options.formats[..] {
+                [] => &html,
+                formats => formats,
+            };
+            Plugins::start(&config, init, root, builtins, formats, options.output).await?
         };
         let cache = options
             .cache
             .then(|| Arc::new(cache::Cache::new(cache::dir(root), plugins.init())));
-        let earlier = manifest::read(
-            root,
-            &root.join(&config.output_dir),
-            &plugins.output_prefix().joined().unwrap_or_default(),
-        );
+        let targets = options
+            .output
+            .then(|| formats::Target::of(&plugins, root, &root.join(&config.output_dir)));
         Ok(Self {
             root: root.to_path_buf(),
             parsers: Arc::new(std::sync::RwLock::new(Arc::new(Parsers::of(&plugins)))),
             plugins,
             stash,
             cache,
-            earlier,
-            outputs: HashMap::new(),
-            output: options.output,
+            targets,
             dependencies: std::collections::BTreeSet::new(),
             overlays: Overlays::default(),
             config,
@@ -644,31 +671,45 @@ impl Session {
             cache.begin_build();
             cache.set_volatile(self.overlays.sources());
         }
+        // Several formats share work through the cache, so without one
+        // they get one for this build.
+        let cache = self.cache.clone().or_else(|| {
+            (self.plugins.plans().len() > 1)
+                .then(|| Arc::new(cache::Cache::in_memory(self.plugins.init())))
+        });
         let mut report = run_pipeline(
             &self.config,
             &self.root,
             &self.plugins.init().project.files,
             &self.plugins,
-            self.cache.clone(),
-            self.output.then_some((&mut self.outputs, &self.earlier)),
+            cache,
+            self.targets.as_deref_mut(),
             &self.overlays,
         )
         .await;
-        if report.is_ok() && self.output {
-            self.earlier.files.clear();
-            manifest::write(
-                &self.root,
-                &self.root.join(&self.config.output_dir),
-                &self.plugins.output_prefix().joined().unwrap_or_default(),
-                self.outputs.keys(),
-            );
+        if let (Ok(report), Some(targets)) = (&report, &self.targets) {
+            let prefix = self.plugins.output_prefix().joined().unwrap_or_default();
+            formats::record(targets, &self.root, &prefix, report);
         }
         if let Ok(report) = &mut report
             && let Some(cache) = &self.cache
         {
             report.cached = cache.hits();
-            if self.output {
-                cache.prune();
+            if self.targets.is_some() {
+                let built: Vec<(&str, bool)> = report
+                    .formats
+                    .iter()
+                    .map(|f| (f.name.as_str(), f.error.is_none()))
+                    .collect();
+                let known: BTreeSet<&str> = self
+                    .plugins
+                    .clients()
+                    .iter()
+                    .filter_map(|c| c.capabilities().render.as_ref())
+                    .flat_map(|render| &render.formats)
+                    .map(|f| f.name.as_str())
+                    .collect();
+                cache.prune(&built, &known);
             } else {
                 // Nothing on disk to prune, but memory fills up as the text
                 // changes (editor text is kept in memory only).
@@ -753,14 +794,11 @@ impl Session {
         self.plugins.config_files()
     }
 
-    /// The hook graph the plugins' declarations gave.
-    pub fn graph(&self) -> &lsdocs_runtime::graph::BuildGraph {
-        self.plugins.graph()
-    }
-
-    /// Who reads and writes each collection, with their shapes.
-    pub fn collections(&self) -> &lsdocs_runtime::collections::CollectionPlan {
-        self.plugins.collections()
+    /// What a build runs for each of the session's formats, in order: the
+    /// graph of its hooks, and who reads and writes each collection, with
+    /// their shapes.
+    pub fn plans(&self) -> &[FormatPlan] {
+        self.plugins.plans()
     }
 
     /// The configuration the session builds.
@@ -808,9 +846,8 @@ async fn run_pipeline(
     files: &[String],
     set: &Plugins,
     cache: Option<Arc<cache::Cache>>,
-    // The digests of the files the last build wrote, and the earlier
-    // manifest; `None` builds without output (see [`BuildOptions::output`]).
-    output: Option<(&mut HashMap<String, blake3::Hash>, &manifest::Earlier)>,
+    // `None` builds without output (see [`BuildOptions::output`]).
+    targets: Option<&mut [formats::Target]>,
     overlays: &Overlays,
 ) -> Result<BuildReport, HostError> {
     let plugins = set.clients();
@@ -819,7 +856,6 @@ async fn run_pipeline(
         source_dir: source_dir.clone(),
         ..BuildReport::default()
     };
-    let output_dir = root.join(&config.output_dir);
 
     // Discover and parse. Files no parser takes are assets.
     let mut to_parse = Vec::new();
@@ -899,282 +935,57 @@ async fn run_pipeline(
     report.diagnostics.extend(problems);
     drop(phase);
 
-    // The hooks before render, as the build graph allows: each document
-    // walks the document hooks on its own; project hooks and exports wait
-    // only for what they depend on.
-    let phase = Phase::start(
-        "transform",
-        format_args!(
-            "{} document(s), {} hook(s)",
-            documents.len(),
-            set.graph().order.len()
-        ),
-    );
-    let exported = schedule::run_pre_render(set, &mut documents, &cache, &mut report, root).await?;
-    drop(phase);
-
-    // References no plugin resolved show their text, with a warning (on
-    // cached results too: this runs on the documents as they are now).
-    for document in &mut documents {
-        let mut missing = normalize::pending_references(document);
-        missing.extend(normalize::unhandled_syntax(document));
-        add_diagnostics(&mut report, &document.source, &document.sources, missing);
-    }
-
-    // A build without output (`lsdocs lint`) stops here: before render.
-    let Some((previous, earlier)) = output else {
-        report.documents = documents.len();
-        report.trees = documents;
-        return Ok(report);
+    // Each format's run, all at once: a run only waits for its own hooks
+    // and renders, which are tasks.
+    let shared = formats::Shared {
+        plugins: set,
+        cache: &cache,
+        root,
+        assets: &assets,
+        output: targets.is_some(),
     };
-
-    // Where the build is written: every path below is final (relative to
-    // the output directory), so under the whole output prefix unless a
-    // `files` entry is `outside`.
-    let prefix = set.output_prefix();
-    let joined = prefix.joined();
-    let under = |rel: &str| match &joined {
-        Some(joined) => format!("{joined}/{rel}"),
-        None => rel.to_owned(),
-    };
-
-    // Render, documents in parallel.
-    let mut outputs: Vec<(String, Vec<u8>)> = Vec::new();
-    let phase = Phase::start("render", format_args!("{} document(s)", documents.len()));
-    let plan = set.collections();
-    // Metadata is only kept if a hook reads `pages`.
-    let wants_pages = plan.is_read(PAGES);
-    let mut pages = Vec::new();
-    // What renders wrote, by collection, in document order.
-    let mut rendered: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
-    // Who takes each output path, for clashes.
-    let mut owners: HashMap<String, String> = HashMap::new();
-    if !documents.is_empty() {
-        let (index, renderer, render) = plugins
+    let plans = set.plans();
+    let mut runs = futures_util::future::join_all(
+        plans
             .iter()
-            .enumerate()
-            .find_map(|(i, p)| {
-                let render = p.capabilities().render.as_ref()?;
-                (!render.formats.is_empty()).then_some((i, p, render))
-            })
-            .ok_or(HostError::NoRenderer)?;
-        let format = render.formats[0].clone();
-        // A render's cache key covers the collections the renderer reads.
-        let mut extra = format.clone().into_bytes();
-        for item in &render.reads {
-            if let lsdocs_protocol::Data::Collection(c) = item
-                && let Some(digest) = exported.sent.get(&c.name)
-            {
-                extra.extend_from_slice(digest);
-            }
-        }
-        let results = in_parallel(documents, {
-            let renderer = Arc::clone(renderer);
-            let format = format.clone();
-            let cache = cache.clone();
-            let extra = Arc::new(extra);
-            move |document: Document| {
-                let renderer = Arc::clone(&renderer);
-                let format = format.clone();
-                let cache = cache.clone();
-                let extra = Arc::clone(&extra);
-                async move {
-                    let source = document.source.clone();
-                    let sources = document.sources.clone();
-                    let metadata = if wants_pages {
-                        document.metadata.clone()
-                    } else {
-                        Default::default()
-                    };
-                    let key = cache::document_key(&cache, &renderer, "render", &document, &extra);
-                    if let Some(result) = cache::get(&cache, &key) {
-                        tracing::trace!("render: {source} (cached)");
-                        return Ok::<_, HostError>((source, sources, metadata, result));
-                    }
-                    tracing::trace!("render: {source}");
-                    let result = renderer.render(RenderParams { document, format }).await?;
-                    cache::put(&cache, &key, &result, &[]);
-                    Ok((source, sources, metadata, result))
-                }
-            }
-        })
-        .await;
-        let label = format!("{}/render", renderer.name());
-        for result in results {
-            let (source, sources, metadata, mut result) = result?;
-            add_diagnostics(&mut report, &source, &sources, result.diagnostics);
-            let writer = entries::Writer {
-                who: lsdocs_runtime::collections::HookOrRender::Render(index),
-                label: &label,
-                from: renderer.plugin_name(),
-                stash: renderer.stash(),
-                source: Some(&source),
-            };
-            let mut problems = Vec::new();
-            let written = std::mem::take(&mut result.entries);
-            for (name, entry) in entries::stamp(plan, &writer, written, &mut problems) {
-                rendered.entry(name).or_default().push(entry);
-            }
-            report.diagnostics.extend(problems);
-            let stem = match source.rsplit_once('.') {
-                Some((stem, _)) if !stem.is_empty() && !stem.ends_with('/') => stem,
-                _ => &source,
-            };
-            let path = format!("{stem}.{}", result.extension);
-            let writer = format!("{} (the page of `{source}`)", renderer.name());
-            if let Some(earlier) = owners.get(&under(&path)) {
-                report
-                    .diagnostics
-                    .push(clash(&under(&path), earlier, &writer));
-                continue;
-            }
-            owners.insert(under(&path), writer);
-            outputs.push((under(&path), result.output));
-            if wants_pages {
-                pages.push(RenderedPage {
-                    source,
-                    path,
-                    metadata,
-                });
-            }
-            report.documents += 1;
-        }
+            .zip(std::iter::repeat_n(documents, plans.len()))
+            .map(|(plan, documents)| formats::run(&shared, plan, documents)),
+    )
+    .await;
+    if let [Err(_)] = runs[..]
+        && let Some(Err(error)) = runs.pop()
+    {
+        return Err(error);
     }
-    drop(phase);
 
-    // The index and audit hooks: given `pages` and the collections
-    // renderers wrote, after the entries hooks wrote to them before render.
-    let phase = Phase::start("post-render", format_args!("{} page(s)", pages.len()));
-    let mut held = exported.held.clone();
-    for (name, entries) in rendered {
-        held.entry(name).or_default().extend(entries);
-    }
-    let mut files = held.remove(FILES).unwrap_or_default();
-    if wants_pages {
-        let mut entries = Vec::with_capacity(pages.len());
-        for page in &pages {
-            let value = serde_json::to_value(page)
-                .map_err(|e| HostError::Internal(format!("cannot encode the pages: {e}")))?;
-            entries.push(Entry {
-                from: "lsdocs".into(),
-                source: Some(page.source.clone()),
-                value,
-            });
-        }
-        held.insert(PAGES.into(), entries);
-    }
-    let mut after =
-        schedule::run_post_render(set, held, &exported, &cache, &mut report, root).await?;
-    files.extend(after.remove(FILES).unwrap_or_default());
-    drop(phase);
-
-    // `files`: every entry, after the pages and copied files. A path taken
-    // twice is an error.
-    for rel in &assets {
-        let writer = format!("the copied file `{rel}`");
-        if let Some(earlier) = owners.get(&under(rel)) {
-            report
-                .diagnostics
-                .push(clash(&under(rel), earlier, &writer));
-        }
-        owners.insert(under(rel), writer);
-    }
-    for entry in files {
-        let file: FileEntry = match serde_json::from_value(entry.value) {
-            Ok(file) => file,
-            Err(e) => {
-                return Err(HostError::Internal(format!(
-                    "a `files` entry from `{}` passed its shape check but is not a file: {e}",
-                    entry.from
-                )));
+    let mut reported = Vec::new();
+    for (plan, run) in plans.iter().zip(&mut runs) {
+        if let Ok(made) = run {
+            let of = &mut made.report;
+            report.documents = report.documents.max(of.documents);
+            report.dependencies.append(&mut of.dependencies);
+            if report.trees.is_empty() {
+                report.trees = std::mem::take(&mut of.trees);
             }
-        };
-        let writer = format!("`{}`", entry.from);
-        let path = match file.base {
-            None => under(&file.path),
-            Some(FileBase::Outside) => match outside_base(set, prefix, &entry.from) {
-                Some(base) if base.is_empty() => file.path.clone(),
-                Some(base) => format!("{base}/{}", file.path),
-                None => {
-                    report.diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        message: format!(
-                            "{writer} wrote `{}` outside its output prefix, but declares none",
-                            file.path
-                        ),
-                        code: Some("outside-without-prefix".into()),
-                        ..Diagnostic::default()
-                    });
-                    continue;
-                }
-            },
-        };
-        if let Some(earlier) = owners.get(&path) {
-            report.diagnostics.push(clash(&path, earlier, &writer));
-            continue;
+            let diagnostics = std::mem::take(&mut of.diagnostics);
+            reported.push((plan.format.name.as_str(), diagnostics));
         }
-        let bytes = match file.content {
-            FileContent::Bytes(bytes) => bytes,
-            FileContent::Stash(path) => match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    report.diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        message: format!(
-                            "cannot read `{path}`, which {writer} wrote for `{}`: {e}",
-                            file.path
-                        ),
-                        code: Some("file-unreadable".into()),
-                        ..Diagnostic::default()
-                    });
-                    continue;
-                }
-            },
-        };
-        owners.insert(path.clone(), writer);
-        outputs.push((path, bytes));
     }
+    formats::merge_diagnostics(reported, &mut report.diagnostics);
 
     // Write what changed, then delete what the last build (of this session,
     // or the one the output manifest records) wrote but this one did not.
-    let phase = Phase::start(
-        "write",
-        format_args!("{} file(s)", outputs.len() + assets.len()),
-    );
-    let mut current = HashMap::new();
-    for (rel, bytes) in outputs {
-        if write_if_changed(&output_dir, &rel, &bytes, previous, &mut current)? {
-            report.changed.push(rel.clone());
-        }
-        report.written.push(rel);
-    }
-    for rel in assets {
-        let from = source_dir.join(&rel);
-        let bytes = std::fs::read(&from).map_err(|e| HostError::io(&from, e))?;
-        let rel = under(&rel);
-        if write_if_changed(&output_dir, &rel, &bytes, previous, &mut current)? {
-            report.changed.push(rel.clone());
-        }
-        report.written.push(rel);
-        report.assets += 1;
-    }
-    let mut stale: Vec<&String> = previous
-        .keys()
-        .chain(&earlier.files)
-        .filter(|rel| !current.contains_key(*rel) && !earlier.others.contains(*rel))
-        .collect();
-    stale.sort();
-    stale.dedup();
-    for rel in stale {
-        let path = output_dir.join(rel);
-        match std::fs::remove_file(&path) {
-            Ok(()) => report.changed.push(rel.clone()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(HostError::io(path, e)),
+    if let Some(targets) = targets {
+        let _phase = Phase::start("write", format_args!("{} format(s)", plans.len()));
+        let prefix = set.output_prefix().joined();
+        formats::write(targets, runs, &source_dir, prefix.as_deref(), &mut report);
+        report.assets = report.formats.iter().map(|f| f.assets).max().unwrap_or(0);
+        if let [only] = &mut report.formats[..]
+            && let Some(error) = only.error.take()
+        {
+            return Err(error);
         }
     }
-    *previous = current;
-    drop(phase);
     Ok(report)
 }
 
@@ -1325,6 +1136,7 @@ mod tests {
         };
         let options = BuildOptions {
             cache: false,
+            output: false,
             ..BuildOptions::default()
         };
         let mut session = Session::start(config, &root, &builtins, &options)
@@ -1345,8 +1157,8 @@ mod tests {
     /// A parser and renderer for `.txt` files, and output-files plugins.
     mod files {
         use lsdocs_plugin_sdk::protocol::{
-            Builtins, Data, FileContent, FileEntry, ParseParams, ParseResult, RenderParams,
-            RenderResult, RenderedPage, Stage,
+            Builtins, Data, FileContent, FileEntry, ParseParams, ParseResult, RenderFormat,
+            RenderParams, RenderResult, RenderedPage, Stage,
         };
         use lsdocs_plugin_sdk::{
             Collection, Context, Hook, Parser, Plugin, PluginResult, ProjectOutput, Renderer,
@@ -1371,8 +1183,8 @@ mod tests {
         }
 
         impl Renderer for Txt {
-            fn formats(&self) -> Vec<String> {
-                vec!["txt".into()]
+            fn formats(&self) -> Vec<RenderFormat> {
+                vec!["html".into()]
             }
             async fn render(&self, _: RenderParams, _: &Context) -> PluginResult<RenderResult> {
                 Ok(RenderResult {
@@ -1390,8 +1202,8 @@ mod tests {
         pub struct AssetsTxt;
 
         impl Renderer for AssetsTxt {
-            fn formats(&self) -> Vec<String> {
-                vec!["txt".into()]
+            fn formats(&self) -> Vec<RenderFormat> {
+                vec!["html".into()]
             }
             fn reads(&self) -> Vec<Data> {
                 vec![ASSETS.data()]
@@ -2062,6 +1874,7 @@ mod tests {
     const NO_OUTPUT: BuildOptions = BuildOptions {
         cache: false,
         output: false,
+        formats: Vec::new(),
     };
 
     #[tokio::test]
@@ -2089,7 +1902,7 @@ mod tests {
             ..BuildOptions::default()
         };
         let error = build(&config, &root, &builtins, &full).await.unwrap_err();
-        assert!(matches!(error, HostError::NoRenderer), "{error}");
+        assert!(error.to_string().contains("html"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2158,6 +1971,7 @@ mod tests {
         let cached = BuildOptions {
             cache: true,
             output: false,
+            formats: Vec::new(),
         };
         let mut session = Session::start(config, &root, &builtins, &cached)
             .await
@@ -2221,6 +2035,7 @@ mod tests {
         let cached = BuildOptions {
             cache: true,
             output: false,
+            formats: Vec::new(),
         };
         let mut session = Session::start(config_of(&["txt"]), &root, &builtins, &cached)
             .await
@@ -2625,14 +2440,14 @@ mod tests {
         assert!(!cache.is_volatile(Some("b.txt")));
         assert!(cache.is_volatile(None));
         cache.mark_volatile("k1");
-        cache.put("k1", &1u8, &[]);
+        cache.put("html", "k1", &1u8, &[]);
         assert_eq!(walk_count(&root.join(CACHE_DIR)), 0);
-        assert_eq!(cache.get::<u8>("k1"), Some(1));
-        cache.put("k2", &2u8, &[]);
+        assert_eq!(cache.get::<u8>("html", "k1"), Some(1));
+        cache.put("html", "k2", &2u8, &[]);
         assert_eq!(walk_count(&root.join(CACHE_DIR)), 1);
         // A new build forgets which keys were volatile.
         cache.begin_build();
-        cache.put("k1", &1u8, &[]);
+        cache.put("html", "k1", &1u8, &[]);
         assert_eq!(walk_count(&root.join(CACHE_DIR)), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2720,7 +2535,7 @@ mod tests {
     impl lsdocs_plugin_sdk::RewriteDocument for Brings {
         async fn run(
             &self,
-            doc: &mut Document,
+            doc: &mut lsdocs_plugin_sdk::doctree::Document,
             out: &mut lsdocs_plugin_sdk::DocumentOutput<lsdocs_plugin_sdk::Rewrite>,
             _: &lsdocs_plugin_sdk::Context,
         ) -> lsdocs_plugin_sdk::PluginResult<()> {
@@ -2790,7 +2605,7 @@ mod tests {
     impl lsdocs_plugin_sdk::InspectDocument for Brings {
         async fn run(
             &self,
-            doc: &Document,
+            doc: &lsdocs_plugin_sdk::doctree::Document,
             out: &mut lsdocs_plugin_sdk::DocumentOutput,
             _: &lsdocs_plugin_sdk::Context,
         ) -> lsdocs_plugin_sdk::PluginResult<()> {

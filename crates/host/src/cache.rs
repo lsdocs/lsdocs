@@ -15,9 +15,16 @@
 //! (results may depend on it), version, settings files and
 //! cache key, the project and `[site]` settings (but not the file list), the
 //! phase, and the request's input. Entries are MessagePack files named by
-//! their key in `.lsdocs-cache/` at the project root. After a build, entries it did not use
-//! are deleted, so the cache holds what the last build needed. Other files
-//! in the directory (the output manifest) are left alone.
+//! their key in `.lsdocs-cache/` at the project root. `used.json` there
+//! lists, for each format, the keys its last build used. A build replaces
+//! the lists of its own formats, and entries on no list are deleted, so the
+//! cache holds what the last build of each format needed. Other files in
+//! the directory (the output manifest) are left alone.
+//!
+//! The formats of one build share the cache: when two ask for a result at
+//! the same time, one makes it and the other waits ([`get_or_make`]). A
+//! build of several formats that is not to use the cache has one in memory
+//! for this alone.
 //!
 //! A result may list files it depends on (`dependencies`, such as included
 //! files); its entry records a digest of each (or that it was missing), and
@@ -27,17 +34,23 @@
 //! Cached results replay the diagnostics they carry; logs, progress and
 //! diagnostics a plugin sent as notifications are not replayed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lsdocs_protocol::doctree::Document;
-use lsdocs_protocol::{InitializeParams, PROTOCOL_VERSION, ProjectInfo, msgpack};
+use lsdocs_protocol::{
+    HookDocumentResult, HookProjectResult, InitializeParams, PROTOCOL_VERSION, ProjectInfo,
+    RenderResult, msgpack,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use lsdocs_runtime::PluginClient;
+
+use crate::HostError;
 
 /// Bumped when the layout of cache entries or what keys cover changes.
 const FORMAT: &str = "lsdocs-cache-3";
@@ -45,18 +58,30 @@ const FORMAT: &str = "lsdocs-cache-3";
 /// Where the cache lives, relative to the project root.
 pub const DIR: &str = ".lsdocs-cache";
 
+/// The file that lists the keys each format uses.
+const USED: &str = "used.json";
+
+/// The keys used, by the name of the format they were used for.
+type Used = BTreeMap<String, BTreeSet<String>>;
+
 /// The build cache. Entries are kept in memory as well as on disk, so a
 /// session's later builds do not read them back from disk.
 pub(crate) struct Cache {
-    dir: PathBuf,
+    /// None for one in memory only.
+    dir: Option<PathBuf>,
     /// The project directory, which relative dependency paths start from.
     root: PathBuf,
     /// The project and `[site]` settings part of every key.
     settings: Vec<u8>,
     /// Encoded entries, by key.
     memory: Mutex<HashMap<String, Arc<Vec<u8>>>>,
-    /// Keys read or written by the current build.
-    used: Mutex<HashSet<String>>,
+    /// Keys read or written by the current build; those used before the
+    /// formats part (parses) under `""`.
+    used: Mutex<Used>,
+    /// Keys whose results the current build made.
+    made: Mutex<HashSet<String>>,
+    /// The results being made.
+    making: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Sources whose text is an overlay (editor text) in the current build.
     volatile_sources: Mutex<HashSet<String>>,
     /// Keys of results derived from overlay text: kept in memory only.
@@ -74,15 +99,25 @@ impl Cache {
             ..init.project.clone()
         };
         Self {
-            dir,
+            dir: Some(dir),
             root: project.root.clone().map(PathBuf::from).unwrap_or_default(),
             settings: serde_json::to_vec(&(&project, &init.site)).unwrap_or_default(),
             memory: Mutex::default(),
             used: Mutex::default(),
+            made: Mutex::default(),
+            making: Mutex::default(),
             volatile_sources: Mutex::default(),
             volatile_keys: Mutex::default(),
             remembered: Mutex::default(),
             hits: AtomicUsize::new(0),
+        }
+    }
+
+    /// A cache in memory, for one build of a project with these settings.
+    pub fn in_memory(init: &InitializeParams) -> Self {
+        Self {
+            dir: None,
+            ..Self::new(PathBuf::new(), init)
         }
     }
 
@@ -115,14 +150,16 @@ impl Cache {
         Some(hasher.finalize().to_hex().to_string())
     }
 
-    fn path(&self, key: &str) -> PathBuf {
-        self.dir.join(format!("{key}.msgpack"))
+    fn path(&self, key: &str) -> Option<PathBuf> {
+        Some(self.dir.as_ref()?.join(format!("{key}.msgpack")))
     }
 
-    fn mark(&self, key: &str) {
+    fn mark(&self, format: &str, key: &str) {
         self.used
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .entry(format.to_owned())
+            .or_default()
             .insert(key.to_owned());
     }
 
@@ -136,12 +173,16 @@ impl Cache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.made
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.hits.store(0, Ordering::Relaxed);
     }
 
     /// The entry for `key`, if there is a readable one whose dependencies
-    /// are unchanged.
-    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+    /// are unchanged, used for `format` (`""` for what is not for one).
+    pub fn get<T: DeserializeOwned>(&self, format: &str, key: &str) -> Option<T> {
         let remembered = self
             .memory
             .lock()
@@ -151,7 +192,7 @@ impl Cache {
         let bytes = match remembered {
             Some(bytes) => bytes,
             None => {
-                let bytes = Arc::new(std::fs::read(self.path(key)).ok()?);
+                let bytes = Arc::new(std::fs::read(self.path(key)?).ok()?);
                 self.memory
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -167,21 +208,67 @@ impl Cache {
         if !fresh {
             return None;
         }
-        self.mark(key);
-        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.mark(format, key);
+        let made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        if !made.contains(key) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        }
         Some(entry.value)
+    }
+
+    /// The entry for `key`, or else what `run` makes, which is stored. If
+    /// another task is making it, this waits for that one, and runs `run`
+    /// only if that one fails.
+    pub async fn get_or_make<T>(
+        &self,
+        format: &str,
+        key: &str,
+        run: impl Future<Output = Result<T, HostError>>,
+    ) -> Result<T, HostError>
+    where
+        T: Serialize + DeserializeOwned + Dependencies,
+    {
+        // Held while `run` runs; let go of if this is dropped too.
+        let turn = {
+            let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+            match making.get(key).and_then(std::sync::Weak::upgrade) {
+                Some(turn) => turn,
+                None => {
+                    let turn = Arc::default();
+                    making.insert(key.to_owned(), Arc::downgrade(&turn));
+                    turn
+                }
+            }
+        };
+        let held = turn.lock().await;
+        let result = match self.get(format, key) {
+            Some(value) => Ok(value),
+            None => run.await.inspect(|value| {
+                self.put(format, key, value, value.dependencies());
+            }),
+        };
+        drop(held);
+        let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::strong_count(&turn) == 1 {
+            making.remove(key);
+        }
+        result
     }
 
     /// Stores `value` under `key`, with the state of the files it depends
     /// on. Failing to write only costs a cache miss next time, so errors
     /// are logged, not returned.
-    pub fn put<T: Serialize>(&self, key: &str, value: &T, dependencies: &[String]) {
+    pub fn put<T: Serialize>(&self, format: &str, key: &str, value: &T, dependencies: &[String]) {
         let persist = !self
             .volatile_keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(key);
-        self.store(key, value, dependencies, persist);
+        self.made
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_owned());
+        self.store(format, key, value, dependencies, persist);
     }
 
     /// Stores `value`, a one-document parse of `source`, under `key` in
@@ -206,7 +293,7 @@ impl Cache {
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&last);
         }
-        self.store(key, value, dependencies, false);
+        self.store("", key, value, dependencies, false);
     }
 
     /// Which sources are overlays in this build (see [`Cache::put`]).
@@ -239,8 +326,15 @@ impl Cache {
             .insert(key.to_owned());
     }
 
-    fn store<T: Serialize>(&self, key: &str, value: &T, dependencies: &[String], persist: bool) {
-        self.mark(key);
+    fn store<T: Serialize>(
+        &self,
+        format: &str,
+        key: &str,
+        value: &T,
+        dependencies: &[String],
+        persist: bool,
+    ) {
+        self.mark(format, key);
         let entry = EntryRef {
             files: dependencies
                 .iter()
@@ -256,15 +350,15 @@ impl Cache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key.to_owned(), bytes.clone());
-        if !persist {
+        let (true, Some(dir), Some(path)) = (persist, &self.dir, self.path(key)) else {
             return;
-        }
+        };
         let result = (|| -> std::io::Result<()> {
-            std::fs::create_dir_all(&self.dir)?;
+            std::fs::create_dir_all(dir)?;
             // Write then rename, so a reader never sees a partial entry.
-            let temp = self.dir.join(format!("{key}.tmp"));
+            let temp = dir.join(format!("{key}.tmp"));
             std::fs::write(&temp, &*bytes)?;
-            std::fs::rename(&temp, self.path(key))
+            std::fs::rename(&temp, path)
         })();
         if let Err(e) = result {
             tracing::debug!("could not write cache entry {key}: {e}");
@@ -292,14 +386,52 @@ impl Cache {
         self.memory
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|key, _| used.contains(key));
+            .retain(|key, _| used.values().any(|keys| keys.contains(key)));
     }
 
-    /// Deletes the entries this build did not use, from memory and disk.
-    pub fn prune(&self) {
+    /// Deletes the entries that no format needs: from memory those that
+    /// this build did not use, and from disk those that were not used by
+    /// it or by the last build of another of the `known` formats, which
+    /// the plugins can render. `built` names this build's formats, each
+    /// with whether it was made: what one that failed would have used is
+    /// not known, so what its last build used stays too.
+    pub fn prune(&self, built: &[(&str, bool)], known: &BTreeSet<&str>) {
         self.prune_memory();
-        let used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let file = dir.join(USED);
+        let before: Used = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut lists = before.clone();
+        lists.retain(|format, _| known.contains(format.as_str()));
+        {
+            let used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+            let none = BTreeSet::new();
+            let of = |format: &str| used.get(format).unwrap_or(&none);
+            for &(format, made) in built {
+                let list = lists.entry(format.to_owned()).or_default();
+                if made {
+                    list.clear();
+                }
+                list.extend(of(format).iter().chain(of("")).cloned());
+            }
+        }
+        if lists != before {
+            let written = serde_json::to_vec(&lists)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| {
+                    std::fs::create_dir_all(dir)?;
+                    std::fs::write(&file, bytes)
+                });
+            if let Err(e) = written {
+                tracing::debug!("could not write {}: {e}", file.display());
+            }
+        }
+        let used: HashSet<&String> = lists.values().flatten().collect();
+        let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         // Only entries: other files here (the output manifest) are not the
@@ -312,7 +444,7 @@ impl Cache {
             let keep = path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .is_some_and(|stem| used.contains(stem));
+                .is_some_and(|stem| used.contains(&stem.to_owned()));
             if !keep {
                 let _ = std::fs::remove_file(&path);
             }
@@ -339,23 +471,38 @@ pub(crate) fn document_key(
     Some(key)
 }
 
-/// The cached result for `key`, if any.
-pub(crate) fn get<T: DeserializeOwned>(
-    cache: &Option<Arc<Cache>>,
-    key: &Option<String>,
-) -> Option<T> {
-    cache.as_ref()?.get(key.as_ref()?)
+/// A result that may depend on files.
+pub(crate) trait Dependencies {
+    /// Their paths.
+    fn dependencies(&self) -> &[String];
 }
 
-/// Caches `value` under `key`, if there is a cache and a key.
-pub(crate) fn put<T: Serialize>(
+macro_rules! dependencies {
+    ($($result:ty),*) => {
+        $(impl Dependencies for $result {
+            fn dependencies(&self) -> &[String] {
+                &self.dependencies
+            }
+        })*
+    };
+}
+
+dependencies!(HookDocumentResult, HookProjectResult, RenderResult);
+
+/// [`Cache::get_or_make`] if there is a cache and a key, else what `run`
+/// makes.
+pub(crate) async fn get_or_make<T>(
     cache: &Option<Arc<Cache>>,
+    format: &str,
     key: &Option<String>,
-    value: &T,
-    dependencies: &[String],
-) {
-    if let (Some(cache), Some(key)) = (cache, key) {
-        cache.put(key, value, dependencies);
+    run: impl Future<Output = Result<T, HostError>>,
+) -> Result<T, HostError>
+where
+    T: Serialize + DeserializeOwned + Dependencies,
+{
+    match (cache, key) {
+        (Some(cache), Some(key)) => cache.get_or_make(format, key, run).await,
+        _ => run.await,
     }
 }
 
@@ -436,8 +583,8 @@ mod tests {
                 ..InitializeParams::default()
             },
         );
-        cache.put("key", &1, &["src".to_owned()]);
-        let hit = || cache.get::<i32>("key").is_some();
+        cache.put("html", "key", &1, &["src".to_owned()]);
+        let hit = || cache.get::<i32>("html", "key").is_some();
         assert!(hit());
         std::fs::write(root.join("src/a.py"), "other").unwrap();
         std::fs::write(root.join("src/inner/b.py"), "b").unwrap();
