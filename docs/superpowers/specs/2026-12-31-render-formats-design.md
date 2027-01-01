@@ -16,7 +16,7 @@ and the first half of lsdocs-sphinx-addons#45 (`only`).
 
 - `lsdocs build` makes the website, whatever renderers the config has.
   `lsdocs build --format pdf` makes the PDF instead, and
-  `lsdocs build --format html,pdf` both.
+  `lsdocs build --format html,pdf` both, at the same time.
 - Two renderers: `render-latex`, built into lsdocs, and `render-pdf`, a
   separate program in a repository of its own, lsdocs-render-pdf.
 - A PDF and a LaTeX document are one book of the whole project, in the order
@@ -36,7 +36,6 @@ and the first half of lsdocs-sphinx-addons#45 (`only`).
 - EPUB, man pages. They need nothing more from the host than a renderer.
 - A button for the PDF in the HTML theme's header. A page can link to it.
 - Turning raw HTML in Markdown into other formats.
-- Several formats at the same time. They are made one after the other.
 
 ## Anti-goals
 
@@ -68,10 +67,12 @@ node itself.
 with a PDF renderer would wait for a PDF at each build. The one that the
 command names, or else `html` (chosen).
 
-Several that the command names are made one after the other, each a build of
-its own in the same session (chosen). At the same time would be quicker, but a
-plugin holds one value of each collection, so the format would have to be in
-every request and every SDK's state.
+Several that the command names could be made one after the other, with no
+change to the protocol, but the processor would be idle whenever one format
+waits. Or each with plugins of its own, which costs their start and memory
+again, and work that is the same would be done twice. At the same time, with
+the same plugins (chosen): requests say which format they are for, and what
+formats have in common is done once.
 
 **Content for one format.** A node that keeps its condition until rendering:
 each hook that collects titles, links or headings would have to know about
@@ -87,16 +88,12 @@ early as today, and everything after it sees only what the format has.
 - A name that no plugin renders is an error that lists those there are, and
   says what to install for `pdf` and `latex`. All names are checked before
   anything is built.
-- Several formats are built in the order given, with the plugins started once.
-  Each build is like one on its own, and has what the one before left in the
-  cache. One that fails does not stop the others: each format's result is
-  shown, and the command fails at the end if one of them did. So
-  `lsdocs build -W --format html,pdf` tells that a project is right in both.
-  A diagnostic that is the same in several is shown once; one that is not in
-  all of them says its format.
-- `lsdocs serve` and `lsdocs lint` are for `html`. (`lint` has a `--format` of
-  its own, for its report.) What is wrong only in another format is reported
-  when that format is built.
+- Several formats are made at the same time, with the plugins started once (see
+  "Several formats at once"). One that fails does not stop the others: each
+  format's result is shown, in the order given, and the command fails at the
+  end if one of them did. So `lsdocs build -W --format html,pdf` tells that a
+  project is right in both. A diagnostic that is the same in several is shown
+  once; one that is not in all of them says its format.
 - A format's files: those of `html` and `pdf` go to the output directory, so
   a website can offer its PDF. Those of `latex` go to `<output_dir>-latex`,
   so that they are not published by accident. A renderer says so with
@@ -132,6 +129,29 @@ early as today, and everything after it sees only what the format has.
   render. Today nothing may. A book gets the images of other plugins so, such
   as those of doc comments.
 
+### Several formats at once
+
+Documents are parsed once. Then each format has a run of its own through the
+hooks, its renderer and its `index` and `audit` hooks. The runs do not wait for
+each other, so a PDF can be drawn while the website's links are checked.
+
+- The requests `hook/document`, `hook/project` and `collection` get `format`, as
+  `render` has. The SDK keeps the collections by format and name, and a
+  handler gets those of its own request, so plugins do not change. The
+  bindings for Python, Node.js and Lua are built on the SDK and get this from
+  it. A plugin that keeps something between its hooks keeps it by format; the
+  context has the format's name for that. None of ours does so today.
+- A result is shared by its cache key, which has no format unless the hook
+  reads it. If a run needs a result that another is making, it waits for that
+  one. So what does not depend on the format, such as apidoc's reading of the
+  sources, is done once. This holds with `--no-cache` too, where results are
+  kept until the build ends. A plugin that cannot be cached does the work for
+  each format.
+- A plugin's `max_concurrency` is its limit for all formats together, so more
+  formats do not start more work at once than one does.
+- Two formats that write the same path are an error, as two plugins are today.
+  The first in the order given has the file, whichever was ready first.
+
 ### Without output
 
 A build without output (`lint`, the language server) needs no renderer. Its
@@ -164,7 +184,9 @@ such as `["html", "latex", "typst"]`.
 4. If there are nodes in the answer that a plugin draws, the host asks again,
    for all of them together. So a plugin gets one request for each level of
    nesting, and the renderer waits for one answer.
-5. After 32 levels the host stops, with an error that names the kind.
+5. `draw` requests do not count for `max_concurrency`. So a plugin that renders
+   and also draws does not wait for itself.
+6. After 32 levels the host stops, with an error that names the kind.
 
 An answer with the wrong number of lists, or a plugin that fails, is an error
 of that document. `null` for a node means that the plugin does not draw this
@@ -280,8 +302,11 @@ book of them.
 
 Each is one or more pull requests, and each leaves everything working.
 
-1. Formats in the protocol, SDK and host, and `--format`. A build without it
-   does the same as before.
+1. Formats in the protocol, SDK and host, and `--format` with one name or
+   several. A build without it does the same as before. Tests in the host make
+   two formats with test renderers: that their collections do not mix, that
+   work in common is done once, and that the output is the same as from two
+   builds.
 2. `only` for each format.
 3. `host/render`, `draw` and the SDK; then the nodes move from render-html to
    their plugins.
@@ -295,7 +320,7 @@ Each is one or more pull requests, and each leaves everything working.
 
 These were not discussed; say so if one is wrong.
 
-- Several formats are made one after the other.
+- A result that several formats need is made once, and the others wait for it.
 - `serve` and `lint` are for HTML only.
 - LaTeX goes to `<output_dir>-latex`.
 - API items, highlighted code and `toc` stay in the renderers.
