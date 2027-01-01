@@ -72,13 +72,15 @@
 - `_icons.scss`: `$shapes` (name to data URI: note, info, tip, check, question, warning, cross, list); mixin `shapes($prefix)`, which writes `--<prefix>-<name>`; mixin `kinds($prefix)`, which writes `--lsd-kind-icon` for each `[data-kind]`.
 - `_mask.scss`: mixin `mask($image)`, which draws an image in the color of the background and prints it; mixin `print-edge`, which keeps Chrome's thin lines away.
 
-- [ ] **Step 1: Failing test** in `theme.rs`, `built_in_names_are_themes`: `built_in_names() == ["default", "plain"]` with `themes/shared/` there. Expected: FAIL, it has `shared`.
-- [ ] **Step 2:** `build.rs` skips a directory without `theme.toml`. Expected: PASS.
-- [ ] **Step 3:** Split `content.scss` by its section comments: base, prose, code, tables, figures, icons, admonitions, tabs, buttons, api, toc, notes (footnotes, backlinks), sphinx. Split `theme.scss`: header, versions, search, nav, toc, page (edit link, pager, footer), menu, print. The two files stay as lists of `@use` within their `@layer`, through `meta.load-css` if `@use` cannot be in a layer. The order of the output stays.
-- [ ] **Step 4:** Replace the repeated breakpoints with the mixins, and both themes' shapes, kinds and masks with the shared ones. `the_built_in_themes_give_a_kind_the_same_icon` still passes.
-- [ ] **Step 5:** `nur gen theme`. Expected: the diff of `assets/*.css` has only moved or repeated rules. Read all of it.
-- [ ] **Step 6:** `compare.mjs`, "before" being Task 2's sites. Expected: `same`. Look at both themes in the browser, at a phone's width too.
-- [ ] **Step 7:** Snapshots, AGENTS.md, `nur ci`. Commit `refactor(themes): styles in parts, shared between the themes`. A fresh reviewer, a demo over Wi-Fi, the pull request.
+- [x] **Step 1: Failing test** in `theme.rs`, `built_in_names_are_themes`: `built_in_names() == ["default", "plain"]` with `themes/shared/` there. Expected: FAIL, it has `shared`.
+- [x] **Step 2:** `build.rs` skips a directory without `theme.toml`. Expected: PASS.
+- [x] **Step 3:** Split `content.scss` by its section comments: base, prose, code, tables, figures, icons, admonitions, tabs, buttons, api, toc, notes (footnotes, backlinks), sphinx. Split `theme.scss`: header, versions, search, nav, toc, page (edit link, pager, footer), menu, print. The two files stay as lists of `@use` within their `@layer`, through `meta.load-css` if `@use` cannot be in a layer. The order of the output stays.
+- [x] **Step 4:** Replace the repeated breakpoints with the mixins, and both themes' shapes, kinds and masks with the shared ones. `the_built_in_themes_give_a_kind_the_same_icon` still passes.
+- [x] **Step 5:** `nur gen theme`. Expected: the diff of `assets/*.css` has only moved or repeated rules. Read all of it.
+- [x] **Step 6:** `compare.mjs`, "before" being Task 2's sites. Expected: `same`. Look at both themes in the browser, at a phone's width too.
+- [x] **Step 7:** Snapshots, AGENTS.md, `nur ci`. Commit `refactor(themes): styles in parts, shared between the themes`. A fresh reviewer, a demo over Wi-Fi, the pull request.
+
+> Built: parts are loaded with `meta.load-css`, by load paths (the theme's `styles/` and `themes/`), since on Windows sasso does not find them by their path from the file it compiles. `_hidden.scss` has the text for screen readers, which was there three times. `build.rs` skips `shared/` by name, and a theme without `theme.toml` is an error. The CSS differs in the grouping of the rules for icons; the pages do not.
 
 ### Task 4: lsdocs and its documentation (pull requests 3 and 4)
 
