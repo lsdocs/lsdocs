@@ -3,20 +3,19 @@
 ## Intent
 
 A project should come out as a website, as LaTeX and as a PDF, from one
-configuration and, if wanted, in one build. Today the host runs the first
-renderer in the config, in its first format, and no other. What a plugin adds
-to a page (tabs, buttons, highlighted code, API items) is drawn by code in
+configuration. Today the host runs the first renderer in the config, in its
+first format, and no other. What a plugin adds to a page (tabs, buttons, highlighted code, API items) is drawn by code in
 render-html that knows those nodes by name, and `only:: html` is settled as
 true before anything is rendered.
 
 This is the fifth design of the series on the renderers. It settles the
-question of concurrent renderers in lsdocs#32, and closes lsdocs-protocol#60
+question of several renderers in lsdocs#32, and closes lsdocs-protocol#60
 and the first half of lsdocs-sphinx-addons#45 (`only`).
 
 ## Goals
 
-- `lsdocs build` makes every format there is a renderer for;
-  `lsdocs build --format pdf` makes that one. The option can be repeated.
+- `lsdocs build` makes the website, whatever renderers the config has.
+  `lsdocs build --format pdf` makes the PDF instead.
 - Two renderers: `render-latex`, built into lsdocs, and `render-pdf`, a
   separate program in a repository of its own, lsdocs-render-pdf.
 - A PDF and a LaTeX document are one book of the whole project, in the order
@@ -36,6 +35,8 @@ and the first half of lsdocs-sphinx-addons#45 (`only`).
 - EPUB, man pages. They need nothing more from the host than a renderer.
 - A button for the PDF in the HTML theme's header. A page can link to it.
 - Turning raw HTML in Markdown into other formats.
+- Several formats in one build. A second build, for another format, has what
+  the first left in the cache.
 
 ## Anti-goals
 
@@ -63,30 +64,38 @@ The host could do this without being asked, just before `render`. But a
 renderer knows things that the host does not, such as a theme that draws a
 node itself.
 
+**Which formats a build makes.** Every one there is a renderer for: a project
+with a PDF renderer would wait for a PDF at each build. The one that the
+command names, or else `html` (chosen). One format for each build also keeps
+the host as it is: a plugin holds one value of each collection, and two
+formats at once would need the format in every request and every SDK's state.
+
 **Content for one format.** A node that keeps its condition until rendering:
 each hook that collects titles, links or headings would have to know about
-it. The hooks run for each format (chosen): each sees only what its format
-has, and the cache has the results that are the same.
+it. The build knows its format from the start (chosen): `only` is settled as
+early as today, and everything after it sees only what the format has.
 
 ## Formats in the host
 
-- Each format comes from the first plugin in the config that renders it. Two
-  renderers of one format are no error, as today: the second is not used.
-- `--format <name>` on `lsdocs build`, and on `lsdocs build version`. A name
-  that no plugin renders is an error that lists those there are, and says
-  what to install for `pdf` and `latex`. Without the option, every format is
-  made.
-- `lsdocs serve` makes `html` only, and it is an error if nothing renders it.
-  `lsdocs lint` runs the hooks for every format.
+- `--format <name>` on `lsdocs build`, and on `lsdocs build version`; `html` if
+  it is not given. The format comes from the first plugin in the config that
+  renders it; a second one is not used, as today.
+- A name that no plugin renders is an error that lists those there are, and
+  says what to install for `pdf` and `latex`.
+- `lsdocs serve` and `lsdocs lint` are for `html`. (`lint` has a `--format` of
+  its own, for its report.) What is wrong only in another format is reported
+  when that format is built.
 - A format's files: those of `html` and `pdf` go to the output directory, so
   a website can offer its PDF. Those of `latex` go to `<output_dir>-latex`,
   so that they are not published by accident. A renderer says so with
   `separate`. The list of files that the last build wrote is kept for each
   format, so building one does not delete another one's files.
+- The cache keeps what the last build of each format used. Today it deletes
+  what the last build did not use, so a PDF would empty it for the website. A
+  format that no plugin in the config renders any more is forgotten.
 - A book is only its renderer's own files. Copied source files, and what other
   plugins add to `files`, are written for a format with pages, such as
   `html`, and not for a book, whose renderer can use them (below).
-- One format that fails does not stop the others; the build fails at the end.
 
 ### The protocol
 
@@ -101,40 +110,20 @@ has, and the cache has the results that are the same.
 
 - `HookDecl.formats`: the formats a hook is for; empty for all. The `files`
   hooks of render-html, ext-ref (`objects.inv`) and versions, and the icon
-  stylesheet of extras, are for `html`.
-  A hook that is not for a format does not run for it, and its collections do
-  not count as unread.
+  stylesheet of extras, are for `html`. A hook that is not for the build's
+  format does not run, and its collections do not count as unread.
 - `Data::Format`, a new item for `reads`: the hook is given the name and the
-  markup of the format it runs for.
+  markup of the build's format. Only such a hook has the format in its cache
+  key, so a build for another format has the other hooks' results from the
+  cache where their input is the same.
 - An `index` hook may read `files`: the entries that hooks wrote before
   render. Today nothing may. A book gets the images of other plugins so, such
   as those of doc comments.
 
-### Hooks for each format
+### Without output
 
-Documents are parsed once. Hooks then run for all formats together, up to the
-first stage with a hook that reads the format, or is for some formats only,
-and that has something to do in this project (`only` has nothing to do in one
-without the directive). From that stage on they run for each format.
-
-From there the formats are made one after the other, each through to its
-`audit` hooks, with the documents of one in parallel as today. A plugin holds
-one value of each collection, so the host sends it the collections again for
-each format. Two formats at once would need the format in every request and in
-every SDK's state; that can come later, if builds of several formats turn out
-slow.
-
-A hook that does not read the format has the same cache key for each, so one
-with the same input runs once, also in a build with `--no-cache`, where the
-results are kept until the build ends. A diagnostic that is the same in
-several formats is shown once; one that is not says its format.
-
-`pages` and the other collections are one format's: an `index` hook runs for
-each format, with the pages of that format.
-
-A build without output (`lint`, the language server) needs no renderer. It
-runs the hooks for `html` if there is none. The documents it reports are those
-of `html`, or else of the first format.
+A build without output (`lint`, the language server) needs no renderer. Its
+format is `html`.
 
 ### Conditions
 
@@ -267,7 +256,8 @@ book of them.
 - The PDF has bookmarks, its title, author and language, and is tagged for
   screen readers.
 - `render-pdf` adds its file to `static-files`, so that a link to it is not
-  reported as broken.
+  reported as broken in a build of the website, which does not make the PDF:
+  a project that links to it builds both.
 - It is built for the systems of our other programs, and released as they
   are: PyPI, npm, cargo-binstall and mise. lsdocs knows its name, so the
   message for `--format pdf` and that for a config that names it without it
@@ -277,8 +267,8 @@ book of them.
 
 Each is one or more pull requests, and each leaves everything working.
 
-1. Formats in the protocol, SDK and host, and `--format`. With one renderer a
-   build does the same as before.
+1. Formats in the protocol, SDK and host, and `--format`. A build without it
+   does the same as before.
 2. `only` for each format.
 3. `host/render`, `draw` and the SDK; then the nodes move from render-html to
    their plugins.
@@ -292,12 +282,12 @@ Each is one or more pull requests, and each leaves everything working.
 
 These were not discussed; say so if one is wrong.
 
-- `serve` makes only HTML.
+- One format for each build: `--format` takes one name.
+- `serve` and `lint` are for HTML only.
 - LaTeX goes to `<output_dir>-latex`.
 - API items, highlighted code and `toc` stay in the renderers.
 - Pages outside the navigation are at the end of the book.
 - lsdocs writes LaTeX but never runs TeX.
 - A theme can still draw a node with a template.
 - `only:: latex` does not hold for a PDF; `only:: print` holds for both.
-- Formats are made one after the other, not at once.
 - The protocol changes without keeping the old form of `formats`.
