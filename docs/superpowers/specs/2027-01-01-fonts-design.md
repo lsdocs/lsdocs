@@ -52,9 +52,9 @@ How a font that is not shipped gets into the site:
 
 Decided by the user: default fonts ship with the theme; variable fonts are
 the default; a default build needs no network; fonts of the author's own are
-a full option; a path names a stylesheet with `@font-face` rules, not a
-folder whose files lsdocs has to understand. The rest is the designer's,
-theirs to change.
+a full option; versions can be updated automatically; a path names a
+stylesheet with `@font-face` rules, not a folder whose files lsdocs has to
+understand. The rest is the designer's, theirs to change.
 
 ## The settings
 
@@ -91,7 +91,7 @@ write, with the newest version if the network says which that is:
 
 ```text
 .config/lsdocs/html/settings.toml: font_text: `fontsource:Inter` needs a
-version: write `fontsource:Inter@6.0.3`
+version: write `fontsource:Inter@6.0.3`, or run `lsdocs fonts update`
 ```
 
 An empty setting is an error that names `system`.
@@ -195,6 +195,39 @@ project: https://lsdocs.github.io/guide/themes.html#fonts
 Other errors name the line to fix: a family that Fontsource does not have, and
 a version that the family does not have, each with the newest version.
 
+## New versions
+
+A version in the settings stays until someone changes it, so two things change
+it for the author. Neither is part of a build.
+
+**A command.** render-html offers the command `fonts`, through the same
+interface as the commands of other plugins:
+
+```text
+$ lsdocs fonts
+font_text  Inter 6.0.3        6.1.0 is out
+font_code  Roboto Mono 6.0.1  shipped with the theme
+$ lsdocs fonts update
+.config/lsdocs/html/settings.toml: Inter 6.0.3 -> 6.1.0
+```
+
+`update` changes the versions in the text of the settings file and nothing
+else: comments, order and quotes stay. It also writes the version into a line
+that has none. It leaves the theme's defaults alone, which come with lsdocs.
+
+**Renovate.** lsdocs has a preset for it, and a project's `renovate.json`
+names that:
+
+```json
+{ "extends": ["config:recommended", "github>lsdocs/lsdocs//renovate/fonts"] }
+```
+
+It finds `fontsource:<family>@<version>` in the settings files below
+`.config/lsdocs/`, asks Fontsource's API for the newest version, which it has
+for families without a variable font too (`npmVersion` of
+`api.fontsource.org/v1/fonts/<id>`), and opens a pull request. Dependabot has
+no such rules; who uses that runs the command on a schedule.
+
 ## The shipped fonts
 
 Roboto and Roboto Mono, weight axis, upright and italic, every subset: 34
@@ -254,14 +287,14 @@ has a second user.
 
 1. fontsource-downloader: the four changes and a release.
 2. lsdocs-render-html: the forms, the shipped fonts, the theme.
-3. lsdocs: the update, with its snapshots.
+3. lsdocs: the update, with its snapshots, and the preset for Renovate.
 4. lsdocs.github.io: the "Fonts" section of the themes guide.
 
 ## Left to the builder
 
-- Which TLS backend goes with the library, and what it adds to the size of
-  lsdocs (70.8 MiB now, 80 MB at most). lsdocs has `ureq` with `rustls`
-  already, and the library uses `reqwest`.
+- Which TLS backend goes with the library. lsdocs has `ureq` with `rustls`
+  already, and the library uses `reqwest`. In a trial the library added 3.6 MiB
+  to a program that has `ureq`, so lsdocs (70.8 MiB) gets to about 75 MiB.
 - How `@font-face` rules are read. The renderer already rewrites `url(...)`
   in the theme's stylesheets.
 - Names of functions and types.
