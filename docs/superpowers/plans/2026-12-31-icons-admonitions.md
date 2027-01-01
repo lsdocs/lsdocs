@@ -126,7 +126,7 @@ impl Plugin {
 
 ### Task 6: Admonitions of other plugins (lsdocs-sphinx-addons, lsdocs-apidoc)
 
-> From Task 5: `{note}` in Markdown is an `admonition` node, no longer a `directive`. lsdocs-apidoc's test `language_adjusts_code_directives` uses `{note} sample` as a directive that is not code: take another name there.
+> From Task 5: `{note}` in Markdown is an `admonition` node, no longer a `directive`. lsdocs-apidoc's test `language_adjusts_code_directives` uses `{note} sample` as a directive that is not code: take another name there. Its `restore_verbatim` (`render.rs`) must restore an admonition's `title` too (a doc comment's link inside it), as it does `ObjectTarget.display`; with a test.
 
 **Files:** Modify `lsdocs-sphinx-addons/crates/sphinx-addons/src/{lib,directives,roles,tests}.rs`; `lsdocs-apidoc/crates/apidoc-plugin/src/render.rs` and its tests.
 
