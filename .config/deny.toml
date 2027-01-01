@@ -33,6 +33,10 @@ exceptions = [
     # Mozilla's root certificates (ext-ref downloads inventories over
     # HTTPS).
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    # The icon packs, whose licenses are for the icons: CC-BY-4.0's credit
+    # is in each icon.
+    { crate = "fontawesome-free-pack", allow = ["CC-BY-4.0", "OFL-1.1"] },
+    { crate = "simple-icons-pack", allow = ["CC0-1.0"] },
 ]
 
 [licenses.private]
