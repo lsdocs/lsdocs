@@ -8,7 +8,7 @@
 //! the order the formats were given: which of two files with one path is
 //! written does not depend on timing.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -137,9 +137,20 @@ pub(crate) async fn run(
     let mut owners: HashMap<String, String> = HashMap::new();
     let renderer = &set.clients()[index];
     let format = plan.format.info();
-    // A render's cache key covers the format and the collections the
-    // renderer reads.
+    // A render's cache key covers the format, the plugins that draw nodes
+    // in it, and the collections the renderer reads.
     let mut extra = cache::digest(&format);
+    let mut render_cache = cache.clone();
+    if let Some(cache) = cache {
+        let drawers: BTreeSet<usize> = plan.drawn.values().copied().collect();
+        for drawer in drawers {
+            match cache.key(&set.clients()[drawer], "draw", &[]) {
+                Some(key) => extra.extend_from_slice(key.as_bytes()),
+                // What it draws may not be reused, nor a page with it.
+                None => render_cache = None,
+            }
+        }
+    }
     for item in renderer
         .capabilities()
         .render
@@ -155,7 +166,7 @@ pub(crate) async fn run(
     let results = in_parallel(documents, {
         let renderer = Arc::clone(renderer);
         let format = format.clone();
-        let cache = cache.clone();
+        let cache = render_cache;
         let extra = Arc::new(extra);
         move |document: Document| {
             let renderer = Arc::clone(&renderer);
@@ -1369,5 +1380,148 @@ mod tests {
         project.write("docs/a.txt", "other");
         project.build(&ALL, &["html", "pdf"], true).await;
         assert_eq!(count(), before);
+    }
+
+    /// Plugins that draw `custom:stamp`, which a `.txt` file's page has.
+    mod stamps {
+        use lsdocs_plugin_sdk::doctree::{Custom, Node};
+        use lsdocs_plugin_sdk::draw::{Draw, Drawing};
+        use lsdocs_plugin_sdk::protocol::{Defines, NodeDefinition};
+
+        use super::*;
+
+        /// What is in the key of [`plugin`], as its settings would be.
+        pub static INK: AtomicUsize = AtomicUsize::new(0);
+
+        /// Draws a stamp as the text of `ink.txt`.
+        struct Stamp;
+
+        impl Draw for Stamp {
+            async fn draw(
+                &self,
+                _: &Custom,
+                out: &mut Drawing,
+                ctx: &Context,
+            ) -> PluginResult<Option<Vec<Node>>> {
+                out.depends_on("ink.txt");
+                let root = ctx.project().root.clone().unwrap_or_default();
+                let ink = std::fs::read_to_string(Path::new(&root).join("ink.txt"))
+                    .map_err(|e| PluginError::new(e.to_string()))?;
+                Ok(Some(vec![out.raw(ink)]))
+            }
+        }
+
+        struct AddStamp;
+
+        impl RewriteDocument for AddStamp {
+            async fn run(
+                &self,
+                doc: &mut Document,
+                _: &mut DocumentOutput<Rewrite>,
+                _: &Context,
+            ) -> PluginResult<()> {
+                doc.children.push(Node::Custom(Custom {
+                    kind: "stamp".into(),
+                    ..Custom::default()
+                }));
+                Ok(())
+            }
+        }
+
+        /// The plugin, which may not be cached.
+        pub fn uncached() -> Plugin {
+            Plugin::new("stamp", "0")
+                .defines(|_| Defines {
+                    nodes: vec![NodeDefinition {
+                        name: "custom:stamp".into(),
+                        ..NodeDefinition::default()
+                    }],
+                    ..Defines::default()
+                })
+                .hook(
+                    Hook::document("stamp", Stage::Edit).writes_all_nodes(),
+                    AddStamp,
+                )
+                .draw("stamp", &["html"], Stamp)
+        }
+
+        pub fn plugin() -> Plugin {
+            uncached().cache_key(|_| Some(INK.load(Ordering::SeqCst).to_string()))
+        }
+
+        /// Renders the raw nodes of a page, and counts in its static.
+        pub struct Count(pub &'static str, pub &'static AtomicUsize);
+
+        impl Renderer for Count {
+            fn formats(&self) -> Vec<RenderFormat> {
+                vec![self.0.into()]
+            }
+            async fn render(
+                &self,
+                params: RenderParams,
+                _: &Context,
+            ) -> PluginResult<RenderResult> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                let mut output = String::new();
+                for node in params.document.descendants() {
+                    if let Node::Raw(raw) = node {
+                        output.push_str(&raw.value);
+                    }
+                }
+                Ok(RenderResult {
+                    output: output.into_bytes(),
+                    extension: self.0.into(),
+                    ..RenderResult::default()
+                })
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_drawing_plugins_settings_are_in_the_key() {
+        static RENDERS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let renders = || RENDERS.each_ref().map(|n| n.swap(0, Ordering::SeqCst));
+
+        let mut plugins: [Builtin; 4] = [
+            ("txt", txt),
+            ("stamp", stamps::plugin),
+            ("html", || {
+                Plugin::new("html", "0")
+                    .renderer(stamps::Count("html", &RENDERS[0]))
+                    .cacheable()
+            }),
+            ("other", || {
+                Plugin::new("other", "0")
+                    .renderer(stamps::Count("other", &RENDERS[1]))
+                    .cacheable()
+            }),
+        ];
+        let project = Project::new("stamps");
+        project.write("ink.txt", "red");
+        let formats = ["html", "other"];
+        project.build(&plugins, &formats, true).await;
+        assert_eq!(project.read("out/a.html").unwrap(), "red");
+        assert_eq!(project.read("out/a.other").unwrap(), "");
+        assert_eq!(renders(), [2, 2]);
+        project.build(&plugins, &formats, true).await;
+        assert_eq!(renders(), [0, 0]);
+
+        // Its settings: only the pages of the format it draws in.
+        stamps::INK.store(1, Ordering::SeqCst);
+        project.build(&plugins, &formats, true).await;
+        assert_eq!(renders(), [2, 0]);
+
+        // A file it read.
+        project.write("ink.txt", "blue");
+        project.build(&plugins, &formats, true).await;
+        assert_eq!(project.read("out/a.html").unwrap(), "blue");
+        assert_eq!(renders(), [2, 0]);
+
+        // One that may not be cached.
+        plugins[1].1 = stamps::uncached;
+        project.build(&plugins, &formats, true).await;
+        renders();
+        project.build(&plugins, &formats, true).await;
+        assert_eq!(renders(), [2, 0]);
     }
 }

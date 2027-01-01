@@ -11,10 +11,11 @@ use lsdocs_config::{Command, Launch, Transport as TransportKind};
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Plugin};
 use lsdocs_protocol::doctree::Document;
 use lsdocs_protocol::{
-    Capabilities, CollectionParams, CommandParams, CommandResult, Data, Diagnostic, HookDecl,
-    HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult, HostParseParams,
-    InitializeParams, InitializedParams, LogLevel, PROTOCOL_VERSION, ParseParams, ParseResult,
-    RenderParams, RenderResult, Syntax, notification, request,
+    Capabilities, CollectionParams, CommandParams, CommandResult, Data, Diagnostic, DrawParams,
+    DrawResult, HookDecl, HookDocumentParams, HookDocumentResult, HookProjectParams,
+    HookProjectResult, HostParseParams, HostRenderParams, InitializeParams, InitializedParams,
+    LogLevel, PROTOCOL_VERSION, ParseParams, ParseResult, RenderParams, RenderResult, Syntax,
+    notification, request,
 };
 use lsdocs_rpc::transport::{Transport, pipe};
 use lsdocs_rpc::{Options, Peer, Router};
@@ -23,6 +24,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use crate::PluginError;
+use crate::draw::Drawers;
 
 /// How long a plugin gets to start and answer `initialize`.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -83,6 +85,8 @@ pub(crate) struct Events {
     diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     /// The running plugins that parse, for `host/parse`.
     parsers: Arc<Mutex<Arc<HostParsers>>>,
+    /// The running plugins that draw nodes, for `host/render`.
+    drawers: Arc<Mutex<Arc<Drawers>>>,
 }
 
 /// The parsers `host/parse` can use, and the syntax they get. Weak, so the
@@ -113,6 +117,17 @@ impl Events {
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(d.diagnostics),
         }
+    }
+
+    /// Makes `drawers` what answers `host/render`.
+    pub(crate) fn set_drawers(&self, drawers: Drawers) {
+        *self.drawers.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(drawers);
+    }
+
+    /// Answers `host/render`.
+    pub(crate) async fn host_render(&self, params: HostRenderParams) -> Result<DrawResult, String> {
+        let drawers = Arc::clone(&self.drawers.lock().unwrap_or_else(PoisonError::into_inner));
+        drawers.render(params).await
     }
 
     /// Makes `plugins` the ones `host/parse` uses, giving their parsers
@@ -206,6 +221,10 @@ impl EventSink for InProcessSink {
     fn parse(&self, params: HostParseParams) -> BoxFuture<'_, Result<ParseResult, String>> {
         Box::pin(self.events.host_parse(params))
     }
+
+    fn render(&self, params: HostRenderParams) -> BoxFuture<'_, Result<DrawResult, String>> {
+        Box::pin(self.events.host_render(params))
+    }
 }
 
 enum Kind {
@@ -247,6 +266,9 @@ pub struct PluginClient {
     initialized: std::sync::atomic::AtomicBool,
     /// Limits phase requests in flight to the plugin's `max_concurrency`.
     permits: Semaphore,
+    /// Limits `draw` requests, as many again: a plugin that renders waits
+    /// for what it draws itself.
+    draw_permits: Semaphore,
     kind: Kind,
 }
 
@@ -426,6 +448,7 @@ impl PluginClient {
             stash: stash_dir,
             initialized: std::sync::atomic::AtomicBool::new(false),
             permits: Semaphore::new(limit),
+            draw_permits: Semaphore::new(limit),
             kind,
         })
     }
@@ -639,6 +662,26 @@ impl PluginClient {
         }
     }
 
+    /// Draws nodes of the kinds the plugin draws (`draw`).
+    pub async fn draw(&self, params: DrawParams) -> Result<DrawResult, PluginError> {
+        let _permit = self.draw_permits.acquire().await.ok();
+        let source = params.source.clone();
+        let result = match &self.kind {
+            Kind::InProcess { plugin, ctx } => plugin
+                .draw_nodes(params, ctx)
+                .await
+                .map_err(|e| e.to_string()),
+            Kind::Remote { peer, .. } => peer
+                .request::<request::Draw>(&params)
+                .await
+                .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(message) => Err(self.failed("draw", &source, message).await),
+        }
+    }
+
     /// Runs one of the plugin's commands (`command`) and returns its exit
     /// code. With no time limit: a command may wait on the user. Only for a
     /// process plugin; [`crate::command::run`] runs a built-in's directly.
@@ -792,12 +835,22 @@ fn router(plugin: &str, events: &Events) -> Router {
     let (progress_name, progress_events) = (plugin.to_owned(), events.clone());
     let (diag_name, diag_events) = (plugin.to_owned(), events.clone());
     let parse_events = events.clone();
+    let render_events = events.clone();
     Router::new()
         .request::<request::HostParse, _, _>(move |params, _| {
             let events = parse_events.clone();
             async move {
                 events
                     .host_parse(params)
+                    .await
+                    .map_err(lsdocs_rpc::RpcError::internal)
+            }
+        })
+        .request::<request::HostRender, _, _>(move |params, _| {
+            let events = render_events.clone();
+            async move {
+                events
+                    .host_render(params)
                     .await
                     .map_err(lsdocs_rpc::RpcError::internal)
             }

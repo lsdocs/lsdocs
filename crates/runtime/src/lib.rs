@@ -13,6 +13,7 @@
 pub mod collections;
 pub mod command;
 pub mod definitions;
+mod draw;
 mod error;
 mod formats;
 pub mod graph;

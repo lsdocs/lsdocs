@@ -9,6 +9,7 @@ use lsdocs_protocol::{Diagnostic, InitializeParams, InitializedParams, Syntax};
 
 use crate::collections;
 use crate::definitions::{self, Definer, Resolved};
+use crate::draw::Drawers;
 use crate::formats::{self, FormatPlan};
 use crate::plugin::{Events, PluginClient};
 use crate::prefix::OutputPrefix;
@@ -106,6 +107,7 @@ impl Plugins {
                 }
                 self.events
                     .set_plugins(&self.clients, resolved.syntax.clone());
+                self.events.set_drawers(Drawers::new(&self.clients, &plans));
                 self.resolved = resolved;
                 self.plans = plans;
                 let site = prefix.joined().map(|_| prefix.site(&self.init.site));
@@ -145,6 +147,7 @@ impl Plugins {
     /// Stops every plugin and forgets what they defined and their hooks.
     async fn stop_all(&mut self) {
         self.events.set_plugins(&[], Syntax::default());
+        self.events.set_drawers(Drawers::default());
         self.resolved = Resolved::default();
         self.plans = Vec::new();
         self.output_prefix = OutputPrefix::default();
