@@ -1444,7 +1444,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-render-html"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#e3e88d6d42a53c735c010613f2932371af207acc"
+source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#84e221714d0b7da5e0dc8bc7dbd130ca40b023a7"
 dependencies = [
  "blake3",
  "lsdocs-icons",

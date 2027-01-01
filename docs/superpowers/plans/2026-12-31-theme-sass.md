@@ -84,6 +84,6 @@
 
 ### Task 4: lsdocs and its documentation (pull requests 3 and 4)
 
-- [ ] **Step 1 (lsdocs):** The revision of lsdocs-render-html in `Cargo.lock`, and nothing else there; snapshots; `nur ci`. The design and this plan are in the same pull request.
+- [x] **Step 1 (lsdocs):** The revision of lsdocs-render-html in `Cargo.lock`, and nothing else there; snapshots; `nur ci`. The design and this plan are in the same pull request.
 - [ ] **Step 2 (lsdocs.github.io, after the merge):** `guide/themes.md`, "Browser support": without "CSS nesting". It says that a theme's CSS can come from any tool, as lsdocs takes the files in `assets/` as they are. `nur ci`.
 - [ ] **Step 3:** An issue for sasso's JavaScript API on Windows, in its repository, only if the user wants to report it.
