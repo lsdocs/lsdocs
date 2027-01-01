@@ -15,7 +15,8 @@ and the first half of lsdocs-sphinx-addons#45 (`only`).
 ## Goals
 
 - `lsdocs build` makes the website, whatever renderers the config has.
-  `lsdocs build --format pdf` makes the PDF instead.
+  `lsdocs build --format pdf` makes the PDF instead, and
+  `lsdocs build --format html,pdf` both.
 - Two renderers: `render-latex`, built into lsdocs, and `render-pdf`, a
   separate program in a repository of its own, lsdocs-render-pdf.
 - A PDF and a LaTeX document are one book of the whole project, in the order
@@ -35,8 +36,7 @@ and the first half of lsdocs-sphinx-addons#45 (`only`).
 - EPUB, man pages. They need nothing more from the host than a renderer.
 - A button for the PDF in the HTML theme's header. A page can link to it.
 - Turning raw HTML in Markdown into other formats.
-- Several formats in one build. A second build, for another format, has what
-  the first left in the cache.
+- Several formats at the same time. They are made one after the other.
 
 ## Anti-goals
 
@@ -66,9 +66,12 @@ node itself.
 
 **Which formats a build makes.** Every one there is a renderer for: a project
 with a PDF renderer would wait for a PDF at each build. The one that the
-command names, or else `html` (chosen). One format for each build also keeps
-the host as it is: a plugin holds one value of each collection, and two
-formats at once would need the format in every request and every SDK's state.
+command names, or else `html` (chosen).
+
+Several that the command names are made one after the other, each a build of
+its own in the same session (chosen). At the same time would be quicker, but a
+plugin holds one value of each collection, so the format would have to be in
+every request and every SDK's state.
 
 **Content for one format.** A node that keeps its condition until rendering:
 each hook that collects titles, links or headings would have to know about
@@ -77,11 +80,20 @@ early as today, and everything after it sees only what the format has.
 
 ## Formats in the host
 
-- `--format <name>` on `lsdocs build`, and on `lsdocs build version`; `html` if
-  it is not given. The format comes from the first plugin in the config that
+- `--format <names>` on `lsdocs build`, and on `lsdocs build version`: one name
+  or several with commas between them (`html,pdf`); `html` if it is not given.
+  A format comes from the first plugin in the config that
   renders it; a second one is not used, as today.
 - A name that no plugin renders is an error that lists those there are, and
-  says what to install for `pdf` and `latex`.
+  says what to install for `pdf` and `latex`. All names are checked before
+  anything is built.
+- Several formats are built in the order given, with the plugins started once.
+  Each build is like one on its own, and has what the one before left in the
+  cache. One that fails does not stop the others: each format's result is
+  shown, and the command fails at the end if one of them did. So
+  `lsdocs build -W --format html,pdf` tells that a project is right in both.
+  A diagnostic that is the same in several is shown once; one that is not in
+  all of them says its format.
 - `lsdocs serve` and `lsdocs lint` are for `html`. (`lint` has a `--format` of
   its own, for its report.) What is wrong only in another format is reported
   when that format is built.
@@ -257,7 +269,8 @@ book of them.
   screen readers.
 - `render-pdf` adds its file to `static-files`, so that a link to it is not
   reported as broken in a build of the website, which does not make the PDF:
-  a project that links to it builds both.
+  a project that links to it builds both
+  (`--format html,pdf`).
 - It is built for the systems of our other programs, and released as they
   are: PyPI, npm, cargo-binstall and mise. lsdocs knows its name, so the
   message for `--format pdf` and that for a config that names it without it
@@ -282,7 +295,7 @@ Each is one or more pull requests, and each leaves everything working.
 
 These were not discussed; say so if one is wrong.
 
-- One format for each build: `--format` takes one name.
+- Several formats are made one after the other.
 - `serve` and `lint` are for HTML only.
 - LaTeX goes to `<output_dir>-latex`.
 - API items, highlighted code and `toc` stay in the renderers.
