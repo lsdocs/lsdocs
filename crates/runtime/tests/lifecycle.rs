@@ -14,8 +14,8 @@ use lsdocs_plugin_sdk::{
 };
 use lsdocs_protocol::doctree::{Document, Value};
 use lsdocs_protocol::{
-    Entry, HookDocumentParams, HookProjectParams, HostParseParams, InitializeParams, ParseParams,
-    ParseResult,
+    CollectionParams, Entry, FormatInfo, HookDocumentParams, HookProjectParams, HostParseParams,
+    InitializeParams, ParseParams, ParseResult,
 };
 use lsdocs_runtime::{Builtins, PluginError, Plugins};
 
@@ -208,6 +208,8 @@ async fn start(root: &Path, plugins: Vec<lsdocs_config::Plugin>) -> Plugins {
         InitializeParams::default(),
         root,
         &builtins(),
+        &["html".to_owned()],
+        false,
     )
     .await
     .unwrap()
@@ -379,6 +381,7 @@ async fn hook_document_in_process() {
         .hook_document(HookDocumentParams {
             hook: "mark".into(),
             document: Document::new("a.md"),
+            format: FormatInfo::default(),
         })
         .await
         .unwrap();
@@ -389,6 +392,7 @@ async fn hook_document_in_process() {
     let project = client
         .hook_project(HookProjectParams {
             hook: "generate".into(),
+            format: FormatInfo::default(),
         })
         .await
         .unwrap();
@@ -397,6 +401,7 @@ async fn hook_document_in_process() {
         .hook_document(HookDocumentParams {
             hook: "nope".into(),
             document: Document::new("a.md"),
+            format: FormatInfo::default(),
         })
         .await
         .unwrap_err();
@@ -410,11 +415,11 @@ async fn hook_document_in_process() {
     assert!(!client.hook_wants("headings", &doc));
     assert!(!client.hook_wants("nope", &doc));
 
-    let labels: Vec<_> = plugins
-        .graph()
+    let labels: Vec<_> = plugins.plans()[0]
+        .graph
         .order
         .iter()
-        .map(|&h| plugins.graph().label(h))
+        .map(|&h| plugins.plans()[0].graph.label(h))
         .collect();
     assert_eq!(labels, ["marks/generate", "marks/mark", "marks/headings"]);
     plugins.stop().await;
@@ -428,6 +433,8 @@ async fn graph_error_fails_start() {
         InitializeParams::default(),
         &root,
         &builtins(),
+        &["html".to_owned()],
+        false,
     )
     .await
     .err()
@@ -468,20 +475,22 @@ async fn collection_then_hook_remote() {
     let plugins = start(&root, vec![hooks_entry(python, &[])]).await;
     let client = &plugins.clients()[0];
     client
-        .send_collection(
-            "greeting",
-            vec![Entry {
+        .send_collection(CollectionParams {
+            name: "greeting".into(),
+            entries: vec![Entry {
                 from: "test".into(),
                 source: None,
                 value: Value::from("hello"),
             }],
-        )
+            format: FormatInfo::default(),
+        })
         .await
         .unwrap();
     let result = client
         .hook_document(HookDocumentParams {
             hook: "echo".into(),
             document: Document::new("a.md"),
+            format: FormatInfo::default(),
         })
         .await
         .unwrap();
@@ -489,7 +498,7 @@ async fn collection_then_hook_remote() {
         result.metadata.unwrap().get("echo"),
         Some(&Value::from("hello"))
     );
-    assert_eq!(plugins.graph().order.len(), 1);
+    assert_eq!(plugins.plans()[0].graph.order.len(), 1);
     plugins.stop().await;
 }
 
@@ -505,6 +514,8 @@ async fn duplicate_hook_ids_fail_start() {
         InitializeParams::default(),
         &root,
         &builtins(),
+        &["html".to_owned()],
+        false,
     )
     .await
     .err()

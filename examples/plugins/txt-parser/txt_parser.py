@@ -17,7 +17,7 @@ import struct
 import sys
 from typing import Any, BinaryIO
 
-PROTOCOL_VERSION = "0.10.1"
+PROTOCOL_VERSION = "0.11.0"
 
 # -- MessagePack ---------------------------------------------------------------
 

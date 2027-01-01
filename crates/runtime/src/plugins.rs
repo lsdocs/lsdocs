@@ -1,15 +1,15 @@
 //! A project's running plugins, as one set.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lsdocs_config::Config;
-use lsdocs_protocol::{Diagnostic, InitializeParams, Syntax};
+use lsdocs_protocol::{Diagnostic, InitializeParams, InitializedParams, Syntax};
 
-use crate::collections::{self, CollectionPlan};
+use crate::collections;
 use crate::definitions::{self, Definer, Resolved};
-use crate::graph::{self, BuildGraph, PluginHooks};
+use crate::formats::{self, FormatPlan};
 use crate::plugin::{Events, PluginClient};
 use crate::prefix::OutputPrefix;
 use crate::{Builtins, PluginError};
@@ -27,10 +27,13 @@ pub struct Plugins {
     /// What the running clients define, merged; replaced whenever clients
     /// are started again.
     resolved: Resolved,
-    /// The running clients' hooks, ordered; replaced with `resolved`.
-    graph: BuildGraph,
-    /// The running clients' collections; replaced with `resolved`.
-    collections: CollectionPlan,
+    /// The names of the formats to build.
+    formats: Vec<String>,
+    /// Whether builds render.
+    output: bool,
+    /// What the running clients do for each format; replaced with
+    /// `resolved`.
+    plans: Vec<FormatPlan>,
     /// The running clients' output prefixes; replaced with `resolved`.
     output_prefix: OutputPrefix,
 }
@@ -46,19 +49,26 @@ impl Plugins {
     /// Starts every plugin `config` lists, in order, telling each `init`;
     /// relative paths are resolved against `root`. If one fails to start,
     /// those already started are stopped.
+    ///
+    /// `formats` names the formats the session's builds are for, the same
+    /// for all of them. Each needs a plugin that renders it, unless builds
+    /// have no `output`.
     pub async fn start(
         config: &Config,
         init: InitializeParams,
         root: &Path,
         builtins: &Builtins,
+        formats: &[String],
+        output: bool,
     ) -> Result<Self, PluginError> {
         let events = Events::default();
         let clients = start_all(&config.plugins, &init, root, builtins, &events).await?;
         let mut plugins = Self {
             clients,
             resolved: Resolved::default(),
-            graph: BuildGraph::default(),
-            collections: CollectionPlan::default(),
+            formats: formats.to_vec(),
+            output,
+            plans: Vec::new(),
             output_prefix: OutputPrefix::default(),
             events,
             init,
@@ -71,34 +81,47 @@ impl Plugins {
     }
 
     /// Resolves what the running clients define, handing the result to
-    /// `host/parse` and [`Plugins::syntax`], and builds the graph of their
-    /// hooks. If the definitions clash or the graph cannot be built, every
-    /// plugin is stopped (none is left running) and the error is returned.
+    /// `host/parse` and [`Plugins::syntax`], and plans each format: the
+    /// graph of its hooks and its collections. If the definitions clash or
+    /// a format cannot be built, every plugin is stopped (none is left
+    /// running) and the error is returned.
     async fn settle(&mut self) -> Result<(), PluginError> {
         let settled = resolve_definitions(&self.entries, &self.clients).and_then(|resolved| {
-            let (graph, plan) = hook_graph(&self.entries, &self.clients)?;
+            let plans = formats::plan(
+                &self.entries,
+                &self.clients,
+                &resolved,
+                &self.formats,
+                self.output,
+            )?;
             let prefix = output_prefix(&self.clients, &self.init)?;
-            Ok((resolved, graph, plan, prefix))
+            Ok((resolved, plans, prefix))
         });
         match settled {
-            Ok((resolved, graph, plan, prefix)) => {
+            Ok((resolved, plans, prefix)) => {
+                let warnings: BTreeSet<&String> =
+                    plans.iter().flat_map(|p| &p.collections.warnings).collect();
+                for warning in warnings {
+                    tracing::warn!("{warning}");
+                }
                 self.events
                     .set_plugins(&self.clients, resolved.syntax.clone());
                 self.resolved = resolved;
-                self.graph = graph;
+                self.plans = plans;
                 let site = prefix.joined().map(|_| prefix.site(&self.init.site));
+                let plans: Vec<_> = self.plans.iter().map(|p| &p.collections).collect();
                 for (i, client) in self.clients.iter().enumerate() {
-                    let unread = collections::unread_for(&plan, i);
-                    let sent = client
-                        .initialized(unread, site.clone(), prefix.joined())
-                        .await;
-                    if let Err(e) = sent {
-                        self.collections = plan;
+                    let params = InitializedParams {
+                        unread: collections::unread_for(&plans, i),
+                        site: site.clone(),
+                        output_prefix: prefix.joined(),
+                        drawn: self.drawn_for(i),
+                    };
+                    if let Err(e) = client.initialized(params).await {
                         self.stop_all().await;
                         return Err(e);
                     }
                 }
-                self.collections = plan;
                 self.output_prefix = prefix;
                 Ok(())
             }
@@ -109,12 +132,21 @@ impl Plugins {
         }
     }
 
+    /// By markup, the node kinds that plugins draw in the formats that the
+    /// client `renderer` renders.
+    fn drawn_for(&self, renderer: usize) -> BTreeMap<String, Vec<String>> {
+        self.plans
+            .iter()
+            .filter(|p| p.renderer == Some(renderer) && !p.drawn.is_empty())
+            .map(|p| (p.format.info().markup, p.drawn.keys().cloned().collect()))
+            .collect()
+    }
+
     /// Stops every plugin and forgets what they defined and their hooks.
     async fn stop_all(&mut self) {
         self.events.set_plugins(&[], Syntax::default());
         self.resolved = Resolved::default();
-        self.graph = BuildGraph::default();
-        self.collections = CollectionPlan::default();
+        self.plans = Vec::new();
         self.output_prefix = OutputPrefix::default();
         stop_clients(std::mem::take(&mut self.clients)).await;
     }
@@ -209,16 +241,10 @@ impl Plugins {
         &self.resolved
     }
 
-    /// The running plugins' hooks, ordered when they were started (see
-    /// [`graph::build_graph`]). A [`graph::HookRef`]'s `plugin` is an index
-    /// into [`Plugins::clients`].
-    pub fn graph(&self) -> &BuildGraph {
-        &self.graph
-    }
-
-    /// The running plugins' collections, planned when they were started.
-    pub fn collections(&self) -> &CollectionPlan {
-        &self.collections
+    /// What a build runs for each of the session's formats, in the order
+    /// they were given, planned when the plugins were started.
+    pub fn plans(&self) -> &[FormatPlan] {
+        &self.plans
     }
 
     /// The output prefixes the running plugins declared.
@@ -275,35 +301,6 @@ fn resolve_definitions(
         tracing::warn!("{warning}");
     }
     Ok(resolved)
-}
-
-/// Orders the hooks `clients` declared (one per entry, in config order) and
-/// plans their collections.
-fn hook_graph(
-    entries: &[lsdocs_config::Plugin],
-    clients: &[Arc<PluginClient>],
-) -> Result<(BuildGraph, CollectionPlan), PluginError> {
-    let plugins: Vec<_> = entries
-        .iter()
-        .zip(clients)
-        .map(|(entry, client)| PluginHooks {
-            name: client.plugin_name().to_owned(),
-            config_name: entry.name.clone(),
-            hooks: client.capabilities().hooks.clone(),
-            render: client
-                .capabilities()
-                .render
-                .as_ref()
-                .map(|r| (r.reads.clone(), r.writes.clone())),
-        })
-        .collect();
-    let plan =
-        collections::plan_collections(&plugins).map_err(|e| PluginError::Config(e.to_string()))?;
-    for warning in &plan.warnings {
-        tracing::warn!("{warning}");
-    }
-    let graph = graph::build_graph(&plugins).map_err(|e| PluginError::Config(e.to_string()))?;
-    Ok((graph, plan))
 }
 
 /// The output prefixes the clients declared, in config order. A prefix
@@ -383,7 +380,9 @@ mod tests {
 
     use lsdocs_config::{Config, Launch};
     use lsdocs_plugin_sdk::Plugin;
-    use lsdocs_protocol::{Defines, Definition, DirectiveSyntax, InitializeParams};
+    use lsdocs_protocol::{
+        Defines, Definition, DirectiveSyntax, InitializeParams, NodeDefinition, RenderFormat,
+    };
 
     use super::*;
     use crate::{Builtins, PluginError};
@@ -430,12 +429,177 @@ mod tests {
         }
     }
 
+    /// Starts the plugins of `config`, which need not render.
+    async fn start(
+        config: &Config,
+        init: InitializeParams,
+        builtins: &Builtins,
+    ) -> Result<Plugins, PluginError> {
+        let html = ["html".to_owned()];
+        Plugins::start(config, init, Path::new("."), builtins, &html, false).await
+    }
+
+    /// Renders `format`, drawing nothing.
+    struct Renders(&'static str);
+
+    impl lsdocs_plugin_sdk::Renderer for Renders {
+        fn formats(&self) -> Vec<RenderFormat> {
+            vec![RenderFormat {
+                markup: (self.0 == "pdf").then(|| "typst".into()),
+                ..RenderFormat::from(self.0)
+            }]
+        }
+
+        async fn render(
+            &self,
+            _: lsdocs_protocol::RenderParams,
+            _: &lsdocs_plugin_sdk::Context,
+        ) -> lsdocs_plugin_sdk::PluginResult<lsdocs_protocol::RenderResult> {
+            unreachable!("no build")
+        }
+    }
+
+    fn defines_node(
+        draws: &'static [&'static str],
+    ) -> impl Fn(&lsdocs_plugin_sdk::Setup) -> Defines {
+        move |_| Defines {
+            nodes: vec![NodeDefinition {
+                name: "custom:x".into(),
+                draws: draws.iter().map(|&m| m.to_owned()).collect(),
+                ..NodeDefinition::default()
+            }],
+            ..Defines::default()
+        }
+    }
+
+    fn rendering() -> Builtins {
+        Builtins::new()
+            .with("html", || {
+                Plugin::new("html", "0").renderer(Renders("html"))
+            })
+            .with("pdf", || Plugin::new("pdf", "0").renderer(Renders("pdf")))
+            .with("other", || {
+                Plugin::new("other", "0").renderer(Renders("html"))
+            })
+            .with("draws", || {
+                Plugin::new("draws", "0").defines(defines_node(&["html", "typst"]))
+            })
+            .with("too", || {
+                Plugin::new("too", "0").defines(defines_node(&["latex"]))
+            })
+    }
+
+    async fn start_formats<const N: usize>(
+        plugins: [&str; N],
+        formats: &[&str],
+    ) -> Result<Plugins, PluginError> {
+        let formats: Vec<String> = formats.iter().map(|&f| f.to_owned()).collect();
+        let init = InitializeParams::default();
+        Plugins::start(
+            &config(plugins),
+            init,
+            Path::new("."),
+            &rendering(),
+            &formats,
+            true,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn each_format_has_a_plan() {
+        let plugins = start_formats(["draws", "html", "other", "pdf"], &["pdf", "html", "pdf"])
+            .await
+            .unwrap();
+        let plans: Vec<_> = plugins
+            .plans()
+            .iter()
+            .map(|p| (p.format.info().markup, p.renderer, p.drawn.clone()))
+            .collect();
+        let drawn = BTreeMap::from([("custom:x".to_owned(), 0)]);
+        assert_eq!(
+            plans,
+            [
+                ("typst".into(), Some(3), drawn.clone()),
+                ("html".into(), Some(1), drawn)
+            ]
+        );
+        let kinds = vec!["custom:x".to_owned()];
+        assert_eq!(
+            plugins.drawn_for(3),
+            BTreeMap::from([("typst".into(), kinds)])
+        );
+        assert!(plugins.drawn_for(0).is_empty() && plugins.drawn_for(2).is_empty());
+        plugins.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_unknown_format_lists_the_known() {
+        let message = |plugins, format| async move {
+            let error = start_formats::<2>(plugins, &["html", format]).await;
+            error.err().unwrap().to_string()
+        };
+        assert_eq!(
+            message(["html", "pdf"], "pfd").await,
+            "config: no configured plugin renders `pfd`; formats: html, pdf"
+        );
+        assert_eq!(
+            message(["html", "other"], "pdf").await,
+            "config: no configured plugin renders `pdf`; formats: html; \
+             add the plugin render-pdf (pip install lsdocs-render-pdf)"
+        );
+        let none = start_formats(["draws"], &["html"]).await.err().unwrap();
+        assert_eq!(
+            none.to_string(),
+            "config: no configured plugin renders `html`; add the plugin render-html"
+        );
+    }
+
+    /// Without output, no renderer is needed.
+    #[tokio::test]
+    async fn a_session_without_output_has_a_plan() {
+        let plugins = start(&config(["a"]), InitializeParams::default(), &builtins())
+            .await
+            .unwrap();
+        let [plan] = plugins.plans() else {
+            unreachable!("one format")
+        };
+        assert_eq!((plan.format.name.as_str(), plan.renderer), ("html", None));
+        plugins.stop().await;
+    }
+
+    #[tokio::test]
+    async fn two_drawers_of_a_kind() {
+        let error = start_formats(["html", "draws", "too"], &["html"]).await;
+        let message = error.err().unwrap().to_string();
+        assert!(
+            message.contains("node `custom:x` is defined by both `p-draws` and `p-too`"),
+            "{message}"
+        );
+        // Overridden, the later definition counts, which draws no HTML.
+        let mut config = config(["html", "draws", "too"]);
+        config.plugins[2].overrides = vec![lsdocs_config::DefinitionRef::Node("custom:x".into())];
+        for (format, kinds) in [("html", 0), ("latex", 1)] {
+            let plugins = Plugins::start(
+                &config,
+                InitializeParams::default(),
+                Path::new("."),
+                &rendering(),
+                &[format.to_owned()],
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(plugins.plans()[0].drawn.len(), kinds, "{format}");
+            plugins.stop().await;
+        }
+    }
+
     #[tokio::test]
     async fn start_merges_syntax_in_config_order() {
-        let plugins = Plugins::start(
+        let plugins = start(
             &config(["a", "b"]),
             InitializeParams::default(),
-            Path::new("."),
             &builtins(),
         )
         .await
@@ -474,14 +638,9 @@ mod tests {
 
     #[tokio::test]
     async fn start_joins_output_prefixes() {
-        let plugins = Plugins::start(
-            &config(["fr", "a", "v"]),
-            versioned(false),
-            Path::new("."),
-            &prefixing(),
-        )
-        .await
-        .unwrap();
+        let plugins = start(&config(["fr", "a", "v"]), versioned(false), &prefixing())
+            .await
+            .unwrap();
         assert_eq!(plugins.output_prefix().joined().as_deref(), Some("fr/2.1"));
         assert_eq!(
             plugins.output_prefix().outside_base(2).as_deref(),
@@ -492,38 +651,27 @@ mod tests {
 
     #[tokio::test]
     async fn version_request_needs_a_versioning_plugin() {
-        let err = Plugins::start(
-            &config(["fr", "a"]),
-            versioned(true),
-            Path::new("."),
-            &prefixing(),
-        )
-        .await
-        .err()
-        .unwrap();
+        let err = start(&config(["fr", "a"]), versioned(true), &prefixing())
+            .await
+            .err()
+            .unwrap();
         let message = err.to_string();
         assert!(
             message.contains("no configured plugin builds versions"),
             "{message}"
         );
         assert!(message.contains("2.1"), "{message}");
-        let plugins = Plugins::start(
-            &config(["fr", "v"]),
-            versioned(true),
-            Path::new("."),
-            &prefixing(),
-        )
-        .await
-        .unwrap();
+        let plugins = start(&config(["fr", "v"]), versioned(true), &prefixing())
+            .await
+            .unwrap();
         plugins.stop().await;
     }
 
     #[tokio::test]
     async fn start_fails_on_an_unknown_builtin() {
-        let err = Plugins::start(
+        let err = start(
             &config(["a", "nope"]),
             InitializeParams::default(),
-            Path::new("."),
             &builtins(),
         )
         .await
@@ -537,10 +685,9 @@ mod tests {
 
     #[tokio::test]
     async fn restart_starts_again_with_the_new_init() {
-        let mut plugins = Plugins::start(
+        let mut plugins = start(
             &config(["a", "b"]),
             InitializeParams::default(),
-            Path::new("."),
             &builtins(),
         )
         .await

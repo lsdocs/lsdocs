@@ -11,10 +11,10 @@ use lsdocs_config::{Command, Launch, Transport as TransportKind};
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Plugin};
 use lsdocs_protocol::doctree::Document;
 use lsdocs_protocol::{
-    Capabilities, CollectionParams, CommandParams, CommandResult, Data, Diagnostic, Entry,
-    HookDecl, HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult,
-    HostParseParams, InitializeParams, InitializedParams, LogLevel, PROTOCOL_VERSION, ParseParams,
-    ParseResult, RenderParams, RenderResult, SiteInfo, Syntax, notification, request,
+    Capabilities, CollectionParams, CommandParams, CommandResult, Data, Diagnostic, HookDecl,
+    HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult, HostParseParams,
+    InitializeParams, InitializedParams, LogLevel, PROTOCOL_VERSION, ParseParams, ParseResult,
+    RenderParams, RenderResult, Syntax, notification, request,
 };
 use lsdocs_rpc::transport::{Transport, pipe};
 use lsdocs_rpc::{Options, Peer, Router};
@@ -571,28 +571,15 @@ impl PluginClient {
         }
     }
 
-    /// Sends `initialized`, once every plugin has started: `unread` holds
-    /// the collections the plugin writes that no configured plugin reads;
-    /// `site` and `output_prefix`, the site as the build writes it and the
-    /// whole output prefix, when some plugin declared one. Only the first
+    /// Sends `initialized`, once every plugin has started. Only the first
     /// call sends it.
-    pub async fn initialized(
-        &self,
-        unread: Vec<String>,
-        site: Option<SiteInfo>,
-        output_prefix: Option<String>,
-    ) -> Result<(), PluginError> {
+    pub async fn initialized(&self, params: InitializedParams) -> Result<(), PluginError> {
         if self
             .initialized
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             return Ok(());
         }
-        let params = InitializedParams {
-            unread,
-            site,
-            output_prefix,
-        };
         match &self.kind {
             Kind::InProcess { plugin, ctx } => {
                 plugin.initialized(params, ctx);
@@ -610,18 +597,11 @@ impl PluginClient {
         &self.stash
     }
 
-    /// Delivers the collection `name` (`collection`), once before the
+    /// Delivers a collection of a format (`collection`), once before the
     /// plugin's first hook or render that reads it. The plugin keeps it.
-    pub async fn send_collection(
-        &self,
-        name: &str,
-        entries: Vec<Entry>,
-    ) -> Result<(), PluginError> {
+    pub async fn send_collection(&self, params: CollectionParams) -> Result<(), PluginError> {
         let _permit = self.permits.acquire().await.ok();
-        let params = CollectionParams {
-            name: name.to_owned(),
-            entries,
-        };
+        let name = params.name.clone();
         let result = match &self.kind {
             Kind::InProcess { plugin, ctx } => plugin
                 .collection(params, ctx)

@@ -1,7 +1,7 @@
 //! The build graph: hooks ordered by stage and priority.
 //!
 //! [`build_graph`] takes the hooks every configured plugin declared and
-//! orders them by the rules in the wire spec ("Ordering"): stage, then
+//! orders those that run for a format by the rules in the wire spec ("Ordering"): stage, then
 //! priority, then config order, then each plugin's own order of its
 //! hooks. Reads and writes add no order; they decide which hooks a
 //! project hook waits for, and collections are checked to be written
@@ -27,6 +27,15 @@ pub struct PluginHooks {
     /// If the plugin renders: the collections its renderer reads and
     /// writes.
     pub render: Option<(Vec<Data>, Vec<Data>)>,
+    /// The names of the formats it renders.
+    pub formats: Vec<String>,
+}
+
+/// The plugin that renders `format`: the first in config order that does.
+pub fn renderer(plugins: &[PluginHooks], format: &str) -> Option<usize> {
+    plugins
+        .iter()
+        .position(|p| p.render.is_some() && p.formats.iter().any(|f| f == format))
 }
 
 /// A hook: the plugin's index in the configuration and the hook's index in
@@ -234,9 +243,13 @@ pub fn items_overlap(x: &Data, y: &Data) -> bool {
     }
 }
 
-/// Whether the two lists share an item (see [`items_overlap`]).
+/// Whether a hook that reads `b` waits for one that writes `a`: they share
+/// an item (see [`items_overlap`]) other than `files`, of which a hook
+/// reads the entries written before render.
 fn overlap(a: &[Data], b: &[Data]) -> bool {
-    a.iter().any(|x| b.iter().any(|y| items_overlap(x, y)))
+    a.iter()
+        .filter(|x| !matches!(x, Data::Collection(c) if c.name == FILES))
+        .any(|x| b.iter().any(|y| items_overlap(x, y)))
 }
 
 /// Whether `list` names the collection `name`.
@@ -276,12 +289,14 @@ impl Edges {
     }
 }
 
-/// Orders the hooks of every configured plugin.
+/// Orders the hooks of every configured plugin that run for `format`, whose
+/// renderer is [`renderer`]'s. A [`HookRef`] is an index into all the hooks
+/// its plugin declared.
 ///
 /// # Errors
 ///
 /// A [`GraphError`] for any startup error the wire spec lists.
-pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
+pub fn build_graph(plugins: &[PluginHooks], format: &str) -> Result<BuildGraph, GraphError> {
     let mut offsets = Vec::with_capacity(plugins.len());
     let mut refs = Vec::new();
     for (pi, pl) in plugins.iter().enumerate() {
@@ -331,7 +346,8 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
             refs[i].hook,
         )
     };
-    let mut sorted: Vec<usize> = (0..n).collect();
+    let active: Vec<usize> = (0..n).filter(|&i| decl(i).runs_for(format)).collect();
+    let mut sorted = active.clone();
     sorted.sort_by_key(|&i| key(i));
 
     // Edges, all in that order: every pair of hooks in different stages
@@ -356,16 +372,21 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
     // stage and priority, only hooks of one plugin are ordered by their
     // declaration; config order never decides it.
     let mut collections: BTreeSet<&str> = BTreeSet::new();
-    for i in 0..n {
+    for &i in &active {
         for d in reads[i].iter().chain(writes[i]) {
-            if let Data::Collection(c) = d {
+            if let Data::Collection(c) = d
+                && c.name != FILES
+            {
                 collections.insert(&c.name);
             }
         }
     }
     for &x in &collections {
-        let readers: Vec<usize> = (0..n).filter(|&i| names_collection(reads[i], x)).collect();
-        let writers: Vec<usize> = (0..n).filter(|&i| names_collection(writes[i], x)).collect();
+        let naming = |lists: &[&[Data]]| -> Vec<usize> {
+            let names = |&i: &usize| names_collection(lists[i], x);
+            active.iter().copied().filter(names).collect()
+        };
+        let (readers, writers) = (naming(&reads), naming(&writes));
         for &rd in &readers {
             for &wr in &writers {
                 let (kw, kr) = (key(wr), key(rd));
@@ -380,11 +401,10 @@ pub fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
             }
         }
     }
-    for pl in plugins {
-        let Some((render_reads, render_writes)) = &pl.render else {
-            continue;
-        };
-        for i in 0..n {
+    if let Some(pl) = renderer(plugins, format).map(|p| &plugins[p])
+        && let Some((render_reads, render_writes)) = &pl.render
+    {
+        for &i in &active {
             let post = post_render(decl(i).stage);
             for d in render_reads {
                 if let Data::Collection(c) = d
@@ -455,6 +475,7 @@ mod tests {
             scope,
             stage,
             priority: DEFAULT_PRIORITY,
+            formats: Vec::new(),
             reads: reads.to_vec(),
             writes: writes.to_vec(),
         }
@@ -476,10 +497,19 @@ mod tests {
             config_name: name.into(),
             hooks,
             render: None,
+            formats: vec!["html".into()],
         }
     }
     fn r(plugin: usize, hook: usize) -> HookRef {
         HookRef { plugin, hook }
+    }
+    fn build_graph(plugins: &[PluginHooks]) -> Result<BuildGraph, GraphError> {
+        super::build_graph(plugins, "html")
+    }
+    /// `decl`, for `format` alone.
+    fn only(format: &str, mut decl: HookDecl) -> HookDecl {
+        decl.formats = vec![format.into()];
+        decl
     }
     /// Every pair of the order is consistent with `precedes`.
     fn order_respects_edges(g: &BuildGraph) {
@@ -488,6 +518,53 @@ mod tests {
                 assert!(!g.precedes(g.order[j], g.order[i]));
             }
         }
+    }
+
+    #[test]
+    fn hooks_of_other_formats_are_left_out() {
+        let plugins = [
+            p(
+                "a",
+                vec![
+                    only("html", proj("h", Stage::Layout, &[], &[e("c")])),
+                    doc("all", Stage::Edit, &[], &[]),
+                    only("pdf", proj("p", Stage::Draft, &[], &[])),
+                ],
+            ),
+            // Reads `c` too early, which only a build of HTML writes.
+            p(
+                "b",
+                vec![only("pdf", doc("r", Stage::Draft, &[e("c")], &[]))],
+            ),
+        ];
+        let html = super::build_graph(&plugins, "html").unwrap();
+        assert_eq!(html.order, [r(0, 1), r(0, 0)]);
+        assert!(html.precedes(r(0, 1), r(0, 0)));
+        let pdf = super::build_graph(&plugins, "pdf").unwrap();
+        assert_eq!(pdf.order, [r(0, 2), r(1, 0), r(0, 1)]);
+        assert_eq!(pdf.label(pdf.order[1]), "b/r");
+        assert!(
+            pdf.render()
+                .starts_with("1. draft project a/p (priority 500)")
+        );
+        assert_eq!(super::build_graph(&plugins, "x").unwrap().order, [r(0, 1)]);
+    }
+
+    /// `files` holds what was written before render: no hook that writes it
+    /// later is waited for.
+    #[test]
+    fn index_reads_files() {
+        let g = build_graph(&[
+            p(
+                "a",
+                vec![proj("rw", Stage::Index, &[e(FILES)], &[e(FILES)])],
+            ),
+            p("b", vec![proj("w", Stage::Index, &[], &[e(FILES)])]),
+            p("c", vec![proj("r", Stage::Index, &[e(FILES)], &[])]),
+        ])
+        .unwrap();
+        assert!(!g.precedes(r(0, 0), r(2, 0)) && !g.precedes(r(1, 0), r(2, 0)));
+        assert!(!g.precedes(r(0, 0), r(1, 0)));
     }
 
     #[test]

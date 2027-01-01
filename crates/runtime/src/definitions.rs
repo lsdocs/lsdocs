@@ -377,6 +377,7 @@ mod tests {
             nodes: vec![NodeDefinition {
                 name: name.into(),
                 is_override,
+                draws: Vec::new(),
             }],
             ..Defines::default()
         }
