@@ -86,9 +86,15 @@ Roboto, that line keeps the old one, which is then downloaded.
 
 The family is written as Fontsource shows it, or as its id (`roboto-mono`).
 The version is that of the npm package, as on the family's page at
-fontsource.org. Without a version the build uses the newest one and warns
-with the whole line to write. An empty setting is an error that names
-`system`.
+fontsource.org. A line without a version is an error that has the line to
+write, with the newest version if the network says which that is:
+
+```text
+.config/lsdocs/html/settings.toml: font_text: `fontsource:Inter` needs a
+version: write `fontsource:Inter@6.0.3`
+```
+
+An empty setting is an error that names `system`.
 
 In every case the system's fonts come after the named one, for characters
 that it lacks.
@@ -104,7 +110,8 @@ they name. So both forms with files end in the same place:
 3. Copy the files that its relative `url(...)` name to `_lsdocs/fonts/`, with
    a hash in each name like the theme's other assets, and write the
    stylesheet with the new names.
-4. Link it in every page, before the theme's own stylesheets.
+4. Link it in every page, where the stylesheets of plugins go
+   (`<!--lsd-plugin-css-->`): after the theme's, and before `extra_css`.
 
 Only the fonts that a site uses are in its output. With `font_text` and
 `font_code` set to others, no Roboto is written. Two settings that name the
@@ -137,28 +144,44 @@ which are useful without lsdocs too:
    files, but they still answer at the address with a version
    (`fontsource/fonts/roboto@6.0.1/latin-400-normal.ttf`). Seen for Roboto;
    DejaVu Mono's `extra` subset was a 502. This is not needed for HTML, but it
-   mends the library's CI and lsdocs/img-gen.
-2. **A version in the query.** Variable fonts come from `:vf@latest` today,
-   whatever version the metadata is of.
-3. **A cache that knows versions.** Files are cached by family alone, so two
-   versions would mix.
-4. **Cached means offline.** Metadata expires and is then fetched again, so a
-   build without a network fails though it has every file.
+   mends the library's CI and lsdocs/img-gen. The npm packages have no `ttf`,
+   so this address stays its only source.
+2. **No `@latest` for variable fonts.** They come from `:vf@latest` today,
+   whatever version the metadata is of. The version in the metadata is used.
+3. **Cached means offline.** Metadata expires and is then fetched again, so a
+   build without a network fails though it has every file. When the request
+   fails, the expired copy is used.
+4. **A call for a whole font at a fixed version**, the one that lsdocs uses.
 
-For a query with a version, the library takes everything from that version's
-npm package on jsDelivr (`npm/@fontsource-variable/inter@6.0.3/index.css`,
-`wght-italic.css` and `files/`). jsDelivr serves these as immutable, so they
-are cached for good, and the API is not asked at all. A query without a
-version works as it does today.
+The new call takes a family and a version and returns a directory,
+`<cache root>/<id>@<version>/`, which has:
+
+- `<id>.css`: the package's stylesheets in one, upright and italic
+  (`index.css` and `wght-italic.css`);
+- `files/`: the `woff2` files that it names;
+- `LICENSE`.
+
+It takes them from that version's npm package on jsDelivr
+(`npm/@fontsource-variable/inter@6.0.3/`), which is served as immutable. So
+the directory is kept for good, and a font that is there needs no request at
+all, not for metadata either. The directory appears only when it is complete,
+so a download that was stopped is not taken for a font. The library's other
+calls keep the cache they have.
 
 A family without a variable font (Lato) is taken from its static package:
 weights 400 and 700, upright and italic. A family without italics has none,
-and the browser slants the letters.
+and the browser slants the letters. The library tells the cases apart by the
+list of versions that jsDelivr has for the variable package
+(`data.jsdelivr.com/v1/packages/npm/...`): no such package means a static
+family, and a package without this version is an error, never a static font
+in place of a variable one.
 
-The cache is `.lsdocs-cache/fonts/<id>@<version>/` in the project: the
-stylesheet, the files and the license. It is a whole font in the second form.
-An author who wants no downloads copies that directory into the project and
-names its stylesheet.
+lsdocs' cache root is `.lsdocs-cache/fonts/` in the project. A directory in it
+is a whole font in the second form: an author who wants no downloads copies it
+into the project and names its stylesheet. `--no-cache` does not download
+fonts again, as with the inventories of `ext-ref`: a version never changes, so
+there is nothing to refresh. The docs say so, and the option's help, which
+says today that plugins' caches are included, is corrected.
 
 A download that fails is an error, not a warning, since the site would look
 different without a word:
@@ -179,7 +202,8 @@ files, 790 KB in the plugin. A page in English loads about 80 KB, and about
 86 KB more if it has italics in both.
 
 They are npm packages in the theme's `package.json`, and `nur gen theme`
-copies their files into the theme's assets, as it does for the compiled
+copies their files into the theme's assets, in the same layout as the cache
+(`assets/fonts/<id>@<version>/`), as it does for the compiled
 scripts and styles. Renovate proposes each new version as a pull request, so
 a change of Roboto is seen before anyone gets it. The snapshots of the sample
 site show the new version's names.
@@ -198,8 +222,10 @@ fonts = ["font_text", "font_code"]
 
 For such a setting, templates see the name to put in `font-family`, or an
 empty text for `system`. The stylesheets and the preload are added by
-render-html where the theme puts its plugins' stylesheets, so a theme writes
-no code for them. A theme may ship fonts under `assets/fonts/<id>@<version>/`.
+render-html in the place for plugins' stylesheets, which every theme has, so a
+theme writes no code for them. A theme may ship fonts under
+`assets/fonts/<id>@<version>/`; like `default`'s, they are in the output only
+if a setting names them.
 
 ## Testing
 
