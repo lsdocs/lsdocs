@@ -231,6 +231,12 @@ fn icons_reach_the_page() {
         let link = format!("<link rel=\"stylesheet\" href=\"_assets/{name}\">");
         assert_eq!(page.matches(&link).count(), 1, "{page}");
     }
+    // After the theme's stylesheets.
+    let icons = home.find("href=\"_assets/");
+    let last_theme = home
+        .match_indices("<link rel=\"stylesheet\" href=\"_lsdocs/")
+        .last();
+    assert!(last_theme.unwrap().0 < icons.unwrap(), "{home}");
     for variable in [
         "--lsd-ii-material-library",
         "--lsd-ii-simple-rust",
@@ -244,6 +250,10 @@ fn icons_reach_the_page() {
 
     // The names are in no title, link, table of contents or search result.
     let search = project.page("_lsdocs/search.json");
+    assert!(
+        search.contains("The shelf") && search.contains("The desk"),
+        "{search}"
+    );
     for text in [&home, &second, &search] {
         for name in ["material/library", "octicons/book-16", "simple/rust"] {
             assert!(!text.contains(name), "{name}: {text}");
@@ -422,7 +432,7 @@ fn a_taken_admonition_fails_the_build() {
         ("note", "override = true"),
         ("versionadded", "override = true"),
         // No admonition, so nothing to override.
-        ("figure", "figure"),
+        ("figure", "is defined by both"),
     ] {
         project.extras(&format!("[admonitions.{name}]\n"));
         let (success, stderr) = project.run();

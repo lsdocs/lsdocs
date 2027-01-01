@@ -208,15 +208,17 @@ The node `custom:icon` has the attributes `name`, `variable`, `ratio` (a number)
 
 > From Tasks 7 to 9: a heading that starts with an icon leaves a space at the start of the page's title, the navigation and the links to it: trim where titles are made. End to end, run an override over what sphinx-addons and apidoc write (`seealso`, `versionadded`, a note in a doc comment). Trial project: `scratchpad/icons-trial`; a host with tier 5 patched in: `scratchpad/host-trial`.
 
+> Ruling: the space stays. It is made in ten places of seven repositories, and browsers do not show it: lsdocs-doctree#31 has it.
+
 **Files:** Modify `Cargo.lock`, `Cargo.toml` and `.config/deny.toml`; create `crates/cli/tests/icons.rs`.
 
-- [ ] **Step 1:** `nur bump` for each repository of tiers 1 to 6, in one commit: the parsers and plugins from before the new field do not compile with it. `Cargo.lock` changes only those and the new icon crates.
-- [ ] **Step 2: Tests** `icons_reach_the_page` (a paragraph, a labelled heading, a doc comment; both markups; the stylesheet is linked and has each once; no icon name in the title, the navigation, the table of contents, `search.json` or a `ref` to the label), `a_changed_svg_is_rebuilt` (a second build with the cache has the new shape and file name; a deleted file warns), `custom_admonitions` (the settings of the design; Markdown only, reStructuredText only, both), `a_taken_admonition_fails_the_build`, `icons_out_of_process` (the same bytes as in process).
-- [ ] **Step 3:** The size of the release build before and after, for the pull request. `nur snapshots`, `nur ci`.
-- [ ] **Step 4:** Serve a site of all of it over Wi-Fi for the user to look at. Commit `feat: icons and custom admonitions`. The design and this plan are in the same pull request.
+- [x] **Step 1:** `nur bump` for each repository of tiers 1 to 6, in one commit: the parsers and plugins from before the new field do not compile with it. `Cargo.lock` changes only those and the new icon crates.
+- [x] **Step 2: Tests** `icons_reach_the_page` (a paragraph, a labelled heading, a doc comment; both markups; the stylesheet is linked and has each once; no icon name in the title, the navigation, the table of contents, `search.json` or a `ref` to the label), `a_changed_svg_is_rebuilt` (a second build with the cache has the new shape and file name; a deleted file warns), `custom_admonitions` (the settings of the design; Markdown only, reStructuredText only, both), `a_taken_admonition_fails_the_build`, `icons_out_of_process` (the same bytes as in process).
+- [x] **Step 3:** The size of the release build before and after, for the pull request. `nur snapshots`, `nur ci`.
+- [x] **Step 4:** Serve a site of all of it over Wi-Fi for the user to look at. Commit `feat: icons and custom admonitions`. The design and this plan are in the same pull request.
 
 ### Task 12: Docs (lsdocs.github.io), and what is left
 
-- [ ] **Step 1:** The design's section "Docs", page by page. The licenses: which packs need credit, that the stylesheet and Font Awesome's icons carry it, and that some brands' marks have terms of their own that a site must check. `:collapsible:`: what no value means here, and in Sphinx.
-- [ ] **Step 2:** `nur docs` builds without a warning with Task 11's binary. Commit `docs: icons and custom admonitions`.
-- [ ] **Step 3:** Issues: markup in an admonition's title (lsdocs-doctree); completing icon names in editors (lsdocs-extras; the packs would need to list their names). Tick what this closes in lsdocs-render-html#16.
+- [x] **Step 1:** The design's section "Docs", page by page. The licenses: which packs need credit, that the stylesheet and Font Awesome's icons carry it, and that some brands' marks have terms of their own that a site must check. `:collapsible:`: what no value means here, and in Sphinx.
+- [x] **Step 2:** `nur docs` builds without a warning with Task 11's binary. Commit `docs: icons and custom admonitions`.
+- [x] **Step 3:** Issues: markup in an admonition's title (lsdocs-doctree); completing icon names in editors (lsdocs-extras; the packs would need to list their names). Tick what this closes in lsdocs-render-html#16.
