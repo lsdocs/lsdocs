@@ -4,7 +4,8 @@ examples/plugins/txt-parser: it keeps the entries the host sends with
 document hook as the metadata key `echo`.
 
 With `--duplicate` it declares the hook `echo` twice, which the host must
-reject at `initialize`."""
+reject at `initialize`. So it must the name of the format that it renders
+with `--format NAME`, if that is no valid one."""
 
 import os
 import sys
@@ -29,10 +30,14 @@ collections: dict[str, Any] = {}
 def handle(method: str, params: list[Any]) -> Any:
     if method == "initialize":
         hooks = [ECHO, ECHO] if "--duplicate" in sys.argv else [ECHO]
+        capabilities: dict[str, Any] = {"hooks": hooks, "max_concurrency": 1}
+        if "--format" in sys.argv:
+            name = sys.argv[sys.argv.index("--format") + 1]
+            capabilities["render"] = {"formats": [{"name": name}]}
         return {
             "protocol_version": txt_parser.PROTOCOL_VERSION,
             "plugin": {"name": "hooks", "version": "1.0.0"},
-            "capabilities": {"hooks": hooks, "max_concurrency": 1},
+            "capabilities": capabilities,
         }
     if method == "collection":
         p = params[0]

@@ -117,7 +117,16 @@ fn options_work_after_the_subcommand() {
     let root = project("after", Some("versions"));
     ok(&lsdocs(
         &root,
-        &["version", "2.1", "-W", "--no-cache", "--output-dir", "out"],
+        &[
+            "version",
+            "2.1",
+            "-W",
+            "--no-cache",
+            "--output-dir",
+            "out",
+            "--format",
+            "html",
+        ],
     ));
     assert!(root.join("out/2.1/index.html").is_file());
     let _ = std::fs::remove_dir_all(&root);

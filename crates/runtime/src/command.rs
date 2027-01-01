@@ -138,7 +138,7 @@ pub async fn run(
             let client =
                 PluginClient::start_with(&entry, &init, root, builtins, &events, Stdin::Inherit)
                     .await?;
-            client.initialized(Vec::new(), None, None).await?;
+            client.initialized(Default::default()).await?;
             let result = client.command(params).await;
             if let Err(e) = client.shutdown().await {
                 tracing::warn!(plugin = %entry.name, "{e}");

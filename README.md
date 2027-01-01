@@ -7,8 +7,8 @@ First-party plugins also run in-process, with no serialization. Plugins
 can be written in Rust, Python or Node.js.
 
 Its most common use is building a static website (with the `render-html`
-plugin), but what it outputs is up to the renderer: a render plugin can
-produce other formats, such as LaTeX or PDF.
+plugin), but what it outputs is up to the renderers: a render plugin can
+produce other formats.
 
 This repository holds the host and the `lsdocs` command line tool
 (`build`, `lint`, `serve`, `lsp`, `init`, `shapes`, `commands`); the protocol, the SDKs, the parsers and the
@@ -39,9 +39,16 @@ what a directive or role does on hover, and goes to the target of a
 cross-reference. It logs to stderr, and warnings and errors also to the
 editor.
 
+`lsdocs build` makes a website; `--format NAMES` names the formats to
+make instead, such as `--format html,pdf`, each rendered by the first
+plugin in the config that renders it. Several are made at the same time.
+One that fails does not stop the others, but the command then exits
+with 1.
+
 `lsdocs build --graph` prints the order the plugins' hooks run in, and
 `lsdocs shapes` each collection's writers and readers with the shape each
-declared (`--rust` prints a `#[derive(Shape)]` type for each shape).
+declared (`--rust` prints a `#[derive(Shape)]` type for each shape). Both
+are about the build of one format (`--format`).
 
 `lsdocs build version VERSION [--alias NAME]... [--default] [--title
 TEXT]` builds one version of the docs into its own folder of the output

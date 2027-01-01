@@ -1144,3 +1144,189 @@ fn tab_set_in_a_docstring_expands() {
     let page = page(&files, "index.html");
     assert!(page.contains("data-label=\"Linux\""), "{page}");
 }
+
+/// A project of two pages with the HTML renderer and, in Python, one of
+/// `text` and `broken`. `None` without Python.
+fn project_of_formats(label: &str) -> Option<PathBuf> {
+    let candidates = std::env::var("LSDOCS_PYTHON")
+        .into_iter()
+        .chain(["python3".to_owned(), "python".to_owned()]);
+    let python = candidates.into_iter().find(|p| {
+        Command::new(p)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    let Some(python) = python else {
+        eprintln!("skipped: no Python found");
+        return None;
+    };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugins/renders_formats.py");
+    let site = temp_dir(label);
+    write(&site.join("docs/index.md"), "# Home\n");
+    write(&site.join("docs/b.md"), "# B\n");
+    write(
+        &site.join("lsdocs.toml"),
+        &format!(
+            "[[plugins]]\nname = \"markdown\"\nbuiltin = \"parser-myst\"\n\n\
+             [[plugins]]\nname = \"html\"\nbuiltin = \"render-html\"\n\n\
+             [[plugins]]\nname = \"formats\"\ncommand = ['{python}', '{}']\n",
+            script.display()
+        ),
+    );
+    Some(site)
+}
+
+/// `lsdocs build` of the project in `site` with `args`: whether it
+/// succeeded, and its stderr with `/` in paths.
+fn build_formats(site: &Path, args: &[&str]) -> (bool, String) {
+    let config = site.join("lsdocs.toml");
+    let mut all = vec!["build", "-c", config.to_str().unwrap()];
+    all.extend(args);
+    let output = lsdocs(&all);
+    (output.status.success(), stderr(&output).replace('\\', "/"))
+}
+
+#[test]
+fn format_picks_what_is_built() {
+    let Some(site) = project_of_formats("format") else {
+        return;
+    };
+    let (ok, stderr) = build_formats(&site, &[]);
+    assert!(ok, "{stderr}");
+    assert!(stderr.contains("built 2 document(s)"), "{stderr}");
+    assert!(site.join("site/index.html").exists());
+    assert!(!site.join("site/index.txt").exists());
+
+    let (ok, stderr) = build_formats(&site, &["--format", "text"]);
+    assert!(ok, "{stderr}");
+    // One format: the line there always was.
+    assert!(stderr.contains("built 2 document(s) and copied 0 asset(s) into"));
+    assert!(!stderr.contains("text: "), "{stderr}");
+    let text = std::fs::read_to_string(site.join("site/b.txt")).unwrap();
+    assert_eq!(text, "b.md\n");
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+#[test]
+fn formats_with_commas() {
+    let Some(site) = project_of_formats("formats") else {
+        return;
+    };
+    let (ok, stderr) = build_formats(&site, &["--format", "text,html,text", "--format=html"]);
+    assert!(ok, "{stderr}");
+    assert!(site.join("site/index.html").exists());
+    assert!(site.join("site/index.txt").exists());
+    assert_eq!(stderr.matches("text: 2 document(s)").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("html: 2 document(s)").count(), 1, "{stderr}");
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+#[test]
+fn a_wrong_name_builds_nothing() {
+    let Some(site) = project_of_formats("wrong-format") else {
+        return;
+    };
+    let (ok, stderr) = build_formats(&site, &["--format", "html,pdf"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains(
+            "no configured plugin renders `pdf`; formats: html, text, broken; add the plugin \
+             render-pdf"
+        ),
+        "{stderr}"
+    );
+    assert!(!site.join("site").exists());
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+#[test]
+fn fail_on_warning_covers_every_format() {
+    let Some(site) = project_of_formats("format-warning") else {
+        return;
+    };
+    let (ok, stderr) = build_formats(&site, &["-W"]);
+    assert!(ok, "{stderr}");
+    // The warning is about `text`.
+    let (ok, stderr) = build_formats(&site, &["-W", "--format", "html,text"]);
+    assert!(!ok);
+    assert!(stderr.contains("plain text only"), "{stderr}");
+    // Everything is built all the same.
+    assert!(site.join("site/index.txt").exists());
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+#[test]
+fn each_format_has_a_line() {
+    let Some(site) = project_of_formats("format-lines") else {
+        return;
+    };
+    let (ok, stderr) = build_formats(&site, &["--format", "broken,text,html"]);
+    // One that fails fails the command, and the others are built.
+    assert!(!ok);
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| {
+            ["broken: ", "text: ", "html: "]
+                .iter()
+                .any(|f| l.starts_with(f))
+        })
+        .collect();
+    assert_eq!(lines.len(), 3, "{stderr}");
+    let (broken, text, html) = (lines[0], lines[1], lines[2]);
+    assert!(broken.starts_with("broken: failed: "), "{stderr}");
+    assert!(broken.contains("no handler for `render`"), "{stderr}");
+    for line in [text, html] {
+        assert!(line.contains(": 2 document(s), "), "{stderr}");
+        assert!(line.contains(" file(s) in "), "{stderr}");
+        assert!(line.ends_with("/site"), "{stderr}");
+    }
+    assert!(
+        text.starts_with("text: 2 document(s), 2 file(s) in"),
+        "{stderr}"
+    );
+    assert!(site.join("site/index.html").exists());
+
+    // Alone, it is the build's error.
+    let (ok, stderr) = build_formats(&site, &["--format", "broken"]);
+    assert!(!ok);
+    assert!(stderr.contains("error: "), "{stderr}");
+    assert!(!stderr.contains("built "), "{stderr}");
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+#[test]
+fn graph_is_of_one_format() {
+    let Some(site) = project_of_formats("format-graph") else {
+        return;
+    };
+    let config = site.join("lsdocs.toml");
+    let config = config.to_str().unwrap();
+    let graph = |format: &str| lsdocs(&["build", "-c", config, "--graph", "--format", format]);
+    let html = graph("html");
+    assert!(html.status.success());
+    let html = String::from_utf8(html.stdout).unwrap();
+    assert!(html.contains("html/files"), "{html}");
+    let text = graph("text");
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(!text.contains("html/files"), "{text}");
+    for (format, message) in [
+        ("html,text", "`--graph` prints the hooks of one format"),
+        ("txet", "no configured plugin renders `txet`"),
+    ] {
+        let output = graph(format);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(message), "{}", stderr(&output));
+    }
+
+    // So are the collections.
+    let shapes = |format: &str| {
+        let output = lsdocs(&["shapes", "-c", config, "--format", format]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(shapes("html").contains("html-search-entries"));
+    assert!(!shapes("text").contains("html-search-entries"));
+    let _ = std::fs::remove_dir_all(&site);
+}

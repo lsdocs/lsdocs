@@ -4,9 +4,9 @@
 //! (an old hashed theme asset, a page whose source is gone). Within a
 //! session, the host knows this from the build before.
 //!
-//! One output directory can hold several builds, one per output prefix
-//! (`2.1/`, `2.0/`): the manifest keeps the last build of each, so that
-//! building one prefix never deletes another's files, nor a file another
+//! One output directory can hold several builds, one per format and output
+//! prefix (`2.1/`, `2.0/`): the manifest keeps the last build of each, so
+//! that building one never deletes another's files, nor a file another
 //! build also wrote (a shared `versions.json`, say).
 //!
 //! The manifest only decides what to delete: files are still compared
@@ -22,12 +22,12 @@ use serde::{Deserialize, Serialize};
 const FILE: &str = "outputs.json";
 
 /// Bumped when the manifest's layout changes; others are ignored.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Manifest {
     format: u32,
-    /// The last build of each output directory and prefix.
+    /// The last build of each output directory, prefix and format.
     builds: Vec<Build>,
 }
 
@@ -37,6 +37,8 @@ struct Build {
     output_dir: PathBuf,
     /// The whole output prefix, `""` without one.
     prefix: String,
+    /// The name of its format.
+    format: String,
     /// The files written, relative to the output directory with `/`
     /// separators, sorted.
     files: Vec<String>,
@@ -45,9 +47,10 @@ struct Build {
 /// What earlier builds wrote to an output directory.
 #[derive(Debug, Default)]
 pub(crate) struct Earlier {
-    /// The files the last build with this prefix wrote.
+    /// The files the last build of this format with this prefix wrote.
     pub files: Vec<String>,
-    /// The files the last builds with other prefixes wrote: never deleted.
+    /// The files the last builds with other prefixes wrote, and those of
+    /// other formats: never deleted.
     pub others: HashSet<String>,
 }
 
@@ -74,10 +77,17 @@ fn load(root: &Path) -> Manifest {
     }
 }
 
-/// What the last builds wrote to `output_dir`: with the output `prefix`
-/// (`""` for none), and with others. Paths that would leave the output
-/// directory are dropped.
-pub(crate) fn read(root: &Path, output_dir: &Path, prefix: &str) -> Earlier {
+/// What the last builds wrote to `output_dir`: of `format` with the output
+/// `prefix` (`""` for none), and others. A session builds the formats
+/// `session` together, so what they wrote with `prefix` is not of others.
+/// Paths that would leave the output directory are dropped.
+pub(crate) fn read(
+    root: &Path,
+    output_dir: &Path,
+    prefix: &str,
+    format: &str,
+    session: &[&str],
+) -> Earlier {
     let output_dir = absolute(output_dir);
     let mut earlier = Earlier::default();
     for build in load(root).builds {
@@ -88,22 +98,23 @@ pub(crate) fn read(root: &Path, output_dir: &Path, prefix: &str) -> Earlier {
             .files
             .into_iter()
             .filter(|f| crate::is_safe_output_path(f));
-        if build.prefix == prefix {
+        if build.prefix == prefix && build.format == format {
             earlier.files.extend(files);
-        } else {
+        } else if build.prefix != prefix || !session.contains(&build.format.as_str()) {
             earlier.others.extend(files);
         }
     }
     earlier
 }
 
-/// Records `files` as what the last build with the output `prefix` wrote
-/// to `output_dir`, keeping the other builds. A failure is logged, not
+/// Records `files` as what the last build of `format` with the output
+/// `prefix` wrote to `output_dir`, keeping the other builds. A failure is logged, not
 /// returned: without the manifest, a later session only prunes less.
 pub(crate) fn write<'a>(
     root: &Path,
     output_dir: &Path,
     prefix: &str,
+    format: &str,
     files: impl Iterator<Item = &'a String>,
 ) {
     let mut files: Vec<String> = files.cloned().collect();
@@ -113,10 +124,11 @@ pub(crate) fn write<'a>(
     manifest.format = FORMAT;
     manifest
         .builds
-        .retain(|b| !(b.output_dir == output_dir && b.prefix == prefix));
+        .retain(|b| !(b.output_dir == output_dir && b.prefix == prefix && b.format == format));
     manifest.builds.push(Build {
         output_dir,
         prefix: prefix.to_owned(),
+        format: format.to_owned(),
         files,
     });
     let path = path(root);
@@ -154,6 +166,39 @@ mod tests {
         dir
     }
 
+    /// [`super::read`] in a session of HTML.
+    fn read(root: &Path, output_dir: &Path, prefix: &str) -> Earlier {
+        super::read(root, output_dir, prefix, "html", &["html"])
+    }
+
+    /// [`super::write`] for HTML.
+    fn write<'a>(
+        root: &Path,
+        output_dir: &Path,
+        prefix: &str,
+        files: impl Iterator<Item = &'a String>,
+    ) {
+        super::write(root, output_dir, prefix, "html", files);
+    }
+
+    #[test]
+    fn keeps_one_build_per_format() {
+        let root = project();
+        let out = root.join("_site");
+        let html = ["a.html".to_owned(), "logo.svg".to_owned()];
+        let pdf = ["a.pdf".to_owned(), "logo.svg".to_owned()];
+        write(&root, &out, "", html.iter());
+        super::write(&root, &out, "", "pdf", pdf.iter());
+        let earlier = read(&root, &out, "");
+        assert_eq!(earlier.files, html);
+        assert_eq!(earlier.others, HashSet::from(pdf.clone()));
+        // Built together, neither keeps what both have dropped.
+        let earlier = super::read(&root, &out, "", "pdf", &["html", "pdf"]);
+        assert_eq!(earlier.files, pdf);
+        assert!(earlier.others.is_empty(), "{:?}", earlier.others);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn round_trips_for_the_same_output_dir_only() {
         let root = project();
@@ -175,6 +220,7 @@ mod tests {
             builds: vec![Build {
                 output_dir: absolute(&out),
                 prefix: String::new(),
+                format: "html".into(),
                 files: vec!["../x".into(), "ok.html".into(), "/abs".into()],
             }],
         };

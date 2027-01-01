@@ -189,6 +189,7 @@ mod tests {
             reads,
             writes,
             priority: lsdocs_protocol::DEFAULT_PRIORITY,
+            formats: Vec::new(),
         };
         let plugins = [PluginHooks {
             name: "p".into(),
@@ -198,8 +199,9 @@ mod tests {
                 hook("r", item(json!("any")), vec![]),
             ],
             render: None,
+            formats: Vec::new(),
         }];
-        lsdocs_runtime::collections::plan_collections(&plugins).unwrap()
+        lsdocs_runtime::collections::plan_collections(&plugins, "html").unwrap()
     }
 
     fn writer() -> Writer<'static> {

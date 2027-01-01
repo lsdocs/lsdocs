@@ -11,10 +11,11 @@ use lsdocs_config::{Command, Launch, Transport as TransportKind};
 use lsdocs_plugin_sdk::{BoxFuture, Context, Event, EventSink, Plugin};
 use lsdocs_protocol::doctree::Document;
 use lsdocs_protocol::{
-    Capabilities, CollectionParams, CommandParams, CommandResult, Data, Diagnostic, Entry,
-    HookDecl, HookDocumentParams, HookDocumentResult, HookProjectParams, HookProjectResult,
-    HostParseParams, InitializeParams, InitializedParams, LogLevel, PROTOCOL_VERSION, ParseParams,
-    ParseResult, RenderParams, RenderResult, SiteInfo, Syntax, notification, request,
+    Capabilities, CollectionParams, CommandParams, CommandResult, Data, Diagnostic, DrawParams,
+    DrawResult, HookDecl, HookDocumentParams, HookDocumentResult, HookProjectParams,
+    HookProjectResult, HostParseParams, HostRenderParams, InitializeParams, InitializedParams,
+    LogLevel, PROTOCOL_VERSION, ParseParams, ParseResult, RenderFormat, RenderParams, RenderResult,
+    Syntax, notification, request,
 };
 use lsdocs_rpc::transport::{Transport, pipe};
 use lsdocs_rpc::{Options, Peer, Router};
@@ -23,6 +24,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use crate::PluginError;
+use crate::draw::Drawers;
 
 /// How long a plugin gets to start and answer `initialize`.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -83,6 +85,8 @@ pub(crate) struct Events {
     diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     /// The running plugins that parse, for `host/parse`.
     parsers: Arc<Mutex<Arc<HostParsers>>>,
+    /// The running plugins that draw nodes, for `host/render`.
+    drawers: Arc<Mutex<Arc<Drawers>>>,
 }
 
 /// The parsers `host/parse` can use, and the syntax they get. Weak, so the
@@ -113,6 +117,17 @@ impl Events {
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(d.diagnostics),
         }
+    }
+
+    /// Makes `drawers` what answers `host/render`.
+    pub(crate) fn set_drawers(&self, drawers: Drawers) {
+        *self.drawers.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(drawers);
+    }
+
+    /// Answers `host/render`.
+    pub(crate) async fn host_render(&self, params: HostRenderParams) -> Result<DrawResult, String> {
+        let drawers = Arc::clone(&self.drawers.lock().unwrap_or_else(PoisonError::into_inner));
+        drawers.render(params).await
     }
 
     /// Makes `plugins` the ones `host/parse` uses, giving their parsers
@@ -206,6 +221,10 @@ impl EventSink for InProcessSink {
     fn parse(&self, params: HostParseParams) -> BoxFuture<'_, Result<ParseResult, String>> {
         Box::pin(self.events.host_parse(params))
     }
+
+    fn render(&self, params: HostRenderParams) -> BoxFuture<'_, Result<DrawResult, String>> {
+        Box::pin(self.events.host_render(params))
+    }
 }
 
 enum Kind {
@@ -243,10 +262,14 @@ pub struct PluginClient {
     files: Option<GlobSet>,
     /// The plugin's stash directory.
     stash: PathBuf,
-    /// Whether `initialized` was sent.
-    initialized: std::sync::atomic::AtomicBool,
+    /// The collections it writes that nobody reads, once `initialized` was
+    /// sent.
+    unread: std::sync::OnceLock<Vec<String>>,
     /// Limits phase requests in flight to the plugin's `max_concurrency`.
     permits: Semaphore,
+    /// Limits `draw` requests, as many again: a plugin that renders waits
+    /// for what it draws itself.
+    draw_permits: Semaphore,
     kind: Kind,
 }
 
@@ -409,6 +432,19 @@ impl PluginClient {
                 format!("declares the hook `{id}` more than once"),
             ));
         }
+        let formats = capabilities.render.iter().flat_map(|r| &r.formats);
+        if let Some(bad) = formats
+            .map(|f| &f.name)
+            .find(|name| !RenderFormat::is_valid_name(name))
+        {
+            return Err(PluginError::handshake(
+                &name,
+                format!(
+                    "the format name `{bad}` is not valid (lowercase letters, digits and `-`, \
+                     starting with a letter)"
+                ),
+            ));
+        }
         let limit = capabilities
             .max_concurrency
             .map_or_else(default_concurrency, |n| (n as usize).max(1));
@@ -424,8 +460,9 @@ impl PluginClient {
             capabilities,
             files,
             stash: stash_dir,
-            initialized: std::sync::atomic::AtomicBool::new(false),
+            unread: std::sync::OnceLock::new(),
             permits: Semaphore::new(limit),
+            draw_permits: Semaphore::new(limit),
             kind,
         })
     }
@@ -571,28 +608,12 @@ impl PluginClient {
         }
     }
 
-    /// Sends `initialized`, once every plugin has started: `unread` holds
-    /// the collections the plugin writes that no configured plugin reads;
-    /// `site` and `output_prefix`, the site as the build writes it and the
-    /// whole output prefix, when some plugin declared one. Only the first
+    /// Sends `initialized`, once every plugin has started. Only the first
     /// call sends it.
-    pub async fn initialized(
-        &self,
-        unread: Vec<String>,
-        site: Option<SiteInfo>,
-        output_prefix: Option<String>,
-    ) -> Result<(), PluginError> {
-        if self
-            .initialized
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+    pub async fn initialized(&self, params: InitializedParams) -> Result<(), PluginError> {
+        if self.unread.set(params.unread.clone()).is_err() {
             return Ok(());
         }
-        let params = InitializedParams {
-            unread,
-            site,
-            output_prefix,
-        };
         match &self.kind {
             Kind::InProcess { plugin, ctx } => {
                 plugin.initialized(params, ctx);
@@ -605,23 +626,22 @@ impl PluginClient {
         }
     }
 
+    /// The collections it writes that no plugin reads, as it was told with
+    /// `initialized`.
+    pub fn unread(&self) -> &[String] {
+        self.unread.get().map(Vec::as_slice).unwrap_or_default()
+    }
+
     /// The plugin's stash directory (empty if the host gave none).
     pub fn stash(&self) -> &Path {
         &self.stash
     }
 
-    /// Delivers the collection `name` (`collection`), once before the
+    /// Delivers a collection of a format (`collection`), once before the
     /// plugin's first hook or render that reads it. The plugin keeps it.
-    pub async fn send_collection(
-        &self,
-        name: &str,
-        entries: Vec<Entry>,
-    ) -> Result<(), PluginError> {
+    pub async fn send_collection(&self, params: CollectionParams) -> Result<(), PluginError> {
         let _permit = self.permits.acquire().await.ok();
-        let params = CollectionParams {
-            name: name.to_owned(),
-            entries,
-        };
+        let name = params.name.clone();
         let result = match &self.kind {
             Kind::InProcess { plugin, ctx } => plugin
                 .collection(params, ctx)
@@ -656,6 +676,26 @@ impl PluginClient {
         match result {
             Ok(result) => Ok(result),
             Err(message) => Err(self.failed("render", &source, message).await),
+        }
+    }
+
+    /// Draws nodes of the kinds the plugin draws (`draw`).
+    pub async fn draw(&self, params: DrawParams) -> Result<DrawResult, PluginError> {
+        let _permit = self.draw_permits.acquire().await.ok();
+        let source = params.source.clone();
+        let result = match &self.kind {
+            Kind::InProcess { plugin, ctx } => plugin
+                .draw_nodes(params, ctx)
+                .await
+                .map_err(|e| e.to_string()),
+            Kind::Remote { peer, .. } => peer
+                .request::<request::Draw>(&params)
+                .await
+                .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(message) => Err(self.failed("draw", &source, message).await),
         }
     }
 
@@ -812,12 +852,22 @@ fn router(plugin: &str, events: &Events) -> Router {
     let (progress_name, progress_events) = (plugin.to_owned(), events.clone());
     let (diag_name, diag_events) = (plugin.to_owned(), events.clone());
     let parse_events = events.clone();
+    let render_events = events.clone();
     Router::new()
         .request::<request::HostParse, _, _>(move |params, _| {
             let events = parse_events.clone();
             async move {
                 events
                     .host_parse(params)
+                    .await
+                    .map_err(lsdocs_rpc::RpcError::internal)
+            }
+        })
+        .request::<request::HostRender, _, _>(move |params, _| {
+            let events = render_events.clone();
+            async move {
+                events
+                    .host_render(params)
                     .await
                     .map_err(lsdocs_rpc::RpcError::internal)
             }

@@ -13,7 +13,9 @@
 pub mod collections;
 pub mod command;
 pub mod definitions;
+mod draw;
 mod error;
+mod formats;
 pub mod graph;
 mod plugin;
 mod plugins;
@@ -21,6 +23,7 @@ pub mod prefix;
 mod project;
 
 pub use error::PluginError;
+pub use formats::FormatPlan;
 pub use plugin::{Builtins, PluginClient, default_concurrency};
 pub use plugins::Plugins;
 pub use project::{config_dir, discover, initialize_params};

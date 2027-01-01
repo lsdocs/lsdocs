@@ -65,7 +65,19 @@ enum Commands {
         /// everything).
         #[arg(short = 'W', long, global = true)]
         fail_on_warning: bool,
-        /// Print the order the hooks run in and exit; builds nothing.
+        /// What to make, by name: `html`, or another format that one of the
+        /// project's plugins renders. Several, separated by commas, are
+        /// made at the same time.
+        #[arg(
+            long,
+            global = true,
+            value_delimiter = ',',
+            default_value = "html",
+            value_name = "NAMES"
+        )]
+        format: Vec<String>,
+        /// Print the order the hooks run in and exit; builds nothing. Of
+        /// one format.
         #[arg(long, global = true)]
         graph: bool,
         /// What to build instead of the plain project.
@@ -112,6 +124,10 @@ enum Commands {
         /// Print a `#[derive(Shape)]` type for each distinct shape instead.
         #[arg(long)]
         rust: bool,
+        /// The format whose build is meant: some plugins take part in the
+        /// build of one only.
+        #[arg(long, default_value = "html", value_name = "NAME")]
+        format: String,
     },
     /// Build the project as a website, serve it, and rebuild and reload
     /// pages on changes.
@@ -283,23 +299,24 @@ fn main() -> ExitCode {
             base_url,
             no_cache,
             fail_on_warning: _,
+            format,
             graph,
             target,
         } if graph => match target {
             Some(_) => Err("`--graph` cannot be used with `build version`".into()),
-            None => runtime.block_on(print_graph(
-                &config,
-                Overrides {
-                    source_dir,
-                    output_dir,
-                    base_url,
-                    ..Overrides::default()
-                },
-                &BuildOptions {
-                    cache: !no_cache,
-                    ..BuildOptions::default()
-                },
-            )),
+            None => match <[String; 1]>::try_from(format) {
+                Ok([format]) => runtime.block_on(print_graph(
+                    &config,
+                    Overrides {
+                        source_dir,
+                        output_dir,
+                        base_url,
+                        ..Overrides::default()
+                    },
+                    &one_format(format, !no_cache),
+                )),
+                Err(_) => Err("`--graph` prints the hooks of one format: name one".into()),
+            },
         },
         Commands::Build {
             config,
@@ -308,6 +325,7 @@ fn main() -> ExitCode {
             base_url,
             no_cache,
             fail_on_warning,
+            format,
             graph: _,
             target,
         } => {
@@ -326,6 +344,7 @@ fn main() -> ExitCode {
                 versioning,
                 &BuildOptions {
                     cache: !no_cache,
+                    formats: format,
                     ..BuildOptions::default()
                 },
                 fail_on_warning,
@@ -353,7 +372,11 @@ fn main() -> ExitCode {
                 level,
             }));
         }
-        Commands::Shapes { config, rust } => runtime.block_on(print_shapes(&config, rust)),
+        Commands::Shapes {
+            config,
+            rust,
+            format,
+        } => runtime.block_on(print_shapes(&config, rust, format)),
         Commands::Serve {
             config,
             source_dir,
@@ -462,12 +485,34 @@ async fn build(
         0 => String::new(),
         n => format!(" ({n} result(s) from the cache)"),
     };
-    eprintln!(
-        "built {} document(s) and copied {} asset(s) into {}{cached}",
-        report.documents,
-        report.assets,
-        root.join(&config.output_dir).display()
-    );
+    match &report.formats[..] {
+        [] | [_] => eprintln!(
+            "built {} document(s) and copied {} asset(s) into {}{cached}",
+            report.documents,
+            report.assets,
+            match report.formats.first() {
+                Some(only) => only.output_dir.display().to_string(),
+                None => root.join(&config.output_dir).display().to_string(),
+            }
+        ),
+        several => {
+            for format in several {
+                match &format.error {
+                    Some(error) => eprintln!("{}: failed: {error}", format.name),
+                    None => eprintln!(
+                        "{}: {} document(s), {} file(s) in {}",
+                        format.name,
+                        format.documents,
+                        format.written,
+                        format.output_dir.display()
+                    ),
+                }
+            }
+            if report.cached > 0 {
+                eprintln!("{} result(s) from the cache", report.cached);
+            }
+        }
+    }
     Ok(
         if report.has_errors() || (fail_on_warning && report.has_warnings()) {
             ExitCode::FAILURE
@@ -477,29 +522,37 @@ async fn build(
     )
 }
 
-/// Starts the plugins, prints the hook graph, and stops them.
+/// The options to ask about the build of `format`. HTML needs no renderer
+/// for that; another name without one is a mistake.
+fn one_format(format: String, cache: bool) -> BuildOptions {
+    BuildOptions {
+        cache,
+        output: format != "html",
+        formats: vec![format],
+    }
+}
+
 /// Starts the plugins, prints their collections (see [`shapes`]), and stops
 /// them. A shape mismatch fails the start, and so this.
-async fn print_shapes(config_path: &Path, rust: bool) -> Result<ExitCode, String> {
+async fn print_shapes(config_path: &Path, rust: bool, format: String) -> Result<ExitCode, String> {
     let config = load_config(config_path, Overrides::default())?;
     let root = project_root(config_path);
-    let options = BuildOptions {
-        cache: false,
-        ..BuildOptions::default()
-    };
+    let options = one_format(format, false);
     let session = lsdocs_host::Session::start(config, &root, &builtins(), &options)
         .await
         .map_err(|e| e.to_string())?;
-    let plan = session.collections();
-    if rust {
-        print!("{}", shapes::rust(plan));
-    } else {
-        print!("{}", shapes::list(plan, session.graph().plugins()));
+    for plan in session.plans() {
+        if rust {
+            print!("{}", shapes::rust(&plan.collections));
+        } else {
+            print!("{}", shapes::list(&plan.collections, plan.graph.plugins()));
+        }
     }
     session.stop().await;
     Ok(ExitCode::SUCCESS)
 }
 
+/// Starts the plugins, prints the hook graph, and stops them.
 async fn print_graph(
     config_path: &Path,
     cli: Overrides,
@@ -510,7 +563,9 @@ async fn print_graph(
     let session = lsdocs_host::Session::start(config, &root, &builtins(), options)
         .await
         .map_err(|e| e.to_string())?;
-    print!("{}", session.graph().render());
+    for plan in session.plans() {
+        print!("{}", plan.graph.render());
+    }
     session.stop().await;
     Ok(ExitCode::SUCCESS)
 }
