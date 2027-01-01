@@ -81,6 +81,7 @@ async fn lint(options: &Options) -> Result<ExitCode, String> {
     let build = BuildOptions {
         cache: options.cache,
         output: false,
+        ..BuildOptions::default()
     };
     let mut session = Session::start(config, &root, &super::builtins(), &build)
         .await

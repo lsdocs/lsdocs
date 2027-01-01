@@ -159,6 +159,7 @@ pub(crate) fn snapshot(files: &BTreeSet<PathBuf>) -> BTreeMap<PathBuf, Option<(S
 const OPTIONS: BuildOptions = BuildOptions {
     cache: true,
     output: false,
+    formats: Vec::new(),
 };
 
 /// Starts project `id`'s task: it reports to `report` and runs commands in
