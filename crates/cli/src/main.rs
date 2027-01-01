@@ -58,7 +58,8 @@ enum Commands {
         #[arg(long, global = true)]
         base_url: Option<String>,
         /// Don't reuse or store results in the build cache
-        /// (`.lsdocs-cache/` next to the config), plugins' own included.
+        /// (`.lsdocs-cache/` next to the config), plugins' own included, but
+        /// not what they downloaded.
         #[arg(long, global = true)]
         no_cache: bool,
         /// Fail the build if there is any warning (after building
@@ -99,7 +100,7 @@ enum Commands {
         #[arg(long)]
         source_dir: Option<String>,
         /// Don't reuse or store results in the build cache, plugins' own
-        /// included.
+        /// included, but not what they downloaded.
         #[arg(long)]
         no_cache: bool,
         /// Apply the safe fixes to the files, then list what is left. Each
@@ -145,7 +146,7 @@ enum Commands {
         #[arg(long)]
         base_url: Option<String>,
         /// Don't reuse or store results in the build cache, plugins' own
-        /// included.
+        /// included, but not what they downloaded.
         #[arg(long)]
         no_cache: bool,
         /// Address to listen on.

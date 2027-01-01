@@ -31,8 +31,12 @@ exceptions = [
     # Lift when apidoc-python is rewritten in Python (no more ruff crates).
     { crate = "ruff_unicode_names2", allow = ["Unicode-DFS-2016"] },
     # Mozilla's root certificates (ext-ref downloads inventories over
-    # HTTPS).
+    # HTTPS, and render-html fonts).
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+    # Of fontsource_downloader. MPL-2.0 asks for the source of that crate's
+    # own files, which are used as published.
+    { crate = "option-ext", allow = ["MPL-2.0"] },
     # The icon packs, whose licenses are for the icons: CC-BY-4.0's credit
     # is in each icon.
     { crate = "fontawesome-free-pack", allow = ["CC-BY-4.0", "OFL-1.1"] },

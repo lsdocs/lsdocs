@@ -1,0 +1,24 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Updates the versions of fonts in the settings of lsdocs, e.g. `fontsource:Inter@6.0.3`, to the newest ones of Fontsource.",
+  "customDatasources": {
+    "fontsource": {
+      "defaultRegistryUrlTemplate": "https://api.fontsource.org/v1/fonts/{{packageName}}",
+      "transformTemplates": [
+        "{\"releases\": [{\"version\": npmVersion}], \"homepage\": \"https://fontsource.org/fonts/\" & id}"
+      ]
+    }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)\\.config/lsdocs/.+\\.toml$/"],
+      "matchStrings": [
+        "fontsource:[ \\t]*(?<depName>[^@\"'\\s][^@\"'\\r\\n]*?)[ \\t]*@[ \\t]*(?<currentValue>[0-9][^\"'\\s]*)"
+      ],
+      "packageNameTemplate": "{{{replace '\\s+' '-' (lowercase depName)}}}",
+      "datasourceTemplate": "custom.fontsource",
+      "versioningTemplate": "npm"
+    }
+  ]
+}
