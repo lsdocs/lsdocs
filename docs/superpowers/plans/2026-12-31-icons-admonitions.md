@@ -206,6 +206,8 @@ The node `custom:icon` has the attributes `name`, `variable`, `ratio` (a number)
 
 ### Task 11: End to end (lsdocs)
 
+> From Tasks 7 to 9: a heading that starts with an icon leaves a space at the start of the page's title, the navigation and the links to it: trim where titles are made. End to end, run an override over what sphinx-addons and apidoc write (`seealso`, `versionadded`, a note in a doc comment). Trial project: `scratchpad/icons-trial`; a host with tier 5 patched in: `scratchpad/host-trial`.
+
 **Files:** Modify `Cargo.lock`, `Cargo.toml` and `.config/deny.toml`; create `crates/cli/tests/icons.rs`.
 
 - [ ] **Step 1:** `nur bump` for each repository of tiers 1 to 6, in one commit: the parsers and plugins from before the new field do not compile with it. `Cargo.lock` changes only those and the new icon crates.
