@@ -117,9 +117,8 @@ fn unknown(format: &str, plugins: &[PluginHooks]) -> String {
     }
     match format {
         "html" | "latex" => message.push_str(&format!("; add the plugin render-{format}")),
-        "pdf" => message.push_str(
-            "; to get a PDF, build `latex` (the plugin render-latex) and run TeX on it",
-        ),
+        "pdf" => message
+            .push_str("; to get a PDF, build `latex` (the plugin render-latex) and run TeX on it"),
         _ => {}
     }
     message
