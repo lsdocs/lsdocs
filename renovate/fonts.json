@@ -20,5 +20,12 @@
       "datasourceTemplate": "custom.fontsource",
       "versioningTemplate": "npm"
     }
+  ],
+  "packageRules": [
+    {
+      "description": "Fontsource's API has no date for a version, so without this, a `minimumReleaseAge` would hold back updates of fonts for good.",
+      "matchDatasources": ["custom.fontsource"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    }
   ]
 }
