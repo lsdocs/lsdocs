@@ -8,7 +8,7 @@ expression: text
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Getting started | lsdocs sample</title>
-<link rel="stylesheet" href="../_lsdocs/plain.f078468d.css">
+<link rel="stylesheet" href="../_lsdocs/plain.db4a0dc9.css">
 
 </head>
 <body class="has-nav">
@@ -67,7 +67,7 @@ other files are copied as they are.</p>
 <section id="build-1">
 <h2>Build <a class="lsd-anchor" href="#build-1" aria-label="Link to this section">#</a></h2>
 <p>A second heading with the same title gets a unique id.
-Building <span class="lsd-math lsd-math-inline">\(n\)</span> pages takes about <span class="lsd-math lsd-math-display">\[O(n)\]</span> time.</p>
+Building <span class="lsd-math lsd-math-inline"><math><semantics><mi>n</mi><annotation encoding="application/x-tex">n</annotation></semantics></math></span> pages takes about <span class="lsd-math lsd-math-display"><math display="block"><semantics><mrow><mi>O</mi><mo stretchy="false">(</mo><mi>n</mi><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">O(n)</annotation></semantics></math></span> time.</p>
 </section>
 </section>
 <div class="lsd-backlinks"><p><strong>Pages linking here</strong></p>
