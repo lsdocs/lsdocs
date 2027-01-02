@@ -103,7 +103,7 @@ fn drawn(
 }
 
 /// Why there is no build of `format`: the formats there are, and the plugin
-/// that would render it if that is known.
+/// that would render it, or another way to it, if that is known.
 fn unknown(format: &str, plugins: &[PluginHooks]) -> String {
     let mut message = format!("no configured plugin renders `{format}`");
     let mut known: Vec<&str> = Vec::new();
@@ -117,7 +117,8 @@ fn unknown(format: &str, plugins: &[PluginHooks]) -> String {
     }
     match format {
         "html" | "latex" => message.push_str(&format!("; add the plugin render-{format}")),
-        "pdf" => message.push_str("; add the plugin render-pdf (pip install lsdocs-render-pdf)"),
+        "pdf" => message
+            .push_str("; to get a PDF, build `latex` (the plugin render-latex) and run TeX on it"),
         _ => {}
     }
     message

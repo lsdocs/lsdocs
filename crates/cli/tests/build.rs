@@ -1293,8 +1293,8 @@ fn a_wrong_name_builds_nothing() {
     assert!(!ok);
     assert!(
         stderr.contains(
-            "no configured plugin renders `pdf`; formats: html, text, broken; add the plugin \
-             render-pdf"
+            "no configured plugin renders `pdf`; formats: html, text, broken; to get a \
+             PDF, build `latex`"
         ),
         "{stderr}"
     );

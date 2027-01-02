@@ -549,7 +549,7 @@ mod tests {
         assert_eq!(
             message(["html", "other"], "pdf").await,
             "config: no configured plugin renders `pdf`; formats: html; \
-             add the plugin render-pdf (pip install lsdocs-render-pdf)"
+             to get a PDF, build `latex` (the plugin render-latex) and run TeX on it"
         );
         let none = start_formats(["draws"], &["html"]).await.err().unwrap();
         assert_eq!(
