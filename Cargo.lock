@@ -1931,7 +1931,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-render-html"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#684348ff5e719e7b67c4b597fd7e23f9393be2ff"
+source = "git+https://github.com/lsdocs/lsdocs-render-html?branch=main#cc70b441d928ef8e7da4c8910e6a59f59e56df02"
 dependencies = [
  "blake3",
  "fontsource_downloader",
