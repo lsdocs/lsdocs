@@ -121,22 +121,22 @@ them. Windows and macOS have one; Android and many Linux systems may not.
 
 | Font | License | Size | Characters that the formulas need | Tables for math |
 |---|---|---|---|---|
-| **Noto Sans Math 6.0.0** | OFL 1.1 | 262 KB | all | yes |
-| STIX Two Math 6.0.0 | OFL 1.1 | 392 KB | all | yes |
+| **STIX Two Math 6.0.0** | OFL 1.1 | 392 KB | all | yes |
+| Noto Sans Math 6.0.0 | OFL 1.1 | 262 KB | all | yes |
 | Fira Math 6.0.1 | OFL 1.1 | 93 KB | 30 missing, script letters among them | yes |
 | Libertinus Math 6.0.0 | OFL 1.1 | 330 KB | all but the check mark | none in Fontsource's file |
 
-**Noto Sans Math** is the default: it is the smallest that has everything,
-and its letters go with Roboto, which is what a formula in a sentence needs.
-STIX looks like a printed paper, and is one line away:
+**STIX Two Math** is the default, chosen by the user: its serifs are what one
+expects of a formula. Noto Sans Math, whose letters go with Roboto, is one
+line away:
 
 ```toml
 [theme_settings]
-font_math = "fontsource:STIX Two Math@6.0.0"
+font_math = "fontsource:Noto Sans Math@6.0.0"
 ```
 
 `font_math` has the forms of `font_text` and `font_code`, and `lsdocs fonts
-update` knows it. Shipping it adds 262 KB to lsdocs and to each site. A reader
+update` knows it. Shipping STIX adds 392 KB to lsdocs and to each site. A reader
 loads it only on a page with a formula, and it is not preloaded. The `plain`
 theme keeps the reader's own fonts, as for text.
 
@@ -171,4 +171,4 @@ lsdocs-plugin-sdk, which render-html then uses too.
 ## The designer's calls
 
 Yours to change: a module instead of a crate, MathML as the default,
-`math_macros`, Noto Sans Math, shown-as-code for what fails.
+`math_macros`, shown-as-code for what fails.
