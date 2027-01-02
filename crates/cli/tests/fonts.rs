@@ -122,7 +122,7 @@ fn a_font_of_the_project() {
         rest.split('"').next().unwrap().to_owned()
     };
     let first = project.build();
-    assert!(first.contains("&quot;Mine&quot;"), "{first}");
+    assert!(first.contains("--lsd-font-text: \"Mine\","), "{first}");
     assert_eq!(project.fonts(), [("mine".to_owned(), 2)]);
 
     project.write("fonts/mine.woff2", "two");
