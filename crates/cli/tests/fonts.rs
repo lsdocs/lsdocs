@@ -91,8 +91,8 @@ fn the_default_fonts() {
         .iter()
         .map(|(name, _)| name.split('@').next().unwrap())
         .collect();
-    assert_eq!(names, ["roboto-mono", "roboto"]);
-    assert!(fonts.iter().all(|(_, files)| *files > 10), "{fonts:?}");
+    assert_eq!(names, ["roboto-mono", "roboto", "stix-two-math"]);
+    assert!(fonts[..2].iter().all(|(_, files)| *files > 10), "{fonts:?}");
     assert!(html.contains("rel=\"preload\""), "{html}");
 
     // `plain` has none, and nothing of those is left.
@@ -108,7 +108,8 @@ fn a_font_of_the_project() {
     let project = Project::new();
     project.write(
         SETTINGS,
-        "[theme_settings]\nfont_text = \"fonts/mine.css\"\nfont_code = \"system\"\n",
+        "[theme_settings]\nfont_text = \"fonts/mine.css\"\nfont_code = \"system\"\n\
+         font_math = \"system\"\n",
     );
     project.write(
         "fonts/mine.css",
@@ -161,7 +162,7 @@ fn the_command() {
     let fonts = stdout(&["fonts"]);
     assert_eq!(
         fonts.matches("shipped with the theme").count(),
-        2,
+        3,
         "{fonts}"
     );
 }

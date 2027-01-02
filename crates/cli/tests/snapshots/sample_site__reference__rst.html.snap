@@ -8,7 +8,7 @@ expression: text
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>reStructuredText | lsdocs sample</title>
-<link rel="stylesheet" href="../_lsdocs/plain.f078468d.css">
+<link rel="stylesheet" href="../_lsdocs/plain.db4a0dc9.css">
 
 </head>
 <body class="has-nav">
@@ -47,7 +47,7 @@ section</a> by title.</p>
 <h2>Its own section <a class="lsd-anchor" href="#its-own-section" aria-label="Link to this section">#</a></h2>
 <div class="lsd-admonition" data-kind="note">
 <p class="lsd-admonition-title">Note</p>
-<p>Admonitions, footnotes <sup class="lsd-footnote-ref"><a href="#fn-1" id="fnref-1">1</a></sup> and math such as <span class="lsd-math lsd-math-inline">\(a^2 + b^2\)</span> have
+<p>Admonitions, footnotes <sup class="lsd-footnote-ref"><a href="#fn-1" id="fnref-1">1</a></sup> and math such as <span class="lsd-math lsd-math-inline"><math><semantics><mrow><msup><mi>a</mi><mn>2</mn></msup><mo>+</mo><msup><mi>b</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">a^2 + b^2</annotation></semantics></math></span> have
 core node kinds.</p>
 </div>
 <div class="lsd-footnotes" role="doc-endnotes">
